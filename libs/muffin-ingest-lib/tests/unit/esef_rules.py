@@ -483,13 +483,16 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
         "geography",
         100,
     ),
+    # Read in the gate of 2026-11-28 over every held report: DCC's `Ireland, UK, Southern
+    # Europe`, a Swedish filer's `Amerika2`.
+    ("member", "(?i)^(uk|ireland|southern europe|amerika)\\b", "geography", 100),
 )
 AXES = (
     ("business", "esef:segments"),
     ("product", "esef:products"),
     ("geography", "esef:geography"),
 )
-PARSER_VERSION = 4
+PARSER_VERSION = 5
 
 
 def vocabulary() -> esef.Vocabulary:

@@ -892,18 +892,27 @@ def read_note(
              if _role(t, vocabulary) not in (None, *STRUCTURAL)),
             None,
         )  # fmt: skip
+        refused = False
         if scale is not None:
-            facts = _read_table(table, anchors, vocabulary, scale, table_kind, hint,
-                                axis=axes[table_kind], prefix=axis_prefix)  # fmt: skip
+            facts, refused = _read_table(table, anchors, vocabulary, scale, table_kind, hint,
+                                         axis=axes[table_kind], prefix=axis_prefix)  # fmt: skip
         else:
             facts = []
             for candidate in _INFERRED_SCALES:
-                facts = _read_table(table, anchors, vocabulary, candidate, table_kind, hint,
-                                    axis=axes[table_kind], prefix=axis_prefix)  # fmt: skip
+                facts, no_places = _read_table(
+                    table, anchors, vocabulary, candidate, table_kind, hint,
+                    axis=axes[table_kind], prefix=axis_prefix,
+                )  # fmt: skip
+                refused = refused or no_places
                 if any(f.partition_id for f in facts):
                     break
             else:
                 facts = []
+        if refused and not facts:
+            # A geography table whose every reading is of things that are not places: the kind
+            # was not established, so nothing is guessed (`_read_table`).
+            out.no_kind += 1
+            continue
         if vocabulary.spaced:
             # THE FIRST TABLE TO STATE A SPLIT KEEPS IT. LVMH restates its business lines in a
             # quarterly table whose `Total 2024` row is gross of intra-group sales; read as a second
@@ -949,17 +958,7 @@ def _member_kind(table: Table, vocabulary: NoteVocabulary) -> str | None:
         ]  # fmt: skip
         if len(names) < 2:
             continue
-        kinds = [
-            next(
-                (
-                    m.kind
-                    for m in vocabulary.members
-                    if re.search(m.pattern, member_name(c, vocabulary.spaced))
-                ),
-                None,
-            )
-            for c in names
-        ]
+        kinds = [_kind_of_member(c, vocabulary) for c in names]
         for kind in {k for k in kinds if k}:
             if 2 * kinds.count(kind) > len(names):
                 return kind
@@ -993,10 +992,11 @@ def read_grid(
          if _role(t, vocabulary) not in (None, *STRUCTURAL)),
         None,
     )  # fmt: skip
-    return _read_table(
+    facts, _ = _read_table(
         table, anchors, vocabulary, scale, kind, hint, axis=axes[kind], prefix=prefix,
         to_rounding=to_rounding,
     )  # fmt: skip
+    return facts
 
 
 def _read_table(
@@ -1010,7 +1010,9 @@ def _read_table(
     axis: str,
     prefix: str,
     to_rounding: bool = False,
-) -> list[SegmentFact]:
+) -> tuple[list[SegmentFact], bool]:
+    """The table's split, and whether a geography table was refused because no reading of it is
+    of places."""
     by_column, by_row = _lines(table, vocabulary)
     readings = [
         _read_lines(lines, anchors, vocabulary, scale, hint, axis=axis, prefix=prefix,
@@ -1020,23 +1022,53 @@ def _read_table(
     if vocabulary.spaced and kind == "geography":
         # A CROSS-TAB READS BOTH WAYS: countries as rows, segments as columns, and both totals
         # reconcile. A geography table's split is the one whose members are places.
+        #
+        #
+        # AND A GEOGRAPHY TABLE WITH NOT ONE PLACE IN ANY READING IS NOT A GEOGRAPHY TABLE. Prose
+        # describing the segments often mentions markets (Lagercrantz describes each division's
+        # "geografiska marknader"), and every table under it took the kind; falling back to any
+        # reading then filed the divisions as geography, 66 of 1,231 geography splits since
+        # FY2022 (2026-11-28). Requiring MOST members to be places refused 175 real ones instead,
+        # because the vocabulary names few of Europe's countries in their own languages: a list of
+        # countries nearly always holds one it knows, and a list of divisions none.
         places = [r for r in readings if r and _mostly_places(r, prefix, vocabulary)]
+        no_place = not any(_places(r, prefix, vocabulary) for r in readings)
+        if not places and any(readings) and no_place:
+            return [], True
         readings = places or readings
     best: list[SegmentFact] = []
     for facts in readings:
         if len({f.member_code for f in facts}) > len({f.member_code for f in best}):
             best = facts
-    return best
+    return best, False
+
+
+def _places(facts: Sequence[SegmentFact], prefix: str, vocabulary: NoteVocabulary) -> int:
+    """How many of the members are names the vocabulary knows as places."""
+    names = {f.member_code.removeprefix(prefix) for f in facts}
+    return sum(_kind_of_member(n, vocabulary) == "geography" for n in names)
 
 
 def _mostly_places(facts: Sequence[SegmentFact], prefix: str, vocabulary: NoteVocabulary) -> bool:
     """More than half the members are names the vocabulary knows as places."""
     names = {f.member_code.removeprefix(prefix) for f in facts}
-    places = sum(
-        any(m.kind == "geography" and re.search(m.pattern, n) for m in vocabulary.members)
-        for n in names
+    return 2 * _places(facts, prefix, vocabulary) > len(names)
+
+
+#: A footnote marker glued to a European name: `EMEA1`, `Asien3`, `Europai`, `Nordamerikaii`. No
+#: word boundary follows the place word, so no place pattern matched it.
+_GLUED_MARKER = re.compile(r"(?<=[^\W\d_])(?:\d{1,2}|i{1,3})\)?$")
+
+
+def _kind_of_member(name: str, vocabulary: NoteVocabulary) -> str | None:
+    """The kind a member name implies, from the vocabulary's member patterns, or None. A European
+    name is also tried without a glued footnote marker; the name itself is stored unchanged."""
+    bare = member_name(name, vocabulary.spaced)
+    forms = (bare, _GLUED_MARKER.sub("", bare)) if vocabulary.spaced else (bare,)
+    return next(
+        (m.kind for m in vocabulary.members for form in forms if re.search(m.pattern, form)),
+        None,
     )
-    return 2 * places > len(names)
 
 
 def _hits(line: Line, anchors: Sequence[Anchor], scale: float) -> list[Anchor]:

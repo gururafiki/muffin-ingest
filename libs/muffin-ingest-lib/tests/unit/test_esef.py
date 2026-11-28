@@ -269,8 +269,43 @@ def test_the_kind_nearest_the_table_in_a_sentence_wins() -> None:
     customers' location and then the geographic table it introduces."""
     sentence = "Ventes selon la localisation des clients, par zone géographique"
     rows = [["", "Alpha", "Beta", "Total"], ["Chiffre d'affaires", "60", "40", "100"]]
-    html = _table(rows, before=sentence)
-    assert {f.axis for f in _read(html).facts} == {"x:geo"}
+    read = _read(_table(rows, before=sentence))
+    # The kind is geography, not skip: refused for want of places, not skipped as customers.
+    assert (read.no_kind, read.skipped_kind) == (1, 0)
+    places = [["", "France", "Europe", "Total"], ["Chiffre d'affaires", "60", "40", "100"]]
+    assert {f.axis for f in _read(_table(places, before=sentence)).facts} == {"x:geo"}
+
+
+def test_a_geography_table_with_no_reading_of_places_reads_nothing() -> None:
+    """Lagercrantz describes each division's "geografiska marknader" in the prose above its
+    segment note, and its revenue by customer market (industries) against its divisions took the
+    kind. With no reading of places, the reader fell back to the divisions and filed them as
+    geography: 66 of 1,231 geography splits since FY2022 had not one place among their members."""
+    rows = [["", "Alpha", "Beta", "Total"],
+            ["Infrastructure", "35", "25", "60"],
+            ["Transport", "25", "15", "40"],
+            ["Total", "60", "40", "100"]]  # fmt: skip
+    read = _earn(_table(rows, before="Information géographique"))
+    assert not read.facts
+    assert read.no_kind == 1
+    # The same grid under a business heading still reads.
+    assert {f.axis for f in _earn(_table(rows)).facts} == {"x:seg"}
+    # One known place is enough: a list of countries the vocabulary mostly does not know (Swedish
+    # `Tyskland`, `Kanada`) is still the geography it says it is.
+    countries = [["", "France", "Tyskland", "Kanada", "Total"],
+                 ["Chiffre d'affaires", "50", "30", "20", "100"]]  # fmt: skip
+    read = _read(_table(countries, before="Information géographique"))
+    assert {f.axis for f in read.facts} == {"x:geo"}
+
+
+def test_a_footnote_marker_glued_to_a_place_still_names_a_place() -> None:
+    """A Swedish filer marks its regions `EMEA1`, `Asien3`, `Amerika2`: no word boundary follows
+    the place, so no pattern matched, and the table read as no geography at all."""
+    rows = [["", "France1", "Europe2", "Total"], ["Chiffre d'affaires", "60", "40", "100"]]
+    read = _read(_table(rows, before="Information géographique"))
+    assert {f.member_code: f.value for f in read.facts} == {"x:France1": 60e6, "x:Europe2": 40e6}
+    # Places make the table geography under a neutral heading too, and the name is kept as filed.
+    assert {f.axis for f in _read(_table(rows)).facts} == {"x:geo"}
 
 
 def test_the_first_table_to_state_a_split_keeps_it() -> None:
