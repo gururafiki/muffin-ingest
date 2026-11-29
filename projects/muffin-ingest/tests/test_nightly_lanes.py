@@ -25,8 +25,16 @@ from dagster._core.storage.tags import (
     SCHEDULE_NAME_TAG,
 )
 
+from muffin_ingest_dagster.defs.esef import automation as esef_automation
+from muffin_ingest_dagster.defs.esef.partitions import ESEF_FILER_PARTITION
 from muffin_ingest_dagster.defs.prices import automation as prices_automation
 from muffin_ingest_dagster.defs.prices import partitions as prices_partitions
+from muffin_ingest_dagster.defs.segments import automation as segments_automation
+from muffin_ingest_dagster.defs.segments.partitions import (
+    CNINFO_FILER_PARTITION,
+    DART_FILER_PARTITION,
+    NSE_FILER_PARTITION,
+)
 from tests import loaded_defs
 
 SWEEP = prices_automation.SWEEP_SCHEDULE
@@ -434,3 +442,33 @@ def test_the_company_lane_goes_before_the_symbology_reask() -> None:
         f"yahoo_companies has priority {rank}: it must be above an untagged run (0) and below the "
         f"short lanes ({shortest})"
     )
+
+
+def test_a_regulator_floor_yields_to_every_scheduled_lane() -> None:
+    """A FLOOR IS BACKGROUND WORK, AND ITS FIRST TICK CAN COVER THE WHOLE GRID. On 2026-11-29 the
+    CNINFO floor's 07:35 tick found a re-queue of ~4,000 reports behind the parser, launched 49 runs
+    of ~205 s at priority 0, and held the `sql` pool from 07:36 to ~10:25. `macro_daily` waited two
+    hours behind it, and so did the DART, NSE and ESEF floors. An untagged run counts as 0, so each
+    floor's runs carry -1: every scheduled lane goes first, and the floors queue among themselves in
+    creation order. The tag is on the RUN REQUEST, not the job, so an operator's run of the same job
+    keeps the priority it is given."""
+    floors = {
+        "cninfo_filers_floor": (segments_automation.cninfo_filers_floor, CNINFO_FILER_PARTITION),
+        "dart_filers_floor": (segments_automation.dart_filers_floor, DART_FILER_PARTITION),
+        "nse_filers_floor": (segments_automation.nse_filers_floor, NSE_FILER_PARTITION),
+        "esef_filers_floor": (esef_automation.esef_filers_floor, ESEF_FILER_PARTITION),
+    }
+    with dg.instance_for_test() as instance:
+        for name, (schedule, partition) in floors.items():
+            # NEVER COLLECTED, so every chunk is due and the tick returns requests to inspect.
+            instance.add_dynamic_partitions(partition, [f"{n:020d}" for n in range(3)])
+            with dg.build_schedule_context(
+                instance=instance, scheduled_execution_time=night(29)
+            ) as context:
+                requests = schedule(context)
+            assert isinstance(requests, list) and requests, f"{name} asked for nothing"
+            ranks = {int(r.tags.get(PRIORITY_TAG, "0")) for r in requests}
+            assert ranks == {-1}, (
+                f"{name} runs carry priority {sorted(ranks)}: a floor must rank below an untagged "
+                f"run (0), or its first tick holds the `sql` pool ahead of every scheduled lane"
+            )

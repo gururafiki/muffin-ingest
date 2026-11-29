@@ -22,6 +22,7 @@ from muffin_ingest_dagster.defs.esef.partitions import (
 )
 from muffin_ingest_dagster.defs.esef.raw import ESEF_FILINGS, raw_esef_filings
 from muffin_ingest_dagster.defs.segments.automation import floor_chunks
+from muffin_ingest_dagster.lib.priority import FLOOR_LANE
 from muffin_ingest_dagster.lib.resources import Postgres
 from muffin_ingest_dagster.lib.runtime import SHORT_RUN, XBRL_ORG_RUN
 
@@ -90,6 +91,7 @@ def floor_runs(grid: list[str], day: date, collected: set[str]) -> list[dg.RunRe
                 ASSET_PARTITION_RANGE_START_TAG: keys[0],
                 ASSET_PARTITION_RANGE_END_TAG: keys[-1],
                 **XBRL_ORG_RUN,
+                **FLOOR_LANE,
             },
         )
         for keys in floor_chunks(grid, day, collected, ESEF_FILERS_PER_RUN)
