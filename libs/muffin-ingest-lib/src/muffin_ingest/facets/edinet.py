@@ -238,6 +238,7 @@ def build_vocabulary(
             headings=tuple(sn.Heading(p, r) for p, r in by_rule["heading"]),
             labels=tuple(sn.Label(p, r) for p, r in by_rule["label"]),
             concepts=tuple((r, p) for p, r in by_rule.get("concept", [])),
+            members=tuple(sn.Heading(p, r) for p, r in by_rule.get("member", [])),
         ),
         blocks=tuple(by_rule["block"]),
         axes=axis_by_kind,
