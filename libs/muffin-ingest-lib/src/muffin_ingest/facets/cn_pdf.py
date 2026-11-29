@@ -214,6 +214,24 @@ _OLDER_HEADING = re.compile(
 #: its key accounting data under its region table, and before 2026-11-26 every row of it was read
 #: as a product, this year's figure fused into the name: 41 reports carried such names.
 _OLDER_SECTION = re.compile(r"^\s*[0-9一二三四五六七八九十]+\s*[、.\uff0e]")
+#: With `headerless`, what else ends a table: a section numbered with no punctuation after its
+#: numeral (`4 资产构成变动情况`, 华锦 (000059) FY2005, whose asset table follows its region table
+#: and puts last year's receivables in the revenue column), and a note under the table
+#: (`注：作为本报告用途，本集团地区分部的定义为`), which otherwise joins the total's name.
+_UNPUNCTUATED_SECTION = re.compile(r"^\s*\d{1,2}\s*[㐀-鿿]")
+_NOTE = re.compile(r"^\s*注\s*[:：0-9]")
+#: A header's sub-column labels (`本年数 | 上年数`), which a narrow table sets under its labels and
+#: starting in the name column: read as a name, `本年数` joins the first member (广西桂冠 (600236)
+#: FY2002, `本年数广西`). Header lines, and never part of a name label (`_header_axis`).
+_SUB_COLUMN = frozenset(
+    f"{period}{kind}"
+    for period in ("本年", "上年", "本期", "上期")
+    for kind in ("", "数", "发生数", "金额", "累计数")
+)
+#: A section numbered with a circled or bracketed numeral (`③、主要供应商、客户情况`, `⑵`): with
+#: `headerless` it ends a table, which no known heading does there. 上海友谊 FY2008 follows its
+#: region table with `④、` and a supplier line whose figure falls in the revenue column.
+_CIRCLED_SECTION = re.compile(r"^\s*[\u2460-\u2473\u2474-\u2487]")
 _INDICATOR_ROW = re.compile(r"[（(]\s*(?:元|股|元\s*/\s*股|%|％)\s*[)）]")
 #: A memo line under a row, never a member (永新股份 002014 FY2010: `其中：关联交易 0`).
 _RELATED_MEMO = re.compile(r"^其中\s*[:：]?\s*关联交易")
@@ -236,6 +254,8 @@ _OLDER_NAME_HDR = frozenset(
         "分产品或分行业",
     )
 )
+#: A page an older header can be on: it names a revenue label (`OLDER_REV_HDR`).
+_OLDER_REVENUE_WORDS = re.compile(r"营业收入|主营业务收入")
 #: A table with no cost column: only the region table prints one.
 _REVENUE_ONLY_NAME_HDR = frozenset(("地区", "分地区"))
 
@@ -315,6 +335,43 @@ def _older_header(
     return name_x, rev_h.x, cost_h.x, cost_end, _end(cost_h) + _GUTTER
 
 
+def _header_axis(
+    lines: Sequence[Sequence[TextItem]], k: int, heights: Sequence[float]
+) -> str | None:
+    """The axis an older header on line `k` names by its name label, or None when line `k` holds
+    no older header (`_older_header`). `分行业或分产品` opens on industry, as the combined table's
+    heading does; its `分产品` row moves it."""
+    found = _older_header(lines, k, heights)
+    if found is None:
+        return None
+    rev_x = found[1]
+    near = [
+        n
+        for n in range(max(0, k - 3), min(len(lines), k + 4))
+        if abs(heights[n] - heights[k]) <= 15
+    ]
+
+    def left(n: int) -> str:
+        return re.sub(r"\s", "", "".join(i.s for i in lines[n] if _end(i) <= rev_x + 1))
+
+    # THE NAME LABEL MUST BE A NAME LABEL, whole, on the header's own line: a broker's
+    # `地区 | 营业部数量 | 营业收入` sets a count column between the name and the revenue, and its
+    # counts join every region's name (`上海市27`, 中信证券 (600030) FY2007). The other lines in the
+    # header block may hold the label's pieces (`分行业或` / `分产品`), the sub-column labels, or a
+    # member set close under the header (上海友谊's `华东地区`, 14 pt below), which is no label.
+    own = left(k)
+    if own and own not in _OLDER_NAME_HDR | _SUB_COLUMN:
+        return None
+    label = "".join(t for n in near if (t := left(n)) in _OLDER_NAME_HDR)
+    if "行业" in label:
+        return "cninfo:分行业"
+    if "产品" in label:
+        return "cninfo:分产品"
+    if "地区" in label:
+        return "cninfo:分地区"
+    return None
+
+
 #: How far the page scan goes. The mandated table is in 管理层讨论与分析; measured on page 13, 23
 #: and (Canadian Solar's 327-page report) 68. A bound is still right: its cost falls on every report
 #: with no table.
@@ -379,6 +436,41 @@ def tidy_member_name(raw: str) -> str:
             continue
         out.append(ch)
     return "".join(out).strip()
+
+
+#: A figure inside a member name: digits grouped by a comma, or a name ending in a digit
+#: (`铝锭3,5`, `上海市27`). A real name may carry a decimal (`32.5 等级水泥`), never these.
+_FIGURE_IN_NAME = re.compile(r"\d[,，]\d|\d$")
+#: More revenue than any Chinese company has reported in a year, in yuan (Sinopec's peak was
+#: ~3.3 trillion): a headerless table past it misstates its unit.
+_MOST_REVENUE = 5e12
+#: A note marker set beside a name (`注4`), and a row's own numbering (`1.主营业务`).
+_NOTE_MARKER = re.compile(r"注\d")
+_ROW_NUMBER = re.compile(r"^\d{1,2}\s*[.\uff0e、](?!\d)\s*")
+_TOTAL_FIRST = re.compile(r"^(合计|小计|总计)")
+#: A note marker alone on a name line (`注`, `注1`).
+_NOTE_ONLY = re.compile(r"^注\s*\d?$")
+#: What a member name holds only when another line fused into it: a statements note (`注释5.投资
+#: 收益`), a section after the name (`酒店业3、公司`, `C.主要客户情况`), the customer table
+#: (`前五名客户`), a sub-column label, a glyph from a broken font encoding (`Ç软件`), or two places
+#: (`华中地区西北地区`). Measured on the header-row reader's fourth gate (2026-11-29): 12 of 148
+#: gained reports.
+_FUSED_NAME = re.compile(
+    r"注释|前五名|主要客户|本年数|上年数|本期数|上期数"
+    r"|[㐀-鿿]\d{1,2}\s*[.\uff0e、](?!\d)|^[A-Z]\s*[.\uff0e、]"
+    r"|[\u00c0-\u00ff]"
+    r"|(?:地区|省|市).*(?:地区|省|市)$"
+)
+
+
+def _headerless_name(name: str) -> str:
+    """A headerless table's member name with what its layout set beside it taken out: note markers
+    and the row's numbering (万科 (000002) FY2023, `注42.其他业务` for `2. 其他业务` beside `注4`),
+    and anything after a total's label (`合计本公司`, 兰花科创 (600123) FY2003), which is the
+    table's stated total, not a member."""
+    name = _ROW_NUMBER.sub("", _NOTE_MARKER.sub("", name).lstrip(".\uff0e、")).rstrip("*\uff0a")
+    total = _TOTAL_FIRST.match(name)
+    return total.group(1) if total else name
 
 
 def _number(text: str) -> float:
@@ -499,6 +591,7 @@ def parse_segment_page(
     scale: int = 1,
     composition: bool = False,
     older: bool = False,
+    headerless: bool = False,
 ) -> list[CnSegmentRow]:
     """Rebuild the mandated tables from one page's positioned text, or with `composition` the
     Shenzhen `营业收入构成` table (`COMPOSITION`), read with the same machinery: its amount column
@@ -511,6 +604,13 @@ def parse_segment_page(
     may have no cost column; `分行业`/`分产品` rows move the combined table's axis; and a row of
     labels that is no header (the share table after it) ends the table. Without `older` none of
     it runs.
+
+    With `headerless` as well, AN OLDER HEADER ROW OPENS ITS OWN TABLE where no heading the reader
+    knows has: of 240 reports read into no rows (2026-11-29), 26 that state a split held a header
+    `_older_header` accepts under a heading it does not (`报告期主营业务收入及主营业务利润的构成`,
+    `①、主营业务分行业、产品情况表`, `⑴主营业务分行业、分产品情况表`), and the headings are a
+    long tail no list covers. The axis is the header's own name label (`_header_axis`), and each
+    axis is read once. Without `headerless` a table opens only at a heading, as before.
 
     AN ITEM IS PLACED IN A COLUMN BY WHERE IT ENDS, between where two header labels START. A money
     cell is right-aligned, so where it starts depends on its length (中免's 17-digit revenue starts
@@ -678,6 +778,10 @@ def parse_segment_page(
             name_end = rev_end = cost_end = name_x = name_lo = 0.0
             name_hi = _NO_EDGE
             continue
+        if not axis and headerless and older:
+            opened = _header_axis(lines, k, heights)
+            if opened is not None and opened not in read:
+                axis, opened_at = opened, scale
         if not axis:
             continue
         if name_lo > 0 or name_hi < _NO_EDGE:
@@ -693,6 +797,18 @@ def parse_segment_page(
             joined = "".join(i.s for i in line)
         if older:
             found = _older_header(lines, k, heights)
+            if found is not None and headerless:
+                # A HEADER NAMES ITS OWN TABLE'S AXIS when no heading did: 上海友谊 (600827) FY2008
+                # heads its tables `①、`/`②、`, so its region table's `地区 | 营业收入` header
+                # follows the industry rows with nothing between them. A header of an axis
+                # already read is another table of it (the `③、` list of the lines over 10%).
+                own = _header_axis(lines, k, heights)
+                if own is not None and own != axis:
+                    if own in read:
+                        close()
+                        axis = ""
+                        continue
+                    axis = own
             if found is not None:
                 close()
                 read.add(axis)
@@ -721,7 +837,7 @@ def parse_segment_page(
                 and abs(y - header_y) <= 15
                 and not column(k, name_end, rev_end)
                 and re.sub(r"\s", "", "".join(i.s for i in line if _end(i) <= name_end))
-                in _OLDER_NAME_HDR | {""}
+                in _OLDER_NAME_HDR | {""} | (_SUB_COLUMN if headerless else frozenset())
             ):
                 # The header's other lines (`分产品`, `润率(%)`), which hold no figure and no name.
                 # Not a row set close under a one-line header: 大同煤业's region table puts `国内`
@@ -748,6 +864,21 @@ def parse_segment_page(
             or (composing and _COMPOSITION_ENDS.search(joined))
             or (_NUMBERED.match(joined) and not is_a_row(k))
             or (older and _OLDER_SECTION.match(joined) and not is_a_row(k))
+            or (headerless and _CIRCLED_SECTION.match(joined) and not is_a_row(k))
+            or (
+                headerless
+                and (_UNPUNCTUATED_SECTION.match(joined) or _NOTE.match(joined))
+                and not is_a_row(k)
+            )
+            # A ROW OF LABELS OVER THE MONEY COLUMNS is the next table's header (华锦's
+            # `产品名称 | 销售收入 | 销售成本`, then `项目 | 本年末 | 上年末`): with no heading to
+            # bound a headerless table, nothing else stops its figures falling in this one's.
+            or (
+                headerless
+                and bool(rows)
+                and not column(k, name_end, rev_end)
+                and any(_CJK.search(i.s) and _end(i) > name_end and i.x < cost_end for i in line)
+            )
             # In the NAME column only: a growth column's header prints `（%）` too (大同煤业 sets
             # `(%)` on a line of its own, 18 pt under its header).
             or (
@@ -918,7 +1049,18 @@ def parse_segment_page(
             elif _HEADING.search(tidy_member_name(text)):
                 headings.append((y, _label(tidy_member_name(text))))
         named = [
-            (tidy_member_name("".join(t for _, t in sorted(r.names, key=lambda n: -n[0]))), r)
+            (
+                tidy_member_name(
+                    "".join(
+                        t
+                        for _, t in sorted(r.names, key=lambda n: -n[0])
+                        # A NOTE MARKER SET AS A LINE OF ITS OWN in the name column (上海石化
+                        # FY2023's `注` beside its refined products): never a name.
+                        if not (headerless and _NOTE_ONLY.match(t.strip()))
+                    )
+                ),
+                r,
+            )
             for r in table_rows
         ]
         if table_rows and table_rows[0].axis == _COMPOSITION_AXIS:
@@ -932,6 +1074,21 @@ def parse_segment_page(
             continue
         if table_rows and table_rows[0].axis == _SKIPPED_AXIS:
             continue
+        if headerless:
+            # A FIGURE IN A NAME IS A FIGURE SPLIT ACROSS THE NAME COLUMN: 云南铝业 (000807) FY2010
+            # sets `3,192,152,336` as `3,1` and `92,152,336`, so every value read is a fragment and
+            # the fragments reconcile to their own sum. The table is not read.
+            if any(_FIGURE_IN_NAME.search(n) for n, _ in named):
+                continue
+            named = [(_headerless_name(n), r) for n, r in named]
+            # A FUSED NAME MEANS THE TABLE'S BOUNDS ARE WRONG, and its other rows are suspect too
+            # (`_FUSED_NAME`). And a geography table listing business lines is no geography table
+            # (民生银行 (600016) FY2009 follows its regions with `按业务种类划分的分部经营业绩`).
+            if any(
+                _FUSED_NAME.search(n) or (r.axis == "cninfo:分地区" and n.endswith("业务"))
+                for n, r in named
+            ):
+                continue
         kept = _without_restated_totals([(n, r) for n, r in named if n], headings)
         if composition:
             # A group IS the company's total, so an `其中：` with no row above it in the group is
@@ -1628,6 +1785,9 @@ def _tables(
 
     def older(period: str) -> CnParseResult | None:
         carried = 1
+        #: Pages with no older heading, with the unit in force above each: read for a header row
+        #: alone once no heading page gives rows, so a report read from a heading reads as before.
+        headerless: list[tuple[int, int]] = []
         for index in range(min(scan_pages, len(document))):
             items = read_items(document, index)
             if _older_heading_on(items):
@@ -1635,7 +1795,28 @@ def _tables(
                 if rows:
                     facts = facts_from_rows(rows, period, partial_lists=True)
                     return CnParseResult(facts, index + 1, period)
+            elif _OLDER_REVENUE_WORDS.search("".join(i.s for i in items)):
+                headerless.append((index, carried))
             carried = unit_stated_last(items, carried)
+        # A HEADERLESS TABLE TAKES ONLY A UNIT ITS OWN PAGE OR HEADER STATES. The unit carried from
+        # earlier pages belongs to whatever table stated it: 兰花科创 (600123) FY2003's region
+        # table is in the statements' notes, in yuan, and read with the 万元 carried from MD&A it
+        # was 10,000 times too large (17 trillion yuan). Five of the first gate's 158 gains were.
+        for index, _unit in headerless:
+            rows = parse_segment_page(
+                *joined(index, read_items(document, index)), 1, older=True, headerless=True
+            )
+            if any(r.revenue > _MOST_REVENUE for r in rows):
+                # A UNIT THE TABLE MISSTATES: 华锦 (000059) FY2005 heads its tables `单位：万元`
+                # over yuan figures (its total assets are 4.15 bn yuan on the next page), which
+                # read as 32 trillion yuan. No unit is guessed; the page is not read.
+                continue
+            # A HEADERLESS READ KEEPS ONLY WHAT RECONCILES: with no heading to say what a table is,
+            # one that adds up to no total is not trusted (a bank's interest-income lines read
+            # under its regions, 2013).
+            facts = [f for f in facts_from_rows(rows, period, partial_lists=True) if f.partition_id]
+            if facts:
+                return CnParseResult(facts, index + 1, period)
         return None
 
     period: str | None = None
