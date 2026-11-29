@@ -218,7 +218,7 @@ _OLDER_SECTION = re.compile(r"^\s*[0-9一二三四五六七八九十]+\s*[、.\u
 #: numeral (`4 资产构成变动情况`, 华锦 (000059) FY2005, whose asset table follows its region table
 #: and puts last year's receivables in the revenue column), and a note under the table
 #: (`注：作为本报告用途，本集团地区分部的定义为`), which otherwise joins the total's name.
-_UNPUNCTUATED_SECTION = re.compile(r"^\s*\d{1,2}\s+[㐀-鿿]")
+_UNPUNCTUATED_SECTION = re.compile(r"^\s*\d{1,2}\s*[㐀-鿿]")
 _NOTE = re.compile(r"^\s*注\s*[:：0-9]")
 #: A header's sub-column labels (`本年数 | 上年数`), which a narrow table sets under its labels and
 #: starting in the name column: read as a name, `本年数` joins the first member (广西桂冠 (600236)
@@ -441,6 +441,9 @@ def tidy_member_name(raw: str) -> str:
 #: A figure inside a member name: digits grouped by a comma, or a name ending in a digit
 #: (`铝锭3,5`, `上海市27`). A real name may carry a decimal (`32.5 等级水泥`), never these.
 _FIGURE_IN_NAME = re.compile(r"\d[,，]\d|\d$")
+#: More revenue than any Chinese company has reported in a year, in yuan (Sinopec's peak was
+#: ~3.3 trillion): a headerless table past it misstates its unit.
+_MOST_REVENUE = 5e12
 #: A note marker set beside a name (`注4`), and a row's own numbering (`1.主营业务`).
 _NOTE_MARKER = re.compile(r"注\d")
 _ROW_NUMBER = re.compile(r"^\d{1,2}\s*[.\uff0e、](?!\d)\s*")
@@ -452,7 +455,7 @@ def _headerless_name(name: str) -> str:
     and the row's numbering (万科 (000002) FY2023, `注42.其他业务` for `2. 其他业务` beside `注4`),
     and anything after a total's label (`合计本公司`, 兰花科创 (600123) FY2003), which is the
     table's stated total, not a member."""
-    name = _ROW_NUMBER.sub("", _NOTE_MARKER.sub("", name))
+    name = _ROW_NUMBER.sub("", _NOTE_MARKER.sub("", name).lstrip(".\uff0e、"))
     total = _TOTAL_FIRST.match(name)
     return total.group(1) if total else name
 
@@ -1771,8 +1774,16 @@ def _tables(
             rows = parse_segment_page(
                 *joined(index, read_items(document, index)), 1, older=True, headerless=True
             )
-            if rows:
-                facts = facts_from_rows(rows, period, partial_lists=True)
+            if any(r.revenue > _MOST_REVENUE for r in rows):
+                # A UNIT THE TABLE MISSTATES: 华锦 (000059) FY2005 heads its tables `单位：万元`
+                # over yuan figures (its total assets are 4.15 bn yuan on the next page), which
+                # read as 32 trillion yuan. No unit is guessed; the page is not read.
+                continue
+            # A HEADERLESS READ KEEPS ONLY WHAT RECONCILES: with no heading to say what a table is,
+            # one that adds up to no total is not trusted (a bank's interest-income lines read
+            # under its regions, 2013).
+            facts = [f for f in facts_from_rows(rows, period, partial_lists=True) if f.partition_id]
+            if facts:
                 return CnParseResult(facts, index + 1, period)
         return None
 
