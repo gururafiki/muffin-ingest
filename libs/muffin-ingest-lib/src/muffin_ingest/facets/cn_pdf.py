@@ -438,6 +438,25 @@ def tidy_member_name(raw: str) -> str:
     return "".join(out).strip()
 
 
+#: A figure inside a member name: digits grouped by a comma, or a name ending in a digit
+#: (`铝锭3,5`, `上海市27`). A real name may carry a decimal (`32.5 等级水泥`), never these.
+_FIGURE_IN_NAME = re.compile(r"\d[,，]\d|\d$")
+#: A note marker set beside a name (`注4`), and a row's own numbering (`1.主营业务`).
+_NOTE_MARKER = re.compile(r"注\d")
+_ROW_NUMBER = re.compile(r"^\d{1,2}\s*[.\uff0e、]\s*")
+_TOTAL_FIRST = re.compile(r"^(合计|小计|总计)")
+
+
+def _headerless_name(name: str) -> str:
+    """A headerless table's member name with what its layout set beside it taken out: note markers
+    and the row's numbering (万科 (000002) FY2023, `注42.其他业务` for `2. 其他业务` beside `注4`),
+    and anything after a total's label (`合计本公司`, 兰花科创 (600123) FY2003), which is the
+    table's stated total, not a member."""
+    name = _ROW_NUMBER.sub("", _NOTE_MARKER.sub("", name))
+    total = _TOTAL_FIRST.match(name)
+    return total.group(1) if total else name
+
+
 def _number(text: str) -> float:
     return float(text.replace(",", ""))
 
@@ -1028,6 +1047,13 @@ def parse_segment_page(
             continue
         if table_rows and table_rows[0].axis == _SKIPPED_AXIS:
             continue
+        if headerless:
+            # A FIGURE IN A NAME IS A FIGURE SPLIT ACROSS THE NAME COLUMN: 云南铝业 (000807) FY2010
+            # sets `3,192,152,336` as `3,1` and `92,152,336`, so every value read is a fragment and
+            # the fragments reconcile to their own sum. The table is not read.
+            if any(_FIGURE_IN_NAME.search(n) for n, _ in named):
+                continue
+            named = [(_headerless_name(n), r) for n, r in named]
         kept = _without_restated_totals([(n, r) for n, r in named if n], headings)
         if composition:
             # A group IS the company's total, so an `其中：` with no row above it in the group is
@@ -1737,9 +1763,13 @@ def _tables(
             elif _OLDER_REVENUE_WORDS.search("".join(i.s for i in items)):
                 headerless.append((index, carried))
             carried = unit_stated_last(items, carried)
-        for index, unit in headerless:
+        # A HEADERLESS TABLE TAKES ONLY A UNIT ITS OWN PAGE OR HEADER STATES. The unit carried from
+        # earlier pages belongs to whatever table stated it: 兰花科创 (600123) FY2003's region
+        # table is in the statements' notes, in yuan, and read with the 万元 carried from MD&A it
+        # was 10,000 times too large (17 trillion yuan). Five of the first gate's 158 gains were.
+        for index, _unit in headerless:
             rows = parse_segment_page(
-                *joined(index, read_items(document, index)), unit, older=True, headerless=True
+                *joined(index, read_items(document, index)), 1, older=True, headerless=True
             )
             if rows:
                 facts = facts_from_rows(rows, period, partial_lists=True)

@@ -203,3 +203,21 @@ def test_the_axis_comes_from_the_header_s_own_label() -> None:
         ]
     ]
     assert cn_pdf._header_axis(lines, 0, [500.0]) is None
+
+
+def test_a_headerless_name_drops_note_markers_numbering_and_what_follows_a_total() -> None:
+    assert cn_pdf._headerless_name("1.主营业务") == "主营业务"
+    assert cn_pdf._headerless_name("注42.其他业务") == "其他业务"
+    assert (
+        cn_pdf._headerless_name("房地产开发及相关资产经营业注4务") == "房地产开发及相关资产经营业务"
+    )
+    assert cn_pdf._headerless_name("合计本公司") == "合计"
+    assert cn_pdf._headerless_name("注塑件") == "注塑件"  # 注 followed by no digit is a word
+    assert cn_pdf._headerless_name("32.5 等级水泥") == "32.5 等级水泥"
+
+
+def test_a_figure_in_a_name_is_a_split_figure_and_a_decimal_is_not() -> None:
+    assert cn_pdf._FIGURE_IN_NAME.search("铝锭3,5")
+    assert cn_pdf._FIGURE_IN_NAME.search("上海市27")
+    assert not cn_pdf._FIGURE_IN_NAME.search("32.5 等级水泥")
+    assert not cn_pdf._FIGURE_IN_NAME.search("42.5 等级及以上水泥")
