@@ -50,6 +50,26 @@ MAX_INSTANCE_BYTES = 64 * 1024 * 1024
 
 _NON_CONSOLIDATED = ("ConsolidatedOrNonConsolidatedAxis", "NonConsolidatedMember")
 
+#: THE TWO CONTEXTS ON WHICH A FILING TAGS THE TOTAL OF ITS OWN SEGMENT SPLIT. Measured 2026-11-29:
+#: a bank's business lines are stated as gross profit, which no consolidated fact carries, and the
+#: filing tags their total here under its own extension concept (SMFG `ConsolidatedGrossProfit`
+#: ¥4,844,693 m on `ReportableSegmentsMember`, Resona `GrossOperatingProfit` ¥816,627 m on
+#: `TotalOfReportableSegmentsAndOthersMember`). Musashino Bank tags its segment revenue there
+#: (¥105,863 m) apart from its consolidated 経常収益 (¥105,684 m), the gap being items outside the
+#: segments. These are the filing's own figures, so a table may anchor on them, after the
+#: consolidated ones (`sn.read_note`, `fallback`).
+_SEGMENT_TOTALS = frozenset(
+    {"ReportableSegmentsMember", "TotalOfReportableSegmentsAndOthersMember"}
+)
+
+#: A LINE OF MORE THAN 60 CHARACTERS IS PROSE, NOT A HEADING. A line counts as a heading unless it
+#: ends in 「。」, and a list does not: Musashino Bank describes its other businesses in one
+#: 151-character line ending 「…地域商社業務、…投資助言業務」, whose 地域 made its FY2026 business
+#: table a geography one, refused for naming no place. Measured 2026-11-29 over 600 filers' newest
+#: reports: every line over 60 characters read as a heading was such prose (9), while real headings,
+#: 「3 報告セグメントごとの売上高、利益又は損失、資産…に関する情報」 among them, stop below 60.
+MAX_HEADING = 60
+
 
 # ── The code list ──────────────────────────────────────────────────────────────────────────────
 
@@ -239,6 +259,7 @@ def build_vocabulary(
             labels=tuple(sn.Label(p, r) for p, r in by_rule["label"]),
             concepts=tuple((r, p) for p, r in by_rule.get("concept", [])),
             members=tuple(sn.Heading(p, r) for p, r in by_rule.get("member", [])),
+            max_heading=MAX_HEADING,
         ),
         blocks=tuple(by_rule["block"]),
         axes=axis_by_kind,
@@ -325,20 +346,45 @@ def anchor_contexts(
     return out
 
 
+def segment_total_contexts(
+    xml: str, *, nonconsolidated: bool
+) -> dict[str, tuple[str | None, str | None, str | None]]:
+    """The contexts whose only dimension is `OperatingSegmentsAxis` at a segment total
+    (`_SEGMENT_TOTALS`), beside `NonConsolidatedMember` for a company without subsidiaries."""
+    typed = {m.group(1) for m in _TYPED.finditer(xml)}
+    out: dict[str, tuple[str | None, str | None, str | None]] = {}
+    for ctx_id, ctx in segments.parse_contexts(xml).items():
+        if ctx_id in typed:
+            continue
+        dims = {_local(a): _local(m) for a, m in ctx.dims.items()}
+        if nonconsolidated and dims.get(_NON_CONSOLIDATED[0]) == _NON_CONSOLIDATED[1]:
+            del dims[_NON_CONSOLIDATED[0]]
+        if len(dims) == 1 and dims.get("OperatingSegmentsAxis") in _SEGMENT_TOTALS:
+            out[ctx_id] = (ctx.start, ctx.end, ctx.instant)
+    return out
+
+
 def read_report(xml: str, vocabulary: Vocabulary) -> ReportRead:
-    """A report's segment note read against its own figures."""
+    """A report's segment note read against its own figures: consolidated ones first, then the
+    segment totals it tags (`segment_total_contexts`) for a table that matched none."""
     found = _block(xml, vocabulary.blocks)
     if found is None:
         return ReportRead(None, False, sn.NoteRead())
     concept, role, text = found
     nonconsolidated = role == "nonconsolidated"
-    anchors = sn.anchors_of(
-        _numeric_facts(xml),
-        anchor_contexts(xml, nonconsolidated=nonconsolidated),
-        segments.parse_units(xml),
+    facts = _numeric_facts(xml)
+    units = segments.parse_units(xml)
+    anchors = sn.anchors_of(facts, anchor_contexts(xml, nonconsolidated=nonconsolidated), units)
+    totals = sn.anchors_of(
+        facts, segment_total_contexts(xml, nonconsolidated=nonconsolidated), units
     )
     note = sn.read_note(
-        text, anchors, vocabulary.note, axis_prefix=PREFIX, axes=dict(vocabulary.axes)
+        text,
+        anchors,
+        vocabulary.note,
+        axis_prefix=PREFIX,
+        axes=dict(vocabulary.axes),
+        fallback=totals,
     )
     return ReportRead(concept, nonconsolidated, note)
 

@@ -685,3 +685,95 @@ def test_a_share_column_is_no_member() -> None:
     )
     r = _one(html, _revenue(1_000e6))
     assert _members(r) == {"生活関連": 600e6, "加工材料": 400e6}
+
+
+# ── The filing's own segment totals (EDINET, 2026-11-29) ─────────────────────────────────────
+
+
+BANK = (
+    "<p>報告セグメントごとの利益又は損失の金額に関する情報</p><p>(単位:百万円)</p><table>"
+    "<tr><td></td><td>個人部門</td><td>法人部門</td><td>市場部門</td><td>計</td></tr>"
+    "<tr><td>業務粗利益</td><td>410,576</td><td>485,453</td><td>-79,402</td><td>816,627</td></tr>"
+    "<tr><td>セグメント利益</td><td>110,000</td><td>180,000</td><td>-90,000</td><td>205,000</td></tr>"
+    "</table>"
+)
+
+
+def _total(concept: str, value: float) -> sn.Anchor:
+    return sn.Anchor(concept, value, "2025-04-01", "2026-03-31", None, "JPY")
+
+
+def test_a_fallback_places_only_a_table_the_consolidated_anchors_place_nothing_for() -> None:
+    """A fallback anchor is the filing's segment total. It places a split the consolidated facts
+    cannot (a bank's total income), and profit learns the split from total income."""
+    # The profit total (205,000) is tagged and its members (200,000) do not add up to it.
+    fallback = [
+        _total("x:GrossOperatingProfit", 816_627e6),
+        _total("x:SegmentProfit", 205_000e6),
+    ]
+    r = sn.read_note(BANK, [], VOCABULARY, axis_prefix="edinet:", axes=AXES, fallback=fallback)
+    assert _members(r, "total_income") == {"個人部門": 410_576e6, "法人部門": 485_453e6,
+                                           "市場部門": -79_402e6}  # fmt: skip
+    profit = [f for f in r.facts if f.metric_code == "operating_income"]
+    assert profit and all(f.partition_id == 1 and f.reconciled_to is None for f in profit)
+    alone = sn.read_note(BANK, [], VOCABULARY, axis_prefix="edinet:", axes=AXES)
+    assert not [f for f in alone.facts if f.partition_id]
+
+
+def test_a_fallback_never_replaces_a_split_the_consolidated_anchors_place() -> None:
+    """Where a consolidated fact already places the split, the segment total is never consulted,
+    even when another line adds up to it: a table read today reads the same."""
+    html = (
+        "<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p><table>"
+        "<tr><td></td><td>A事業</td><td>B事業</td><td>計</td></tr>"
+        "<tr><td>外部顧客への売上高</td><td>60</td><td>40</td><td>100</td></tr>"
+        "<tr><td>セグメント間の内部売上高</td><td>5</td><td>5</td><td>10</td></tr>"
+        "<tr><td>計</td><td>65</td><td>45</td><td>110</td></tr>"
+        "</table>"
+    )
+    fallback = [_total("jpcrp_cor:RevenuesFromExternalCustomers", 110e6)]
+    r = sn.read_note(html, [_revenue(100e6)], VOCABULARY, axis_prefix="edinet:", axes=AXES,
+                     fallback=fallback)  # fmt: skip
+    assert _members(r) == {"A事業": 60e6, "B事業": 40e6}
+    assert {f.reconciled_to for f in r.facts if f.metric_code == "revenue"} == {100e6}
+
+
+def test_revenue_keeps_precedence_over_total_income_when_a_table_states_both() -> None:
+    """A split is learned from revenue first: a table stating both lines places profit by revenue's
+    partition. Here the two disagree on which members reconcile."""
+    html = (
+        "<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p><table>"
+        "<tr><td></td><td>A事業</td><td>B事業</td><td>C事業</td><td>計</td></tr>"
+        "<tr><td>外部顧客への売上高</td><td>60</td><td>40</td><td>7</td><td>100</td></tr>"
+        "<tr><td>業務粗利益</td><td>30</td><td>20</td><td>10</td><td>60</td></tr>"
+        "<tr><td>セグメント利益</td><td>3</td><td>2</td><td>1</td><td>7</td></tr>"
+        "</table>"
+    )
+    # Profit's total (7) is tagged and its members (6) add up to nothing, so it inherits a split:
+    # revenue's places C at 0, total income's at 1.
+    anchors = [_revenue(100e6), _total("x:GrossOperatingProfit", 60e6),
+               _total("jppfs_cor:OperatingIncome", 7e6)]  # fmt: skip
+    r = sn.read_note(html, anchors, VOCABULARY, axis_prefix="edinet:", axes=AXES)
+    revenue = {f.member_code: f.partition_id for f in r.facts if f.metric_code == "revenue"}
+    profit = {f.member_code: f.partition_id for f in r.facts if f.metric_code == "operating_income"}
+    assert revenue == {"edinet:A事業": 1, "edinet:B事業": 1, "edinet:C事業": 0}
+    assert profit == revenue
+
+
+def test_the_fallback_reading_keeps_the_consolidated_anchors() -> None:
+    """Revenue adds up only to the segment total; profit adds up only to a consolidated figure. The
+    retry reads with both sets, so profit keeps its consolidated match rather than vanishing."""
+    html = (
+        "<p>報告セグメントごとの売上高及び利益に関する情報</p><p>(単位:百万円)</p><table>"
+        "<tr><td></td><td>A事業</td><td>B事業</td><td>計</td></tr>"
+        "<tr><td>外部顧客への売上高</td><td>60</td><td>40</td><td>100</td></tr>"
+        "<tr><td>セグメント利益</td><td>8</td><td>4</td><td>12</td></tr>"
+        "</table>"
+    )
+    consolidated = [_total("jppfs_cor:OperatingIncome", 12e6)]
+    fallback = [_total("jpcrp_cor:RevenuesFromExternalCustomers", 100e6)]
+    r = sn.read_note(html, consolidated, VOCABULARY, axis_prefix="edinet:", axes=AXES,
+                     fallback=fallback)  # fmt: skip
+    assert _members(r) == {"A事業": 60e6, "B事業": 40e6}
+    profit = [f for f in r.facts if f.metric_code == "operating_income"]
+    assert profit and {f.reconciled_to for f in profit} == {12e6}
