@@ -214,6 +214,10 @@ _OLDER_HEADING = re.compile(
 #: its key accounting data under its region table, and before 2026-11-26 every row of it was read
 #: as a product, this year's figure fused into the name: 41 reports carried such names.
 _OLDER_SECTION = re.compile(r"^\s*[0-9一二三四五六七八九十]+\s*[、.\uff0e]")
+#: A section numbered with a circled or bracketed numeral (`③、主要供应商、客户情况`, `⑵`): with
+#: `headerless` it ends a table, which no known heading does there. 上海友谊 FY2008 follows its
+#: region table with `④、` and a supplier line whose figure falls in the revenue column.
+_CIRCLED_SECTION = re.compile(r"^\s*[\u2460-\u2473\u2474-\u2487]")
 _INDICATOR_ROW = re.compile(r"[（(]\s*(?:元|股|元\s*/\s*股|%|％)\s*[)）]")
 #: A memo line under a row, never a member (永新股份 002014 FY2010: `其中：关联交易 0`).
 _RELATED_MEMO = re.compile(r"^其中\s*[:：]?\s*关联交易")
@@ -236,6 +240,8 @@ _OLDER_NAME_HDR = frozenset(
         "分产品或分行业",
     )
 )
+#: A page an older header can be on: it names a revenue label (`OLDER_REV_HDR`).
+_OLDER_REVENUE_WORDS = re.compile(r"营业收入|主营业务收入")
 #: A table with no cost column: only the region table prints one.
 _REVENUE_ONLY_NAME_HDR = frozenset(("地区", "分地区"))
 
@@ -313,6 +319,31 @@ def _older_header(
     beyond = [i.x for i in block if i.x > cost_h.x and not _NUMERIC.match(i.s.strip())]
     cost_end = min(beyond) if beyond else cost_h.x + (cost_h.x - rev_h.x)
     return name_x, rev_h.x, cost_h.x, cost_end, _end(cost_h) + _GUTTER
+
+
+def _header_axis(
+    lines: Sequence[Sequence[TextItem]], k: int, heights: Sequence[float]
+) -> str | None:
+    """The axis an older header on line `k` names by its name label, or None when line `k` holds
+    no older header (`_older_header`). `分行业或分产品` opens on industry, as the combined table's
+    heading does; its `分产品` row moves it."""
+    found = _older_header(lines, k, heights)
+    if found is None:
+        return None
+    rev_x = found[1]
+    near = [
+        n
+        for n in range(max(0, k - 3), min(len(lines), k + 4))
+        if abs(heights[n] - heights[k]) <= 15
+    ]
+    label = re.sub(r"\s", "", "".join(i.s for n in near for i in lines[n] if _end(i) <= rev_x + 1))
+    if "行业" in label:
+        return "cninfo:分行业"
+    if "产品" in label:
+        return "cninfo:分产品"
+    if "地区" in label:
+        return "cninfo:分地区"
+    return None
 
 
 #: How far the page scan goes. The mandated table is in 管理层讨论与分析; measured on page 13, 23
@@ -499,6 +530,7 @@ def parse_segment_page(
     scale: int = 1,
     composition: bool = False,
     older: bool = False,
+    headerless: bool = False,
 ) -> list[CnSegmentRow]:
     """Rebuild the mandated tables from one page's positioned text, or with `composition` the
     Shenzhen `营业收入构成` table (`COMPOSITION`), read with the same machinery: its amount column
@@ -511,6 +543,13 @@ def parse_segment_page(
     may have no cost column; `分行业`/`分产品` rows move the combined table's axis; and a row of
     labels that is no header (the share table after it) ends the table. Without `older` none of
     it runs.
+
+    With `headerless` as well, AN OLDER HEADER ROW OPENS ITS OWN TABLE where no heading the reader
+    knows has: of 240 reports read into no rows (2026-11-29), 26 that state a split held a header
+    `_older_header` accepts under a heading it does not (`报告期主营业务收入及主营业务利润的构成`,
+    `①、主营业务分行业、产品情况表`, `⑴主营业务分行业、分产品情况表`), and the headings are a
+    long tail no list covers. The axis is the header's own name label (`_header_axis`), and each
+    axis is read once. Without `headerless` a table opens only at a heading, as before.
 
     AN ITEM IS PLACED IN A COLUMN BY WHERE IT ENDS, between where two header labels START. A money
     cell is right-aligned, so where it starts depends on its length (中免's 17-digit revenue starts
@@ -678,6 +717,10 @@ def parse_segment_page(
             name_end = rev_end = cost_end = name_x = name_lo = 0.0
             name_hi = _NO_EDGE
             continue
+        if not axis and headerless and older:
+            opened = _header_axis(lines, k, heights)
+            if opened is not None and opened not in read:
+                axis, opened_at = opened, scale
         if not axis:
             continue
         if name_lo > 0 or name_hi < _NO_EDGE:
@@ -693,6 +736,18 @@ def parse_segment_page(
             joined = "".join(i.s for i in line)
         if older:
             found = _older_header(lines, k, heights)
+            if found is not None and headerless:
+                # A HEADER NAMES ITS OWN TABLE'S AXIS when no heading did: 上海友谊 (600827) FY2008
+                # heads its tables `①、`/`②、`, so its region table's `地区 | 营业收入` header
+                # follows the industry rows with nothing between them. A header of an axis
+                # already read is another table of it (the `③、` list of the lines over 10%).
+                own = _header_axis(lines, k, heights)
+                if own is not None and own != axis:
+                    if own in read:
+                        close()
+                        axis = ""
+                        continue
+                    axis = own
             if found is not None:
                 close()
                 read.add(axis)
@@ -748,6 +803,7 @@ def parse_segment_page(
             or (composing and _COMPOSITION_ENDS.search(joined))
             or (_NUMBERED.match(joined) and not is_a_row(k))
             or (older and _OLDER_SECTION.match(joined) and not is_a_row(k))
+            or (headerless and _CIRCLED_SECTION.match(joined) and not is_a_row(k))
             # In the NAME column only: a growth column's header prints `（%）` too (大同煤业 sets
             # `(%)` on a line of its own, 18 pt under its header).
             or (
@@ -1628,6 +1684,9 @@ def _tables(
 
     def older(period: str) -> CnParseResult | None:
         carried = 1
+        #: Pages with no older heading, with the unit in force above each: read for a header row
+        #: alone once no heading page gives rows, so a report read from a heading reads as before.
+        headerless: list[tuple[int, int]] = []
         for index in range(min(scan_pages, len(document))):
             items = read_items(document, index)
             if _older_heading_on(items):
@@ -1635,7 +1694,16 @@ def _tables(
                 if rows:
                     facts = facts_from_rows(rows, period, partial_lists=True)
                     return CnParseResult(facts, index + 1, period)
+            elif _OLDER_REVENUE_WORDS.search("".join(i.s for i in items)):
+                headerless.append((index, carried))
             carried = unit_stated_last(items, carried)
+        for index, unit in headerless:
+            rows = parse_segment_page(
+                *joined(index, read_items(document, index)), unit, older=True, headerless=True
+            )
+            if rows:
+                facts = facts_from_rows(rows, period, partial_lists=True)
+                return CnParseResult(facts, index + 1, period)
         return None
 
     period: str | None = None
