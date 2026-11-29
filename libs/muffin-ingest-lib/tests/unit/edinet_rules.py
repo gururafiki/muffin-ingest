@@ -41,6 +41,8 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
         125,
     ),
     ("label", r"セグメント間", "skip", 120),
+    # A share of the total is no member: Nagase heads a column 「構成比率(%)」.
+    ("label", r"構成比", "skip", 119),
     ("label", r"小計", "subtotal", 115),
     (
         "label",
@@ -66,6 +68,18 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
     ("label", r"減価償却費", "depreciation", 80),
     ("label", r"有形固定資産及び無形固定資産の増加額|^資本的支出$", "capital_expenditure", 75),
     ("label", r"有形固定資産|非流動資産", "long_lived_assets", 70),
+    # Places: a geography table with not one among its members is no geography table (version 4).
+    # The list is broad, not complete; one known place is enough.
+    ("member", r"^(日本|国内|海外|本邦|外国)$|^その他(の)?(地域|海外|国)", "geography", 20),
+    (
+        "member",
+        r"米国|アメリカ|北米|南米|中南米|北中米|中米|米州|米大陸|欧州|ヨーロッパ|欧米|アジア|中国|"
+        r"オセアニア|豪州|オーストラリア|中東|中近東|アフリカ|ロシア|インド|韓国|台湾|香港|タイ|"
+        r"ベトナム|インドネシア|シンガポール|マレーシア|フィリピン|ブラジル|メキシコ|カナダ|ドイツ|"
+        r"英国|イギリス|フランス|イタリア|スペイン|オランダ|スイス|北欧|西欧|東欧",
+        "geography",
+        10,
+    ),
     # A line with no label of its own earns a metric from the concept its members sum to.
     (
         "concept",

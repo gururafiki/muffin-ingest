@@ -885,7 +885,11 @@ def read_note(
         kind = (own or "business") if vocabulary.spaced else (own or kind)
         scale = scale_of([*table.before, *(" ".join(r) for r in table.rows[:3])]) or scale
         table_kind = kind
-        if kind is not None and kind != "skip":
+        if kind is not None and kind != "skip" and vocabulary.spaced:
+            # A TABLE OF PLACES IS GEOGRAPHY WHATEVER ITS HEADING SAYS, in Europe. Japan's place
+            # vocabulary only refuses a geography table with no place (`_read_table`): a company
+            # whose reportable segments are regions files them as 報告セグメント, and they stay on
+            # that axis as the filing labels them.
             table_kind = _member_kind(table, vocabulary) or kind
         elif (
             kind == "skip" and vocabulary.spaced and _member_kind(table, vocabulary) == "geography"
@@ -1037,7 +1041,7 @@ def _read_table(
                     to_rounding=to_rounding)
         for lines in (by_column, by_row)
     ]  # fmt: skip
-    if vocabulary.spaced and kind == "geography":
+    if vocabulary.members and kind == "geography":
         # A CROSS-TAB READS BOTH WAYS: countries as rows, segments as columns, and both totals
         # reconcile. A geography table's split is the one whose members are places.
         #
@@ -1049,6 +1053,11 @@ def _read_table(
         # FY2022 (2026-11-28). Requiring MOST members to be places refused 175 real ones instead,
         # because the vocabulary names few of Europe's countries in their own languages: a list of
         # countries nearly always holds one it knows, and a list of divisions none.
+        #
+        # JAPAN NEEDED THE SAME RULE (2026-11-29, version 4). A table under no heading of its own
+        # takes the kind of the table before it, so a business table after a region table was
+        # read as geography: Nissan's 自動車事業 and 販売金融事業, Dainichiseika's product groups
+        # and Nagase's segments were served as regions.
         places = [r for r in readings if r and _mostly_places(r, prefix, vocabulary)]
         no_place = not any(_places(r, prefix, vocabulary) for r in readings)
         if not places and any(readings) and no_place:

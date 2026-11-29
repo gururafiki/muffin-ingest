@@ -636,3 +636,52 @@ def test_a_line_whose_members_are_all_nil_states_no_split() -> None:
         "音響機器関連": 3_182e6,
         "その他": 60e6,
     }
+
+
+# ── Version 4 (2026-11-29): a geography table names a place ─────────────────────────────────────
+
+
+def test_a_geography_table_with_no_place_is_no_geography_table() -> None:
+    """Nissan's business table follows its region table under no heading of its own, so it took the
+    geography kind and its 自動車事業 and 販売金融事業 were served as regions."""
+    html = (
+        "<p>地域ごとの情報</p><p>(単位:百万円)</p><table>"
+        "<tr><td></td><td>日本</td><td>北米</td><td>その他</td><td>合計</td></tr>"
+        "<tr><td>売上高</td><td>300</td><td>500</td><td>200</td><td>1,000</td></tr>"
+        "</table>"
+        "<p>(単位:百万円)</p><table>"
+        "<tr><td></td><td>自動車事業</td><td>販売金融事業</td><td>合計</td></tr>"
+        "<tr><td>売上高</td><td>900</td><td>100</td><td>1,000</td></tr>"
+        "</table>"
+    )
+    period = ("2024-04-01", "2025-03-31", None, "JPY")
+    r = _one(html, _revenue(1_000e6), sn.Anchor("jppfs_cor:NetSales", 1_000e6, *period))
+    geography = {f.member_code.removeprefix("edinet:") for f in r.facts
+                 if f.axis == AXES["geography"]}  # fmt: skip
+    assert geography == {"日本", "北米", "その他"}
+    assert r.no_kind == 1
+
+
+def test_a_table_of_regions_under_a_business_heading_stays_business() -> None:
+    """A company whose reportable segments are regions files them as 報告セグメント; the place
+    vocabulary refuses a geography table with no place and never moves a business one."""
+    html = (
+        "<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p><table>"
+        "<tr><td></td><td>日本</td><td>北米</td><td>欧州</td><td>合計</td></tr>"
+        "<tr><td>外部顧客への売上高</td><td>500</td><td>300</td><td>200</td><td>1,000</td></tr>"
+        "</table>"
+    )
+    r = _one(html, _revenue(1_000e6))
+    assert {f.axis for f in r.facts} == {AXES["business"]}
+
+
+def test_a_share_column_is_no_member() -> None:
+    """Nagase heads a column 「構成比率(%)」 beside its segments; read as a member, it was one."""
+    html = (
+        "<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p><table>"
+        "<tr><td></td><td>生活関連</td><td>加工材料</td><td>合計</td><td>構成比率(%)</td></tr>"
+        "<tr><td>外部顧客への売上高</td><td>600</td><td>400</td><td>1,000</td><td>100</td></tr>"
+        "</table>"
+    )
+    r = _one(html, _revenue(1_000e6))
+    assert _members(r) == {"生活関連": 600e6, "加工材料": 400e6}
