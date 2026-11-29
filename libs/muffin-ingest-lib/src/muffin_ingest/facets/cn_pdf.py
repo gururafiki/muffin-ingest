@@ -448,6 +448,19 @@ _MOST_REVENUE = 5e12
 _NOTE_MARKER = re.compile(r"注\d")
 _ROW_NUMBER = re.compile(r"^\d{1,2}\s*[.\uff0e、](?!\d)\s*")
 _TOTAL_FIRST = re.compile(r"^(合计|小计|总计)")
+#: A note marker alone on a name line (`注`, `注1`).
+_NOTE_ONLY = re.compile(r"^注\s*\d?$")
+#: What a member name holds only when another line fused into it: a statements note (`注释5.投资
+#: 收益`), a section after the name (`酒店业3、公司`, `C.主要客户情况`), the customer table
+#: (`前五名客户`), a sub-column label, a glyph from a broken font encoding (`Ç软件`), or two places
+#: (`华中地区西北地区`). Measured on the header-row reader's fourth gate (2026-11-29): 12 of 148
+#: gained reports.
+_FUSED_NAME = re.compile(
+    r"注释|前五名|主要客户|本年数|上年数|本期数|上期数"
+    r"|[㐀-鿿]\d{1,2}\s*[.\uff0e、](?!\d)|^[A-Z]\s*[.\uff0e、]"
+    r"|[\u00c0-\u00ff]"
+    r"|(?:地区|省|市).*(?:地区|省|市)$"
+)
 
 
 def _headerless_name(name: str) -> str:
@@ -455,7 +468,7 @@ def _headerless_name(name: str) -> str:
     and the row's numbering (万科 (000002) FY2023, `注42.其他业务` for `2. 其他业务` beside `注4`),
     and anything after a total's label (`合计本公司`, 兰花科创 (600123) FY2003), which is the
     table's stated total, not a member."""
-    name = _ROW_NUMBER.sub("", _NOTE_MARKER.sub("", name).lstrip(".\uff0e、"))
+    name = _ROW_NUMBER.sub("", _NOTE_MARKER.sub("", name).lstrip(".\uff0e、")).rstrip("*\uff0a")
     total = _TOTAL_FIRST.match(name)
     return total.group(1) if total else name
 
@@ -1036,7 +1049,18 @@ def parse_segment_page(
             elif _HEADING.search(tidy_member_name(text)):
                 headings.append((y, _label(tidy_member_name(text))))
         named = [
-            (tidy_member_name("".join(t for _, t in sorted(r.names, key=lambda n: -n[0]))), r)
+            (
+                tidy_member_name(
+                    "".join(
+                        t
+                        for _, t in sorted(r.names, key=lambda n: -n[0])
+                        # A NOTE MARKER SET AS A LINE OF ITS OWN in the name column (上海石化
+                        # FY2023's `注` beside its refined products): never a name.
+                        if not (headerless and _NOTE_ONLY.match(t.strip()))
+                    )
+                ),
+                r,
+            )
             for r in table_rows
         ]
         if table_rows and table_rows[0].axis == _COMPOSITION_AXIS:
@@ -1057,6 +1081,14 @@ def parse_segment_page(
             if any(_FIGURE_IN_NAME.search(n) for n, _ in named):
                 continue
             named = [(_headerless_name(n), r) for n, r in named]
+            # A FUSED NAME MEANS THE TABLE'S BOUNDS ARE WRONG, and its other rows are suspect too
+            # (`_FUSED_NAME`). And a geography table listing business lines is no geography table
+            # (民生银行 (600016) FY2009 follows its regions with `按业务种类划分的分部经营业绩`).
+            if any(
+                _FUSED_NAME.search(n) or (r.axis == "cninfo:分地区" and n.endswith("业务"))
+                for n, r in named
+            ):
+                continue
         kept = _without_restated_totals([(n, r) for n, r in named if n], headings)
         if composition:
             # A group IS the company's total, so an `其中：` with no row above it in the group is
