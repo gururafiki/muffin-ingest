@@ -26,3 +26,11 @@ SHORT_LANE: dict[str, str] = {PRIORITY_TAG: "2"}
 #: carry no tag, which counts as 0, so 1 lets the lane in at the next free slot. Below the short
 #: lanes, which must outrank everything.
 COMPANY_LANE: dict[str, str] = {PRIORITY_TAG: "1"}
+
+#: A REGULATOR FLOOR YIELDS TO EVERY SCHEDULED LANE. A floor is background work, and a tick can
+#: cover the whole grid: on 2026-11-29 the CNINFO floor's 07:35 tick read a re-queue of ~4,000
+#: reports in 49 runs of ~205 s at priority 0, held the `sql` pool 07:36-~10:25, and `macro_daily`
+#: waited two hours behind it. Below an untagged run (0), so anything scheduled goes first; the
+#: floors queue among themselves in creation order. Set on the floors' run requests, not on their
+#: jobs, so an operator's run of the same job keeps whatever priority it is launched with.
+FLOOR_LANE: dict[str, str] = {PRIORITY_TAG: "-1"}

@@ -59,6 +59,7 @@ from muffin_ingest_dagster.defs.segments.raw import (
     raw_sec_instance,
 )
 from muffin_ingest_dagster.lib.io_managers import RawStore
+from muffin_ingest_dagster.lib.priority import FLOOR_LANE
 from muffin_ingest_dagster.lib.resources import Postgres
 from muffin_ingest_dagster.lib.runtime import CNINFO_RUN, DART_RUN, NSE_RUN, SEC_RUN, SHORT_RUN
 
@@ -294,6 +295,7 @@ def cninfo_filers_floor(context: dg.ScheduleEvaluationContext) -> list[dg.RunReq
                 ASSET_PARTITION_RANGE_START_TAG: keys[0],
                 ASSET_PARTITION_RANGE_END_TAG: keys[-1],
                 **CNINFO_RUN,
+                **FLOOR_LANE,
             },
         )
         for keys in floor_chunks(grid, day, collected)
@@ -465,6 +467,7 @@ def dart_filers_floor(context: dg.ScheduleEvaluationContext) -> list[dg.RunReque
                 ASSET_PARTITION_RANGE_START_TAG: keys[0],
                 ASSET_PARTITION_RANGE_END_TAG: keys[-1],
                 **DART_RUN,
+                **FLOOR_LANE,
             },
         )
         for keys in floor_chunks(grid, day, collected, DART_FILERS_PER_RUN)
@@ -533,6 +536,7 @@ def nse_filers_floor(context: dg.ScheduleEvaluationContext) -> list[dg.RunReques
                 ASSET_PARTITION_RANGE_START_TAG: keys[0],
                 ASSET_PARTITION_RANGE_END_TAG: keys[-1],
                 **NSE_RUN,
+                **FLOOR_LANE,
             },
         )
         for keys in floor_chunks(grid, day, collected, NSE_FILERS_PER_RUN)
