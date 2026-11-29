@@ -7,7 +7,13 @@ the numeric facts of anchorable contexts), and remain valid XBRL:
     under a heading naming the segments;
   - Makita (S100YH4M, IFRS): regions as its reportable segments, a footnote mentioning 地域, and
     a regional table whose cells carry an inline 「(うち:ドイツ)」;
-  - Kanesou (S100YGWS): no subsidiaries, so a non-consolidated note and figures.
+  - Kanesou (S100YGWS): no subsidiaries, so a non-consolidated note and figures;
+  - Resona (S100YDP3, captured 2026-11-29): a bank whose business lines are 業務粗利益, a total
+    income, adding up to `GrossOperatingProfit` on `TotalOfReportableSegmentsAndOthersMember`;
+  - Musashino Bank (S100YDFO, captured 2026-11-29): segment 経常収益 adding up to the segment
+    total it tags (¥105,863 m), apart from its consolidated 経常収益 (¥105,684 m), and a
+    151-character list of its other businesses before the FY2026 table.
+The trimmer keeps the two segment-total contexts since 2026-11-29.
 `edinet_day_2026-06-25.json` is that day's list trimmed to one document of each shape.
 """
 
@@ -17,6 +23,7 @@ import gzip
 import io
 import json
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -259,6 +266,103 @@ def test_a_consolidated_note_never_anchors_on_a_non_consolidated_figure() -> Non
     )
     r = fe.read_report(x, edinet_rules.vocabulary())
     assert not r.nonconsolidated and r.note.facts == []
+
+
+def test_a_bank_s_split_is_its_total_income_anchored_on_the_segment_total_it_tags() -> None:
+    """Resona states its business groups as 業務粗利益, and no consolidated figure it tags is
+    their sum; it tags their total on the segment-total context, as `GrossOperatingProfit`. The
+    split is total income (the user's decision of 2026-11-27), never revenue, and reconciles to
+    that tagged total. 市場部門 lost money in both years and stays a member, as filed."""
+    r = fe.read_report(instance("resona-S100YDP3"), edinet_rules.vocabulary())
+    assert split(r, "報告セグメント", "2026-03-31", "total_income") == {
+        "個人部門": 410_576e6,
+        "法人部門": 485_453e6,
+        "市場部門": -82_804e6,
+        "その他": 3_402e6,
+    }
+    assert sum(split(r, "報告セグメント", "2025-03-31", "total_income").values()) == 692_107e6
+    income = [f for f in r.note.facts if f.metric_code == "total_income"]
+    assert income and all(f.partition_id == 1 for f in income)
+    assert {f.reconciled_to for f in income} == {692_107e6, 816_627e6}
+    assert not [f for f in r.note.facts if f.metric_code == "revenue"]
+
+
+def test_without_the_segment_total_a_bank_s_split_places_nothing() -> None:
+    """The same report with its segment-total contexts renamed: nothing consolidated adds up to the
+    split, so nothing is placed, which is what the reader did before 2026-11-29."""
+    x = instance("resona-S100YDP3").replace(
+        "TotalOfReportableSegmentsAndOthersMember", "SomethingElseMember"
+    )
+    r = fe.read_report(x, edinet_rules.vocabulary())
+    assert not [f for f in r.note.facts if f.partition_id]
+
+
+def test_segment_revenue_anchors_on_its_tagged_total_beside_consolidated_matches() -> None:
+    """Musashino's external 経常収益 adds up to the segment total it tags (¥84,288 m, ¥105,863 m),
+    which differs from its consolidated 経常収益 by items outside the segments. The table already
+    matched its depreciation to a consolidated figure, so the fallback runs WITH the consolidated
+    anchors: revenue reconciles to the segment total and depreciation keeps ¥3,980 m."""
+    r = fe.read_report(instance("musashino-S100YDFO"), edinet_rules.vocabulary())
+    assert split(r, "報告セグメント", "2026-03-31") == {
+        "銀行業": 91_255e6,
+        "リース業": 11_687e6,
+        "信用保証業": 912e6,
+        "その他": 2_006e6,
+    }
+    revenue = [f for f in r.note.facts if f.metric_code == "revenue"]
+    assert {f.reconciled_to for f in revenue} == {84_288e6, 105_863e6}
+    depreciation = [
+        f for f in r.note.facts
+        if f.metric_code == "depreciation" and f.period_ending == "2025-03-31"
+    ]  # fmt: skip
+    assert depreciation and {f.reconciled_to for f in depreciation} == {3_980e6}
+
+
+def test_a_line_longer_than_a_heading_is_prose_and_names_no_kind() -> None:
+    """Musashino's FY2026 table follows a 151-character list of its businesses ending
+    「…地域商社業務、…」. Read as a heading, its 地域 made the business table geography, refused for
+    naming no place; bounded at `MAX_HEADING`, the table keeps the business kind before it."""
+    r = fe.read_report(instance("musashino-S100YDFO"), edinet_rules.vocabulary())
+    assert r.note.no_kind == 0
+    assert split(r, "地域", "2026-03-31") == {}
+    unbounded = fe.build_vocabulary(
+        [(rule, pattern, role) for rule, pattern, role, _ in sorted(
+            edinet_rules.RULES, key=lambda r: (r[0], -r[3], r[1]))],
+        edinet_rules.AXES,
+        1,
+    )  # fmt: skip
+    note = replace(unbounded.note, max_heading=0)
+    r = fe.read_report(instance("musashino-S100YDFO"), replace(unbounded, note=note))
+    assert split(r, "報告セグメント", "2026-03-31") == {}
+
+
+def _context(cid: str, *members: tuple[str, str]) -> str:
+    dims = "".join(
+        f'<xbrldi:explicitMember dimension="{axis}">{member}</xbrldi:explicitMember>'
+        for axis, member in members
+    )
+    period = (
+        "<xbrli:startDate>2025-04-01</xbrli:startDate><xbrli:endDate>2026-03-31</xbrli:endDate>"
+    )
+    scenario = f"<xbrli:scenario>{dims}</xbrli:scenario>" if dims else ""
+    return f'<xbrli:context id="{cid}"><xbrli:entity/><xbrli:period>{period}</xbrli:period>{scenario}</xbrli:context>'  # noqa: E501
+
+
+def test_only_a_one_dimension_segment_total_context_anchors() -> None:
+    """A segment total, never a segment, and never a segment total crossed with another axis."""
+    segments_axis = "jpcrp_cor:OperatingSegmentsAxis"
+    x = "".join([
+        '<xbrli:xbrl xmlns:xbrli="x" xmlns:xbrldi="y">',
+        _context("T", (segments_axis, "jpcrp_cor:ReportableSegmentsMember")),
+        _context("O", (segments_axis, "jpcrp_cor:TotalOfReportableSegmentsAndOthersMember")),
+        _context("S", (segments_axis, "x:BankingReportableSegmentMember")),
+        _context("E", (segments_axis, "jpcrp_cor:ReportableSegmentsMember"),
+                 ("jppfs_cor:ComponentsOfEquityAxis", "jppfs_cor:CapitalStockMember")),
+        _context("C"),
+        "</xbrli:xbrl>",
+    ])  # fmt: skip
+    assert set(fe.segment_total_contexts(x, nonconsolidated=False)) == {"T", "O"}
+    assert set(fe.anchor_contexts(x, nonconsolidated=False)) == {"C"}
 
 
 def test_a_report_with_no_note_reads_nothing() -> None:

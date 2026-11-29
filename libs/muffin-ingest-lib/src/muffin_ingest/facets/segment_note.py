@@ -75,9 +75,20 @@ class NoteVocabulary:
     #: Names keep their single spaces (`Chiffre d'affaires`, `Asia y resto del Mundo`): Japanese and
     #: Chinese labels carry no meaningful spaces and drop them, European ones would run together.
     spaced: bool = False
+    #: A line longer than this is prose, not a heading (0: no bound). See `edinet.MAX_HEADING`.
+    max_heading: int = 0
 
 
 STRUCTURAL = frozenset({"total", "adjustment", "subtotal", "subset", "skip"})
+
+#: The metrics a split is learned from, in precedence order (`_read_lines`): revenue, and a bank's
+#: total income where its filing states no revenue split (the user's decision of 2026-11-27).
+LEARNS_FROM = ("revenue", "total_income")
+
+
+def _learns(facts: Sequence[SegmentFact]) -> bool:
+    """Whether the facts place a split in a metric the others learn from."""
+    return any(f.partition_id and f.metric_code in LEARNS_FROM for f in facts)
 
 
 # ── Anchors: the filing's own consolidated facts ────────────────────────────────────────────
@@ -537,7 +548,7 @@ def _kind(texts: Sequence[str], vocabulary: NoteVocabulary) -> str | None:
     found: str | None = None
     ordered = sorted(vocabulary.headings, key=lambda h: h.kind != "skip")
     for text in texts:
-        if not _is_heading(text):
+        if not _is_heading(text) or (vocabulary.max_heading and len(text) > vocabulary.max_heading):
             continue
         if vocabulary.spaced:
             # EUROPEAN PROSE NAMES SEVERAL KINDS IN ONE SENTENCE, and the noun nearest the table is
@@ -854,6 +865,7 @@ def read_note(
     default_scale: float | None = None,
     detect_numbers: bool = False,
     infer_scale: bool = False,
+    fallback: Sequence[Anchor] = (),
 ) -> NoteRead:
     """Every split a note's tables state, as `SegmentFact`s.
 
@@ -867,6 +879,10 @@ def read_note(
     `_INFERRED_SCALES` under which the table places a split: a split is placed only when it adds up
     to a figure the filing tags to the unit, which no wrong scale can do. A table of places reads as
     geography whatever its heading (`members`).
+
+    `fallback` anchors are tried only for a table that places nothing against `anchors`, so a table
+    read today reads the same: EDINET passes the segment totals the filing tags
+    (`edinet.segment_total_contexts`), the figure a bank's gross-profit split adds up to.
     """
     out = NoteRead()
     kind: str | None = None
@@ -916,6 +932,19 @@ def read_note(
         if scale is not None:
             facts, refused = _read_table(table, anchors, vocabulary, scale, table_kind, hint,
                                          axis=axes[table_kind], prefix=axis_prefix)  # fmt: skip
+            if fallback and not _learns(facts):
+                # A SPLIT THAT ADDS UP TO THE FILING'S OWN SEGMENT TOTAL, where no consolidated
+                # figure matches it: a bank's gross profit by business group (SMFG, Resona), or
+                # segment revenue stated apart from items outside the segments (Musashino Bank).
+                # Tried only for a table whose split is learned from nothing today, so a table that
+                # places revenue reads the same; and with the consolidated anchors still in, so
+                # Musashino's depreciation keeps the consolidated figure it matched.
+                again, refused_again = _read_table(
+                    table, [*anchors, *fallback], vocabulary, scale, table_kind, hint,
+                    axis=axes[table_kind], prefix=axis_prefix,
+                )  # fmt: skip
+                if _learns(again):
+                    facts, refused = again, refused_again
         else:
             facts = []
             for candidate in _INFERRED_SCALES:
@@ -1227,12 +1256,14 @@ def _read_lines(
 
     # THE SPLIT IS LEARNED FROM REVENUE AND APPLIED TO THE REST of the same table and period end:
     # segment profit and assets reconcile to nothing by design (unallocated costs, corporate
-    # assets), so on their own they would place no member at all.
-    learned = {
-        m.anchor.end or m.anchor.instant: partitions_of(m)
-        for m in chosen.values()
-        if m.metric == "revenue"
-    }
+    # assets), so on their own they would place no member at all. A BANK THAT STATES ITS SPLIT AS
+    # TOTAL INCOME has no revenue line, so the split is learned from that (the user's decision of
+    # 2026-11-27: classification reads total income like revenue), and revenue keeps precedence.
+    learned: dict[str | None, dict[str, int]] = {}
+    for learned_from in LEARNS_FROM:
+        for m in chosen.values():
+            if m.metric == learned_from:
+                learned.setdefault(m.anchor.end or m.anchor.instant, partitions_of(m))
 
     facts: list[SegmentFact] = []
     for m in chosen.values():

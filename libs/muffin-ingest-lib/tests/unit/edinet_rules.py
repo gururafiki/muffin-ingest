@@ -57,6 +57,9 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
         "revenue",
         100,
     ),
+    # A bank's business lines are its gross operating profit, a total income (the user's decision
+    # of 2026-11-27), never revenue; any other gross profit stays skipped.
+    ("label", r"^(業務粗利益|連結粗利益|実質業務粗利益)$", "total_income", 96),
     ("label", r"粗利益", "skip", 95),
     (
         "label",
