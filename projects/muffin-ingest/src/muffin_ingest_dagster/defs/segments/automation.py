@@ -275,7 +275,10 @@ def floor_chunks(
     job=cninfo_segments_job,
     cron_schedule="35 7 * * *",
     execution_timezone="UTC",
-    default_status=dg.DefaultScheduleStatus.STOPPED,
+    # RUNNING since 2026-11-28: the drain is done (pass 11 of 2026-11-27 left 44 reports to the
+    # floor) and every filer is collected, so a tick asks only the chunks on their floor day (49
+    # runs on 11-29, dry run), each skipping a list younger than LIST_MAX_AGE_DAYS.
+    default_status=dg.DefaultScheduleStatus.RUNNING,
     description="CNINFO filers on their 30-day floor, daily 07:35 UTC, outside the run windows.",
 )
 def cninfo_filers_floor(context: dg.ScheduleEvaluationContext) -> list[dg.RunRequest]:
