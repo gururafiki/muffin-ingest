@@ -443,7 +443,7 @@ def tidy_member_name(raw: str) -> str:
 _FIGURE_IN_NAME = re.compile(r"\d[,，]\d|\d$")
 #: A note marker set beside a name (`注4`), and a row's own numbering (`1.主营业务`).
 _NOTE_MARKER = re.compile(r"注\d")
-_ROW_NUMBER = re.compile(r"^\d{1,2}\s*[.\uff0e、]\s*")
+_ROW_NUMBER = re.compile(r"^\d{1,2}\s*[.\uff0e、](?!\d)\s*")
 _TOTAL_FIRST = re.compile(r"^(合计|小计|总计)")
 
 
