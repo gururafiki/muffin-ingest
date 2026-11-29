@@ -214,6 +214,20 @@ _OLDER_HEADING = re.compile(
 #: its key accounting data under its region table, and before 2026-11-26 every row of it was read
 #: as a product, this year's figure fused into the name: 41 reports carried such names.
 _OLDER_SECTION = re.compile(r"^\s*[0-9一二三四五六七八九十]+\s*[、.\uff0e]")
+#: With `headerless`, what else ends a table: a section numbered with no punctuation after its
+#: numeral (`4 资产构成变动情况`, 华锦 (000059) FY2005, whose asset table follows its region table
+#: and puts last year's receivables in the revenue column), and a note under the table
+#: (`注：作为本报告用途，本集团地区分部的定义为`), which otherwise joins the total's name.
+_UNPUNCTUATED_SECTION = re.compile(r"^\s*\d{1,2}\s+[㐀-鿿]")
+_NOTE = re.compile(r"^\s*注\s*[:：0-9]")
+#: A header's sub-column labels (`本年数 | 上年数`), which a narrow table sets under its labels and
+#: starting in the name column: read as a name, `本年数` joins the first member (广西桂冠 (600236)
+#: FY2002, `本年数广西`). Header lines, and never part of a name label (`_header_axis`).
+_SUB_COLUMN = frozenset(
+    f"{period}{kind}"
+    for period in ("本年", "上年", "本期", "上期")
+    for kind in ("", "数", "发生数", "金额", "累计数")
+)
 #: A section numbered with a circled or bracketed numeral (`③、主要供应商、客户情况`, `⑵`): with
 #: `headerless` it ends a table, which no known heading does there. 上海友谊 FY2008 follows its
 #: region table with `④、` and a supplier line whose figure falls in the revenue column.
@@ -336,7 +350,19 @@ def _header_axis(
         for n in range(max(0, k - 3), min(len(lines), k + 4))
         if abs(heights[n] - heights[k]) <= 15
     ]
-    label = re.sub(r"\s", "", "".join(i.s for n in near for i in lines[n] if _end(i) <= rev_x + 1))
+
+    def left(n: int) -> str:
+        return re.sub(r"\s", "", "".join(i.s for i in lines[n] if _end(i) <= rev_x + 1))
+
+    # THE NAME LABEL MUST BE A NAME LABEL, whole, on the header's own line: a broker's
+    # `地区 | 营业部数量 | 营业收入` sets a count column between the name and the revenue, and its
+    # counts join every region's name (`上海市27`, 中信证券 (600030) FY2007). The other lines in the
+    # header block may hold the label's pieces (`分行业或` / `分产品`), the sub-column labels, or a
+    # member set close under the header (上海友谊's `华东地区`, 14 pt below), which is no label.
+    own = left(k)
+    if own and own not in _OLDER_NAME_HDR | _SUB_COLUMN:
+        return None
+    label = "".join(t for n in near if (t := left(n)) in _OLDER_NAME_HDR)
     if "行业" in label:
         return "cninfo:分行业"
     if "产品" in label:
@@ -776,7 +802,7 @@ def parse_segment_page(
                 and abs(y - header_y) <= 15
                 and not column(k, name_end, rev_end)
                 and re.sub(r"\s", "", "".join(i.s for i in line if _end(i) <= name_end))
-                in _OLDER_NAME_HDR | {""}
+                in _OLDER_NAME_HDR | {""} | (_SUB_COLUMN if headerless else frozenset())
             ):
                 # The header's other lines (`分产品`, `润率(%)`), which hold no figure and no name.
                 # Not a row set close under a one-line header: 大同煤业's region table puts `国内`
@@ -804,6 +830,20 @@ def parse_segment_page(
             or (_NUMBERED.match(joined) and not is_a_row(k))
             or (older and _OLDER_SECTION.match(joined) and not is_a_row(k))
             or (headerless and _CIRCLED_SECTION.match(joined) and not is_a_row(k))
+            or (
+                headerless
+                and (_UNPUNCTUATED_SECTION.match(joined) or _NOTE.match(joined))
+                and not is_a_row(k)
+            )
+            # A ROW OF LABELS OVER THE MONEY COLUMNS is the next table's header (华锦's
+            # `产品名称 | 销售收入 | 销售成本`, then `项目 | 本年末 | 上年末`): with no heading to
+            # bound a headerless table, nothing else stops its figures falling in this one's.
+            or (
+                headerless
+                and bool(rows)
+                and not column(k, name_end, rev_end)
+                and any(_CJK.search(i.s) and _end(i) > name_end and i.x < cost_end for i in line)
+            )
             # In the NAME column only: a growth column's header prints `（%）` too (大同煤业 sets
             # `(%)` on a line of its own, 18 pt under its header).
             or (
