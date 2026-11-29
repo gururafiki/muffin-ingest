@@ -758,3 +758,22 @@ def test_revenue_keeps_precedence_over_total_income_when_a_table_states_both() -
     profit = {f.member_code: f.partition_id for f in r.facts if f.metric_code == "operating_income"}
     assert revenue == {"edinet:A事業": 1, "edinet:B事業": 1, "edinet:C事業": 0}
     assert profit == revenue
+
+
+def test_the_fallback_reading_keeps_the_consolidated_anchors() -> None:
+    """Revenue adds up only to the segment total; profit adds up only to a consolidated figure. The
+    retry reads with both sets, so profit keeps its consolidated match rather than vanishing."""
+    html = (
+        "<p>報告セグメントごとの売上高及び利益に関する情報</p><p>(単位:百万円)</p><table>"
+        "<tr><td></td><td>A事業</td><td>B事業</td><td>計</td></tr>"
+        "<tr><td>外部顧客への売上高</td><td>60</td><td>40</td><td>100</td></tr>"
+        "<tr><td>セグメント利益</td><td>8</td><td>4</td><td>12</td></tr>"
+        "</table>"
+    )
+    consolidated = [_total("jppfs_cor:OperatingIncome", 12e6)]
+    fallback = [_total("jpcrp_cor:RevenuesFromExternalCustomers", 100e6)]
+    r = sn.read_note(html, consolidated, VOCABULARY, axis_prefix="edinet:", axes=AXES,
+                     fallback=fallback)  # fmt: skip
+    assert _members(r) == {"A事業": 60e6, "B事業": 40e6}
+    profit = [f for f in r.facts if f.metric_code == "operating_income"]
+    assert profit and {f.reconciled_to for f in profit} == {12e6}
