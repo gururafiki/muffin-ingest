@@ -1090,13 +1090,19 @@ def _kind_of_member(name: str, vocabulary: NoteVocabulary) -> str | None:
 
 
 def _hits(line: Line, anchors: Sequence[Anchor], scale: float) -> list[Anchor]:
-    """The tagged figures a line's total, or its members' sum, comes to."""
+    """The tagged figures a line's total, or its members' sum, comes to.
+
+    A FIGURE OF ZERO ANCHORS NOTHING. A line of zeros sums to 0, and so does a revenue concept a
+    filer tags 0 (E04768's FY2019 report): matched, they placed a split of zeros, and as the first
+    table to state the year it then kept the year from the real one (国内 ¥130,236 m, 海外
+    ¥15,600 m). The SEC parser refuses a revenue total of zero for the same reason."""
     member_sum = sum(v for _, v in line.members) * scale
     total = None if line.total is None else line.total * scale
     # One unit for each member's truncation, and one more for the tagged figure's own rounding.
     sum_slack, total_slack = scale * (len(line.members) + 1), scale * 2
-    return [a for a in anchors if (total is not None and _close(total, a.value, total_slack))
-            or _close(member_sum, a.value, sum_slack)]  # fmt: skip
+    return [a for a in anchors if a.value != 0
+            and ((total is not None and _close(total, a.value, total_slack))
+                 or _close(member_sum, a.value, sum_slack))]  # fmt: skip
 
 
 def _total_by_value(line: Line, scale: float) -> Line | None:
@@ -1140,6 +1146,13 @@ def _read_lines(
     matched: list[_Match] = []
     for line in lines:
         if len(line.members) < 2:
+            continue
+        if not any(value for _, value in line.members):
+            # A LINE WHOSE MEMBERS ARE ALL NIL STATES NO SPLIT. Foster Electric's segment table
+            # bridges segment EBITDA to operating profit with 減価償却費及び償却費 at △4,398 in the
+            # consolidated column alone, and states the real line (¥1,145 m, ¥3,182 m, ¥60 m)
+            # under その他の項目. The first line to match a metric keeps it, so the bridge line,
+            # matching the filer's own negative tag, gave every segment a depreciation of zero.
             continue
         hits = _hits(line, anchors, scale)
         if not hits and vocabulary.spaced and line.total is None:

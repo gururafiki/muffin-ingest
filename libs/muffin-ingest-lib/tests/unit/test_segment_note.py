@@ -584,3 +584,55 @@ def test_a_column_named_by_a_fiscal_year_is_no_member() -> None:
     )
     r = _one(html, _revenue(100e6))
     assert r.facts == []
+
+
+def test_a_figure_of_zero_anchors_nothing() -> None:
+    """E04768's FY2019 report states a line of zeros before its real region table, and a revenue
+    concept it tags 0 anchored it. The split of zeros then kept the year from the real one. (A
+    line of dashes alone is a header row and never reaches an anchor.)"""
+    html = (
+        "<p>地域ごとの情報</p><p>(単位:百万円)</p><table>"
+        "<tr><td></td><td>国内</td><td>海外</td><td>合計</td></tr>"
+        "<tr><td>売上高</td><td>0</td><td>0</td><td>0</td></tr>"
+        "</table>"
+        "<p>(単位:百万円)</p><table>"
+        "<tr><td></td><td>国内</td><td>海外</td><td>合計</td></tr>"
+        "<tr><td>売上高</td><td>130,236</td><td>15,600</td><td>145,836</td></tr>"
+        "</table>"
+    )
+    zero = sn.Anchor("jppfs_cor:NetSalesOfCompletedConstructionContracts", 0.0, "2025-04-01",
+                     "2026-03-31", None, "JPY")  # fmt: skip
+    r = _one(html, zero, _revenue(145_836e6))
+    assert _members(r) == {"国内": 130_236e6, "海外": 15_600e6}
+
+
+def test_a_line_whose_members_are_all_nil_states_no_split() -> None:
+    """Foster Electric's table states depreciation twice: in the bridge to operating profit, in the
+    consolidated column alone (△4,398, matching the filer's own negative tag), and with its
+    segments under その他の項目. Read first, the bridge line gave every segment a depreciation of
+    zero."""
+    html = (
+        "<p>報告セグメントごとの売上収益、利益又は損失、資産その他の項目の金額に関する情報</p>"
+        "<p>(単位:百万円)</p><table>"
+        "<tr><td></td><td>部品・材料</td><td>音響機器関連</td><td>その他</td><td>合計</td>"
+        "<td>調整額</td><td>連結財務諸表計上額</td></tr>"
+        "<tr><td>外部顧客からの売上収益</td><td>11,781</td><td>78,270</td><td>1,500</td>"
+        "<td>91,551</td><td>-</td><td>91,551</td></tr>"
+        "<tr><td>減価償却費及び償却費</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td>"
+        "<td>△4,398</td></tr>"
+        "<tr><td>減価償却費及び償却費</td><td>1,145</td><td>3,182</td><td>60</td><td>4,387</td>"
+        "<td>11</td><td>4,398</td></tr>"
+        "</table>"
+    )
+    period = ("2025-04-01", "2026-03-31", None, "JPY")
+    r = _one(
+        html,
+        _revenue(91_551e6),
+        sn.Anchor("jppfs_cor:DepreciationAndAmortizationIFRS", -4_398e6, *period),
+        sn.Anchor("jppfs_cor:DepreciationAndAmortizationOpeIFRS", 4_398e6, *period),
+    )
+    assert _members(r, "depreciation") == {
+        "部品・材料": 1_145e6,
+        "音響機器関連": 3_182e6,
+        "その他": 60e6,
+    }

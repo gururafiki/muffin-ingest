@@ -26,16 +26,11 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
     ("heading", r"主要な顧客", "skip", 60),
     ("heading", r"差異|差額", "skip", 60),
     ("heading", r"減損損失|のれん", "skip", 60),
-    # An IFRS filer names its segments its own way: Honda 「事業の種類別セグメント情報」,
-    # Sony 「ビジネスセグメント情報」 and 「セグメント別損益」; Honda writes
-    # 「製品およびサービス」 in hiragana.
-    (
-        "heading",
-        r"報告セグメント|事業の種類別|事業別|ビジネスセグメント|セグメント別",
-        "business",
-        30,
-    ),
-    ("heading", r"製品(及び|および|・)サービス", "product", 20),
+    # An IFRS filer names its segments its own way: Honda and SUBARU 「事業の種類別セグメント
+    # 情報」, Kubota 「事業別」; Honda and Daicel write 「製品およびサービス」 in hiragana. Each
+    # alternative is one at least one held report reads differently without (2026-11-29).
+    ("heading", r"報告セグメント|事業の種類別|事業別", "business", 30),
+    ("heading", r"製品(及び|および)サービス", "product", 20),
     ("heading", r"地域", "geography", 10),
     # Labels: structure first, then the metrics, capital expenditure before long-lived assets.
     ("label", r"^うち", "subset", 130),
