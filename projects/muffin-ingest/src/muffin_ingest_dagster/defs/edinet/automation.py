@@ -1,7 +1,8 @@
 """Japan's segment lane: its jobs, schedules and sensors.
 
-SHIPS STOPPED but for `new_edinet_filers`, which asks EDINET nothing: the lane goes live (Phase 6c
-step 5d) on a tiny subset first, then its schedules and the due sensor are declared RUNNING here.
+Everything RUNS (2026-11-29): the lane was driven live on a tiny subset, the whole grid's ten years
+were fetched and read at parser version 3, and the regulator is enabled in the same change
+(muffin-deployment, `disclosure_source.enabled`).
 """
 
 from collections.abc import Iterable, Sequence
@@ -66,7 +67,7 @@ edinet_segments_job = dg.define_asset_job(
     job=edinet_registry_job,
     cron_schedule="35 8 * * 1",
     execution_timezone="UTC",
-    default_status=dg.DefaultScheduleStatus.STOPPED,
+    default_status=dg.DefaultScheduleStatus.RUNNING,
     description="EDINET's code list, Mondays 08:35 UTC: the EDINET code of every Japanese equity.",
 )
 def edinet_code_list(context: dg.ScheduleEvaluationContext) -> dg.RunRequest:
@@ -83,7 +84,7 @@ LOOKBACK_DAYS = 10
     name=DAILY_SCHEDULE,
     cron_schedule="40 15 * * *",
     execution_timezone="UTC",
-    default_status=dg.DefaultScheduleStatus.STOPPED,
+    default_status=dg.DefaultScheduleStatus.RUNNING,
     description=(
         "EDINET's lists for the last ten days in Tokyo, daily 15:40 UTC (00:40 in Tokyo, the day "
         "after), outside the run windows."
@@ -145,7 +146,7 @@ def chunks_due(grid: Sequence[str], due: Iterable[str]) -> list[list[str]]:
 @dg.sensor(
     job=edinet_segments_job,
     minimum_interval_seconds=1800,
-    default_status=dg.DefaultSensorStatus.STOPPED,
+    default_status=dg.DefaultSensorStatus.RUNNING,
     description="EDINET filers with an annual report not read at the current parser version.",
 )
 def edinet_reports_due(

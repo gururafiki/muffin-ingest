@@ -3103,13 +3103,13 @@
     },
     "edinet_code_list": {
       "cron_schedule": "35 8 * * 1",
-      "default_status": "STOPPED",
+      "default_status": "RUNNING",
       "execution_timezone": "UTC",
       "job": "edinet_registry"
     },
     "edinet_daily": {
       "cron_schedule": "40 15 * * *",
-      "default_status": "STOPPED",
+      "default_status": "RUNNING",
       "execution_timezone": "UTC",
       "job": "edinet_days"
     },
@@ -3206,7 +3206,7 @@
       "type": "AUTO_MATERIALIZE"
     },
     "edinet_reports_due": {
-      "default_status": "STOPPED",
+      "default_status": "RUNNING",
       "jobs": [
         "edinet_segments"
       ],
