@@ -281,7 +281,14 @@ def tables(html: str, inline: bool = False) -> list[Table]:
 # ── Cells ───────────────────────────────────────────────────────────────────────────────────
 
 #: A footnote marker in a label: `(注)1`, `(注3)`, `※2`, `(*1)`, a trailing `注1` (after NFKC).
-_FOOTNOTE = re.compile(r"(\(注\)\s*\d*|\(注\s*\d+\)|※\s*\d*|\(\*\d+\)|\*\d+|注\s*\d+$|\(\d\)$)")
+#: A marker can name SEVERAL notes: Toyo Suisan heads its total
+#: 「連結財務諸表 計上額 (注)3,4」 and Tokushu Tokai 「連結財務諸表計上額 (注)2、3」. Stripping
+#: only `(注)3` left 「…計上額,4」, which is no total, so the column was stored as a member of
+#: its own split.
+_NOTES = r"\d+(?:\s*[、,・]\s*\d+)*"
+_FOOTNOTE = re.compile(
+    rf"(\(注\)\s*(?:{_NOTES})?|\(注\s*{_NOTES}\)|※\s*\d*|\(\*\d+\)|\*\d+|注\s*{_NOTES}$|\(\d\)$)"
+)
 #: A dash alone: hyphen-minus, full-width, em, horizontal bar, hyphen, minus sign, en dash.
 _NIL = frozenset({"-", "\uff0d", "\u2014", "\u2015", "\u2010", "\u2212", "\u2013"})
 _NUMBER = re.compile(
@@ -340,6 +347,10 @@ def _caption(text: str) -> bool:
     return _period_label(text) or bool(_UNIT_CELL.match(text.strip()))
 
 
+#: A Japanese fiscal year named in a header: 「前連結会計年度」, 「当事業年度」.
+_FISCAL_YEAR = re.compile(r"(前|当)(連結)?(会計|事業)年度")
+
+
 def _member_text(label: str, spaced: bool) -> str:
     """A label as a member's name, or "" when it is no member.
 
@@ -350,7 +361,12 @@ def _member_text(label: str, spaced: bool) -> str:
     read as members they were a split of statutory revenue into its own bridge."""
     name = member_name(label, spaced)
     if not spaced:
-        return name
+        # A COLUMN NAMED BY A FISCAL YEAR IS NO MEMBER. Zenrin's reconciliation table sets
+        # 「前連結会計年度」 and 「当連結会計年度」 under each of 報告セグメント計, その他,
+        # 調整額 and 連結財務諸表計上額. Read as members, its two years of その他 summed by
+        # chance to a tagged capital expenditure, stored as 「その他前連結会計年度」 and
+        # 「その他当連結会計年度」.
+        return "" if _FISCAL_YEAR.search(name) else name
     words = name.split(" ")
     while words and _caption(words[0]):
         words.pop(0)
@@ -913,12 +929,14 @@ def read_note(
             # was not established, so nothing is guessed (`_read_table`).
             out.no_kind += 1
             continue
-        if vocabulary.spaced:
-            # THE FIRST TABLE TO STATE A SPLIT KEEPS IT. LVMH restates its business lines in a
-            # quarterly table whose `Total 2024` row is gross of intra-group sales; read as a second
-            # split of the same year, every member would arrive twice with two values.
-            facts = [f for f in facts if (f.axis, f.metric_code, f.period_type, f.period_ending)
-                     not in placed]  # fmt: skip
+        # THE FIRST TABLE TO STATE A SPLIT KEEPS IT. LVMH restates its business lines in a
+        # quarterly table whose `Total 2024` row is gross of intra-group sales; read as a second
+        # split of the same year, every member would arrive twice with two values. Honda states
+        # its revenue by the customer's region (日本, 米国, その他) and then by its subsidiaries'
+        # (日本, 北米, 欧州, アジア, その他の地域): both reconcile, and stored on one axis they were
+        # one split summing to twice the company.
+        facts = [f for f in facts if (f.axis, f.metric_code, f.period_type, f.period_ending)
+                 not in placed]  # fmt: skip
         if facts:
             out.read += 1
             out.facts += facts
@@ -1072,13 +1090,19 @@ def _kind_of_member(name: str, vocabulary: NoteVocabulary) -> str | None:
 
 
 def _hits(line: Line, anchors: Sequence[Anchor], scale: float) -> list[Anchor]:
-    """The tagged figures a line's total, or its members' sum, comes to."""
+    """The tagged figures a line's total, or its members' sum, comes to.
+
+    A FIGURE OF ZERO ANCHORS NOTHING. A line of zeros sums to 0, and so does a revenue concept a
+    filer tags 0 (E04768's FY2019 report): matched, they placed a split of zeros, and as the first
+    table to state the year it then kept the year from the real one (国内 ¥130,236 m, 海外
+    ¥15,600 m). The SEC parser refuses a revenue total of zero for the same reason."""
     member_sum = sum(v for _, v in line.members) * scale
     total = None if line.total is None else line.total * scale
     # One unit for each member's truncation, and one more for the tagged figure's own rounding.
     sum_slack, total_slack = scale * (len(line.members) + 1), scale * 2
-    return [a for a in anchors if (total is not None and _close(total, a.value, total_slack))
-            or _close(member_sum, a.value, sum_slack)]  # fmt: skip
+    return [a for a in anchors if a.value != 0
+            and ((total is not None and _close(total, a.value, total_slack))
+                 or _close(member_sum, a.value, sum_slack))]  # fmt: skip
 
 
 def _total_by_value(line: Line, scale: float) -> Line | None:
@@ -1122,6 +1146,13 @@ def _read_lines(
     matched: list[_Match] = []
     for line in lines:
         if len(line.members) < 2:
+            continue
+        if not any(value for _, value in line.members):
+            # A LINE WHOSE MEMBERS ARE ALL NIL STATES NO SPLIT. Foster Electric's segment table
+            # bridges segment EBITDA to operating profit with 減価償却費及び償却費 at △4,398 in the
+            # consolidated column alone, and states the real line (¥1,145 m, ¥3,182 m, ¥60 m)
+            # under その他の項目. The first line to match a metric keeps it, so the bridge line,
+            # matching the filer's own negative tag, gave every segment a depreciation of zero.
             continue
         hits = _hits(line, anchors, scale)
         if not hits and vocabulary.spaced and line.total is None:

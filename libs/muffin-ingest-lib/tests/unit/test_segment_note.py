@@ -484,3 +484,155 @@ def test_a_sum_matches_a_tagged_figure_to_the_table_s_own_rounding_and_no_furthe
     assert _members(truncated) == {"A": 600_000e6, "B": 400_000e6}
     near = _one(html, _revenue(1_000_400e6))
     assert (near.facts, near.no_anchor) == ([], 1)
+
+
+# ── Rules the parity and the first production read taught (2026-11-29) ─────────────────────────
+
+
+def test_a_total_named_with_several_footnotes_is_still_the_total() -> None:
+    """Toyo Suisan heads its total 「連結財務諸表 計上額 (注)3,4」. Stripping only `(注)3` left
+    「…計上額,4」, which matched no total, so the column was stored as a split of its own."""
+    html = (
+        "<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p><table>"
+        "<tr><td></td><td>国内即席麺事業</td><td>低温食品事業</td><td>調整額 (注)2</td>"
+        "<td>連結財務諸表 計上額 (注)3,4</td></tr>"
+        "<tr><td>外部顧客への売上高</td><td>600</td><td>400</td><td>-</td><td>1,000</td></tr>"
+        "</table>"
+    )
+    r = _one(html, _revenue(1_000e6))
+    assert _members(r) == {"国内即席麺事業": 600e6, "低温食品事業": 400e6}
+
+
+@pytest.mark.parametrize("total", ["合計額", "報告セグメント合計"])
+def test_a_total_column_spelled_another_way_is_no_member(total: str) -> None:
+    """Nippon Beet heads its consolidated column 「合計額」 and Coca-Cola Bottlers Japan its
+    segments' sum 「報告セグメント合計」; read as members, each was a split of its own."""
+    html = (
+        "<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p><table>"
+        f"<tr><td></td><td>飲料事業</td><td>ヘルスケア事業</td><td>{total}</td></tr>"
+        "<tr><td>外部顧客への売上高</td><td>900</td><td>100</td><td>1,000</td></tr>"
+        "</table>"
+    )
+    r = _one(html, _revenue(1_000e6))
+    assert _members(r) == {"飲料事業": 900e6, "ヘルスケア事業": 100e6}
+
+
+#: Honda's shape (FY2025, IFRS): its segments under 「事業の種類別セグメント情報」, its products
+#: under 「製品およびサービスに関する情報」 (written in hiragana), then revenue by the customer's
+#: region and again by its subsidiaries' region, each reconciling.
+HONDA = (
+    "<p>(1) 事業の種類別セグメント情報</p><p>(単位:百万円)</p><table>"
+    "<tr><td></td><td>二輪事業</td><td>四輪事業</td><td>計</td><td>消去又は全社</td><td>連結</td></tr>"
+    "<tr><td>売上収益</td><td></td><td></td><td></td><td></td><td></td></tr>"
+    "<tr><td>(1) 外部顧客</td><td>300</td><td>700</td><td>1,000</td><td>-</td><td>1,000</td></tr>"
+    "<tr><td>(2) セグメント間</td><td>-</td><td>20</td><td>20</td><td>△20</td><td>-</td></tr>"
+    "</table>"
+    "<p>(2) 製品およびサービスに関する情報</p><p>(単位:百万円)</p><table>"
+    "<tr><td></td><td>当連結会計年度</td></tr>"
+    "<tr><td>二輪車、関連部品</td><td>300</td></tr>"
+    "<tr><td>四輪車、関連部品</td><td>650</td></tr>"
+    "<tr><td>その他</td><td>50</td></tr>"
+    "<tr><td>合計</td><td>1,000</td></tr>"
+    "</table>"
+    "<p>(3) 地域に関する情報</p><p>(単位:百万円)</p><table>"
+    "<tr><td></td><td>日本</td><td>米国</td><td>その他</td><td>計</td></tr>"
+    "<tr><td>売上収益</td><td>200</td><td>500</td><td>300</td><td>1,000</td></tr>"
+    "</table>"
+    "<p>所在地別の情報</p><p>(単位:百万円)</p><table>"
+    "<tr><td></td><td>日本</td><td>北米</td><td>アジア</td><td>計</td></tr>"
+    "<tr><td>売上収益</td><td>200</td><td>550</td><td>250</td><td>1,000</td></tr>"
+    "</table>"
+)
+
+
+def test_a_segment_table_under_honda_s_headings_has_its_kind() -> None:
+    """Neither heading names 報告セグメント or 製品及びサービス, so both tables went unread: Honda's
+    business lines and products, which its 20-F states to the billion, were never stored."""
+    r = _one(HONDA, _revenue(1_000e6))
+    by_axis = {
+        axis: {f.member_code.removeprefix("edinet:"): f.value for f in r.facts
+               if f.axis == axis and f.metric_code == "revenue"}
+        for axis in AXES.values()
+    }  # fmt: skip
+    assert by_axis["edinet:報告セグメント"] == {"二輪事業": 300e6, "四輪事業": 700e6}
+    assert by_axis["edinet:製品及びサービス"] == {
+        "二輪車、関連部品": 300e6, "四輪車、関連部品": 650e6, "その他": 50e6,
+    }  # fmt: skip
+
+
+def test_the_first_table_to_state_a_split_keeps_it() -> None:
+    """Both of Honda's region tables reconcile. Stored on one axis they were one split summing to
+    twice the company; the first, by the customer's region, keeps the year."""
+    r = _one(HONDA, _revenue(1_000e6))
+    regions = {f.member_code.removeprefix("edinet:"): f.value for f in r.facts
+               if f.axis == AXES["geography"] and f.metric_code == "revenue"}  # fmt: skip
+    assert regions == {"日本": 200e6, "米国": 500e6, "その他": 300e6}
+
+
+def test_a_column_named_by_a_fiscal_year_is_no_member() -> None:
+    """Zenrin's reconciliation table pairs a 前連結会計年度 and a 当連結会計年度 column under each
+    heading. Read as members, its two years of その他 summed to the tagged capital expenditure. The
+    table takes its kind from the heading above the note's earlier tables."""
+    html = (
+        "<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p><table>"
+        "<tr><td>その他の項目</td><td>報告セグメント計</td><td>報告セグメント計</td><td>その他</td>"
+        "<td>その他</td><td>連結財務諸表計上額</td><td>連結財務諸表計上額</td></tr>"
+        "<tr><td></td><td>前連結 会計年度</td><td>当連結 会計年度</td><td>前連結 会計年度</td>"
+        "<td>当連結 会計年度</td><td>前連結 会計年度</td><td>当連結 会計年度</td></tr>"
+        "<tr><td>売上高</td><td>900</td><td>950</td><td>30</td><td>70</td><td>930</td><td>1,020</td></tr>"
+        "</table>"
+    )
+    r = _one(html, _revenue(100e6))
+    assert r.facts == []
+
+
+def test_a_figure_of_zero_anchors_nothing() -> None:
+    """E04768's FY2019 report states a line of zeros before its real region table, and a revenue
+    concept it tags 0 anchored it. The split of zeros then kept the year from the real one. (A
+    line of dashes alone is a header row and never reaches an anchor.)"""
+    html = (
+        "<p>地域ごとの情報</p><p>(単位:百万円)</p><table>"
+        "<tr><td></td><td>国内</td><td>海外</td><td>合計</td></tr>"
+        "<tr><td>売上高</td><td>0</td><td>0</td><td>0</td></tr>"
+        "</table>"
+        "<p>(単位:百万円)</p><table>"
+        "<tr><td></td><td>国内</td><td>海外</td><td>合計</td></tr>"
+        "<tr><td>売上高</td><td>130,236</td><td>15,600</td><td>145,836</td></tr>"
+        "</table>"
+    )
+    zero = sn.Anchor("jppfs_cor:NetSalesOfCompletedConstructionContracts", 0.0, "2025-04-01",
+                     "2026-03-31", None, "JPY")  # fmt: skip
+    r = _one(html, zero, _revenue(145_836e6))
+    assert _members(r) == {"国内": 130_236e6, "海外": 15_600e6}
+
+
+def test_a_line_whose_members_are_all_nil_states_no_split() -> None:
+    """Foster Electric's table states depreciation twice: in the bridge to operating profit, in the
+    consolidated column alone (△4,398, matching the filer's own negative tag), and with its
+    segments under その他の項目. Read first, the bridge line gave every segment a depreciation of
+    zero."""
+    html = (
+        "<p>報告セグメントごとの売上収益、利益又は損失、資産その他の項目の金額に関する情報</p>"
+        "<p>(単位:百万円)</p><table>"
+        "<tr><td></td><td>部品・材料</td><td>音響機器関連</td><td>その他</td><td>合計</td>"
+        "<td>調整額</td><td>連結財務諸表計上額</td></tr>"
+        "<tr><td>外部顧客からの売上収益</td><td>11,781</td><td>78,270</td><td>1,500</td>"
+        "<td>91,551</td><td>-</td><td>91,551</td></tr>"
+        "<tr><td>減価償却費及び償却費</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td>"
+        "<td>△4,398</td></tr>"
+        "<tr><td>減価償却費及び償却費</td><td>1,145</td><td>3,182</td><td>60</td><td>4,387</td>"
+        "<td>11</td><td>4,398</td></tr>"
+        "</table>"
+    )
+    period = ("2025-04-01", "2026-03-31", None, "JPY")
+    r = _one(
+        html,
+        _revenue(91_551e6),
+        sn.Anchor("jppfs_cor:DepreciationAndAmortizationIFRS", -4_398e6, *period),
+        sn.Anchor("jppfs_cor:DepreciationAndAmortizationOpeIFRS", 4_398e6, *period),
+    )
+    assert _members(r, "depreciation") == {
+        "部品・材料": 1_145e6,
+        "音響機器関連": 3_182e6,
+        "その他": 60e6,
+    }
