@@ -221,3 +221,49 @@ def test_a_figure_in_a_name_is_a_split_figure_and_a_decimal_is_not() -> None:
     assert cn_pdf._FIGURE_IN_NAME.search("上海市27")
     assert not cn_pdf._FIGURE_IN_NAME.search("32.5 等级水泥")
     assert not cn_pdf._FIGURE_IN_NAME.search("42.5 等级及以上水泥")
+
+
+#: Names the header-row reader's gates found fused (2026-11-29), and real names beside them.
+FUSED = [
+    "租赁收入注释5.投资收益",
+    "酒店业3、公司",
+    "C.主要客户情况公司前五名客户销售金额",
+    "Ç软件",
+    "种类本年数Å水电",
+    "华中地区西北地区",
+    "北京地区其他地区",
+]
+REAL = [
+    "32.5 等级水泥",
+    "华中、华南地区",
+    "广东省内",
+    "重庆市内",
+    "京津冀及环渤海地区",
+    "浙江宁波地区",
+    "香港及海外",
+    "A河南省",
+    "高度茅台酒(含陈年茅台酒)",
+    "房地产开发及相关资产经营业务",
+    "境外及附属机构",
+    "广西北海地区",
+]
+
+
+@pytest.mark.parametrize("name", FUSED)
+def test_a_fused_name_is_recognised(name: str) -> None:
+    assert cn_pdf._FUSED_NAME.search(name)
+
+
+@pytest.mark.parametrize("name", REAL)
+def test_a_real_name_is_not_taken_for_a_fused_one(name: str) -> None:
+    assert not cn_pdf._FUSED_NAME.search(name)
+
+
+def test_a_note_marker_alone_on_a_line_is_no_name() -> None:
+    assert cn_pdf._NOTE_ONLY.match("注")
+    assert cn_pdf._NOTE_ONLY.match("注 1")
+    assert not cn_pdf._NOTE_ONLY.match("注塑件")
+
+
+def test_no_company_reports_five_trillion_yuan() -> None:
+    assert cn_pdf._MOST_REVENUE > 3.4e12  # above Sinopec's peak
