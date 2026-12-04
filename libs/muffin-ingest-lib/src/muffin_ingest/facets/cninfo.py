@@ -24,7 +24,7 @@ import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any, Literal
 
 from muffin_ingest.facets import segment_note as sn
@@ -331,8 +331,13 @@ def filing_rows(security_ids: Sequence[str], found: Sequence[Announcement]) -> l
 #:   `document`     `announcements` (the search, page `accession`) or `report`;
 #:   `accession`    the page asked (`page-1`) or the report's public URL: the key to our model;
 #:   `code`         the stock code the search was asked with, which the body does not echo;
-#:   `http_status`  200 or 404;
-#:   `outcome`      how a report fetch ENDED (`answered`, `absent`, `too_large`, `not_pdf`).
+#:   `http_status`  200 or 404, or the 5xx of a `report_error`;
+#:   `outcome`      how a report fetch ENDED (`answered`, `absent`, `too_large`, `not_pdf`), or
+#:                  `server_error` for a `report_error` row.
+#:
+#: A `report_error` row is a 5xx answer to a report's URL, kept per DAY: its accession is
+#: `<url>@<yyyy-mm-dd>`, so the merge keeps one per day where one row per URL would keep only the
+#: newest, and the days a document failed can be counted (`server_error_days`).
 CONTEXT_COLUMNS = ("document", "accession", "code", "http_status", "outcome")
 MERGE_ON = ("document", "accession")
 
@@ -368,6 +373,62 @@ def report_row(answer: cninfo.Answer, *, url: str, code: str, run_id: str) -> di
         "http_status": answer.status,
         "outcome": report_outcome(answer),
     }
+
+
+#: The document kind of a 5xx answer to a report's URL.
+REPORT_ERROR = "report_error"
+
+#: A REPORT IS DEAD AFTER A SERVER ERROR ON THIS MANY SEPARATE DAYS (UTC), and is then stamped read
+#: with no rows (decided by the user on 2026-12-04). CNINFO's static host answers two 2002-03 PDFs
+#: with its own 504 after ~31 s on every visit, and each visit used to stop the run, leaving 59
+#: reports behind them unasked. Separate days, not attempts, so one bad hour cannot mark a document.
+DEAD_AFTER_DAYS = 3
+
+
+def error_row(
+    document: Document, status: int, *, url: str, code: str, run_id: str
+) -> dict[str, Any]:
+    """The 5xx a report's URL answered, whole, filed under that UTC day."""
+    day = document.fetched_at.astimezone(UTC).date().isoformat()
+    return {
+        **document.as_row(run_id),
+        "document": REPORT_ERROR,
+        "accession": f"{url}@{day}",
+        "code": code,
+        "http_status": status,
+        "outcome": "server_error",
+    }
+
+
+def server_error_days(rows: Sequence[Mapping[str, Any]], url: str) -> list[str]:
+    """The UTC days a report's URL answered a server error, oldest first."""
+    prefix = f"{url}@"
+    return sorted(
+        {
+            str(r["accession"])[len(prefix) :]
+            for r in rows
+            if r.get("document") == REPORT_ERROR
+            and str(r.get("accession") or "").startswith(prefix)
+        }
+    )
+
+
+def last_server_error(rows: Sequence[Mapping[str, Any]], url: str) -> str | None:
+    """When the newest server error for a report's URL was fetched."""
+    prefix = f"{url}@"
+    at = [
+        str(r["fetched_at"])
+        for r in rows
+        if r.get("document") == REPORT_ERROR
+        and str(r.get("accession") or "").startswith(prefix)
+        and r.get("fetched_at") is not None
+    ]
+    return max(at) if at else None
+
+
+def is_dead(rows: Sequence[Mapping[str, Any]], url: str) -> bool:
+    """A report CNINFO has answered with a server error on `DEAD_AFTER_DAYS` separate days."""
+    return len(server_error_days(rows, url)) >= DEAD_AFTER_DAYS
 
 
 def has_more(body: bytes) -> bool:

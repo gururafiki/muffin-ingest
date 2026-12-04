@@ -61,11 +61,20 @@ Provider = Literal["cninfo", "cninfo-static"]
 
 
 class CninfoRefused(RuntimeError):
-    """CNINFO answered with a status that refuses us (403, 429, 5xx). Never an absence."""
+    """CNINFO answered with a status that refuses us (403, 429, 5xx). Never an absence.
 
-    def __init__(self, status: int, url: str) -> None:
+    `document` is what the server sent, whole, so a caller that records a server error keeps the
+    provider's answer as raw does any other (a 5xx from the PDF host, 2026-12-04).
+    """
+
+    def __init__(self, status: int, url: str, document: Document | None = None) -> None:
         super().__init__(f"CNINFO refused {url}: HTTP {status}")
         self.status = status
+        self.document = document
+
+    @property
+    def server_error(self) -> bool:
+        return 500 <= self.status < 600
 
 
 class CninfoTransport(RuntimeError):
@@ -121,7 +130,16 @@ def _request(
             outcome["outcome"] = "absent"
         elif response.status_code != 200:
             outcome["outcome"] = "throttled" if response.status_code == 429 else "refused"
-            refused = CninfoRefused(response.status_code, url)
+            refused = CninfoRefused(
+                response.status_code,
+                url,
+                Document(
+                    url=url,
+                    body=body,
+                    content_type=response.headers.get("content-type", "application/octet-stream"),
+                    fetched_at=datetime.now(UTC),
+                ),
+            )
         elif too_large:
             outcome["outcome"] = "too_large"
     # RAISED OUTSIDE THE METRICS BLOCK, which records any exception escaping it as `transport`.
@@ -201,15 +219,26 @@ def report_fetch_url(public_url: str) -> str:
 
 
 def report(public_url: str, *, max_bytes: int, timeout_s: float = 60.0) -> Answer:
-    """One report PDF, refused unread above `max_bytes`. The document keeps the public URL."""
-    answer = _request(
-        "GET",
-        report_fetch_url(public_url),
-        provider="cninfo-static",
-        headers=NOT_STORED,
-        timeout_s=timeout_s,
-        max_bytes=max_bytes,
-    )
+    """One report PDF, refused unread above `max_bytes`. The document keeps the public URL, in an
+    answer and in a refusal alike."""
+    try:
+        answer = _request(
+            "GET",
+            report_fetch_url(public_url),
+            provider="cninfo-static",
+            headers=NOT_STORED,
+            timeout_s=timeout_s,
+            max_bytes=max_bytes,
+        )
+    except CninfoRefused as exc:
+        if exc.document is not None:
+            exc.document = Document(
+                url=public_url,
+                body=exc.document.body,
+                content_type=exc.document.content_type,
+                fetched_at=exc.document.fetched_at,
+            )
+        raise
     document = answer.document
     return Answer(
         document=Document(

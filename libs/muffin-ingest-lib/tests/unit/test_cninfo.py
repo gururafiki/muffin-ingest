@@ -358,3 +358,65 @@ def test_a_filer_s_reports_reach_every_holder_even_one_with_no_six_digit_listing
     assert "join market.listing l on l.security_id = sf.security_id" not in text
     assert "array_agg(distinct sf.security_id::text) from market.security_filer sf where" in text
     assert "where o.source_code = 'cninfo' and o.filer_id = sf.filer_id" in text
+
+
+# --- a document CNINFO no longer serves (decided by the user 2026-12-04) --------------------------
+
+PDF_URL = "https://static.cninfo.com.cn/finalpage/2003-08-29/12389161.PDF"
+
+
+def test_a_server_error_keeps_what_the_server_sent_under_the_public_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Measured 2026-12-04 from the node: the static host answers this PDF with its own 504 and a
+    164-byte HTML page after ~31 s, on every visit."""
+    import httpx
+
+    monkeypatch.setenv("MUFFIN_USER_AGENT", "muffin-test/1.0 (test@example.com)")
+    page = b"<html>\r\n<head><title>504 Gateway Time-out</title></head></html>"
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(504, content=page, headers={"content-type": "text/html"})
+    )
+    real = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **kw: real(transport=transport, **kw))
+
+    with pytest.raises(cninfo.CninfoRefused) as raised:
+        cninfo.report(PDF_URL, max_bytes=1_000_000)
+    exc = raised.value
+    assert exc.status == 504 and exc.server_error
+    assert exc.document is not None
+    assert exc.document.url == PDF_URL, "the public URL, never the cache's"
+    assert exc.document.body == page and exc.document.content_type == "text/html"
+
+    assert not cninfo.CninfoRefused(403, PDF_URL).server_error
+    assert not cninfo.CninfoRefused(429, PDF_URL).server_error
+
+
+def _error(day: str, url: str = PDF_URL) -> dict[str, Any]:
+    from muffin_ingest.providers.documents import Document
+
+    at = datetime.fromisoformat(f"{day}T08:00:00+00:00")
+    document = Document(url=url, body=b"<html>504</html>", content_type="text/html", fetched_at=at)
+    return cn.error_row(document, 504, url=url, code="600633", run_id="r")
+
+
+def test_an_error_is_filed_per_day_and_a_report_dies_on_its_third_day() -> None:
+    row = _error("2026-12-01")
+    assert (row["document"], row["accession"]) == ("report_error", f"{PDF_URL}@2026-12-01")
+    assert (row["http_status"], row["outcome"], row["body"]) == (
+        504,
+        "server_error",
+        b"<html>504</html>",
+    )
+
+    rows = [_error("2026-12-01"), _error("2026-12-01"), _error("2026-12-02")]
+    assert cn.server_error_days(rows, PDF_URL) == ["2026-12-01", "2026-12-02"]
+    assert not cn.is_dead(rows, PDF_URL), "two failures on one day are one day"
+
+    rows.append(_error("2026-12-04"))
+    assert cn.is_dead(rows, PDF_URL)
+    assert cn.last_server_error(rows, PDF_URL) == "2026-12-04T08:00:00+00:00"
+
+    other = f"{PDF_URL}X"
+    assert cn.server_error_days([_error("2026-12-01", other)], PDF_URL) == []
+    assert cn.held_report(rows, PDF_URL) is None, "an error is not a report held"
