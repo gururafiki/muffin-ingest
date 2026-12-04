@@ -2859,6 +2859,13 @@
         "timezone": "Asia/Tokyo"
       }
     },
+    "edinet_read_check": {
+      "assets": [],
+      "ops": [
+        "edinet_segment_every_edinet_report_was_read"
+      ],
+      "partitions": null
+    },
     "edinet_registry": {
       "assets": [
         "raw_edinet_code_list",
@@ -3112,6 +3119,12 @@
       "default_status": "RUNNING",
       "execution_timezone": "UTC",
       "job": "edinet_days"
+    },
+    "edinet_read_check_daily": {
+      "cron_schedule": "10 16 * * *",
+      "default_status": "RUNNING",
+      "execution_timezone": "UTC",
+      "job": "edinet_read_check"
     },
     "esef_filers_floor": {
       "cron_schedule": "15 9 * * *",

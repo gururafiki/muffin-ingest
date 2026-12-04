@@ -5,7 +5,8 @@ were fetched and read at parser version 3, and the regulator is enabled in the s
 (muffin-deployment, `disclosure_source.enabled`).
 """
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import timedelta
 
 import dagster as dg
@@ -16,6 +17,7 @@ from dagster._core.storage.tags import (
 )
 from muffin_ingest.facets import edinet as fe
 
+from muffin_ingest_dagster.defs.edinet.checks import every_edinet_report_was_read
 from muffin_ingest_dagster.defs.edinet.core import (
     edinet_document,
     edinet_segment,
@@ -32,6 +34,7 @@ from muffin_ingest_dagster.defs.edinet.raw import (
     raw_edinet_days,
     raw_edinet_filings,
 )
+from muffin_ingest_dagster.lib.priority import FLOOR_LANE
 from muffin_ingest_dagster.lib.resources import Postgres
 from muffin_ingest_dagster.lib.runtime import EDINET_RUN, SHORT_RUN
 
@@ -39,6 +42,7 @@ from muffin_ingest_dagster.lib.runtime import EDINET_RUN, SHORT_RUN
 EDINET_REGISTRY_JOB = "edinet_registry"
 EDINET_DAYS_JOB = "edinet_days"
 EDINET_SEGMENTS_JOB = "edinet_segments"
+EDINET_READ_CHECK_JOB = "edinet_read_check"
 DAILY_SCHEDULE = "edinet_daily"
 
 #: One 576 KB download and one upsert, then the catalogue filed for every mapped filer.
@@ -61,6 +65,27 @@ edinet_segments_job = dg.define_asset_job(
     selection=dg.AssetSelection.assets(raw_edinet_filings, edinet_segment),
     run_tags=EDINET_RUN,
 )
+
+#: THE READ CHECK ALONE, so it is evaluated whether or not the due sensor launched anything. As a
+#: check on `edinet_segment` it otherwise ran only when the sensor's runs materialised that asset,
+#: and from 2026-11-30 to 12-04 the sensor launched nothing (a history over the cap), so the check
+#: last evaluated while the stranded reports were under its threshold and stayed green.
+edinet_read_check_job = dg.define_asset_job(
+    EDINET_READ_CHECK_JOB,
+    selection=dg.AssetSelection.checks(every_edinet_report_was_read),
+    run_tags=SHORT_RUN,
+)
+
+
+@dg.schedule(
+    job=edinet_read_check_job,
+    cron_schedule="10 16 * * *",
+    execution_timezone="UTC",
+    default_status=dg.DefaultScheduleStatus.RUNNING,
+    description="Japan's read check, daily 16:10 UTC, after the day lists are filed.",
+)
+def edinet_read_check_daily(context: dg.ScheduleEvaluationContext) -> dg.RunRequest:
+    return dg.RunRequest(run_key=context.scheduled_execution_time.date().isoformat())
 
 
 @dg.schedule(
@@ -128,10 +153,25 @@ def new_edinet_filers(context: dg.SensorEvaluationContext, postgres: Postgres) -
     )
 
 
-#: THE MOST REPORTS ONE TICK MAY SET IN MOTION. Annual reports cluster in late June (154 on
+#: THE MOST REPORTS ONE TICK MAY SET IN MOTION AT ONCE. Annual reports cluster in late June (154 on
 #: 2026-06-18 alone), so a day's mapped share is a few hundred. Above this the queue is a history,
-#: which is an operator's paced backfill and never one tick.
+#: which is drained in bounded waves (`plan_wave`).
 MAX_DUE_PER_TICK = 1_000
+
+#: History chunks one wave asks for above the cap, besides every chunk holding a recent report.
+#: A chunk is ten filers and a history ~9 reports a filer, ~90 archives at 3.6-8 s: about ten
+#: minutes on the `edinet` pool, so a wave is under an hour. The weekly registry maps a Monday's
+#: promotions (297 filers, 2,060 reports on 2026-11-30, ~23 chunks), which drain within a day; a
+#: parser-version bump re-reads held archives at about a minute a chunk.
+HISTORY_CHUNKS_PER_WAVE = 5
+
+
+@dataclass(frozen=True)
+class Wave:
+    """One tick's requests: chunks holding a recent report, and history chunks, which yield."""
+
+    recent: list[list[str]]
+    history: list[list[str]]
 
 
 def chunks_due(grid: Sequence[str], due: Iterable[str]) -> list[list[str]]:
@@ -141,6 +181,31 @@ def chunks_due(grid: Sequence[str], due: Iterable[str]) -> list[list[str]]:
     found = sorted({position[k] // EDINET_FILERS_PER_RUN for k in due if k in position})
     width = EDINET_FILERS_PER_RUN
     return [list(grid[c * width : (c + 1) * width]) for c in found]
+
+
+def plan_wave(
+    grid: Sequence[str],
+    due: Mapping[str, fe.Due],
+    cap: int = MAX_DUE_PER_TICK,
+    history_chunks: int = HISTORY_CHUNKS_PER_WAVE,
+) -> Wave:
+    """Which chunks a tick asks for.
+
+    AT OR UNDER THE CAP, every chunk holding a due report, as one wave.
+
+    ABOVE IT, every chunk holding a report filed in the last `fe.RECENT_DAYS`, so a large history
+    never delays a new annual report, plus the first `history_chunks` other chunks in grid order.
+    A HISTORY DRAINS BY ITSELF: decided by the user on 2026-12-04, after the 11-30 registry's
+    2,060 reports sat unread for four days behind a rule that left a history to an operator, while
+    the weekly promotions make one every Monday.
+    """
+    reports = sum(d.filings for d in due.values())
+    if reports <= cap:
+        return Wave(recent=chunks_due(grid, due), history=[])
+    recent = chunks_due(grid, [code for code, d in due.items() if d.recent])
+    asked = {chunk[0] for chunk in recent}
+    rest = [chunk for chunk in chunks_due(grid, due) if chunk[0] not in asked]
+    return Wave(recent=recent, history=rest[:history_chunks])
 
 
 @dg.sensor(
@@ -156,8 +221,9 @@ def edinet_reports_due(
     `sec_instances_due` does: the queue is `security_filing`'s own marks, and nothing is requested
     while a run of the job is queued or running.
 
-    ABOVE `MAX_DUE_PER_TICK` ONLY RECENT REPORTS ARE ASKED, so the ten years filed the day a
-    company is mapped are a backfill, while a report filed this fortnight is still read.
+    ABOVE `MAX_DUE_PER_TICK` A HISTORY IS DRAINED IN BOUNDED WAVES (`plan_wave`): the recent
+    reports at the lane's own priority, and `HISTORY_CHUNKS_PER_WAVE` history chunks at the
+    floor's (`FLOOR_LANE`), which yields to every scheduled lane.
     """
     unfinished = context.instance.get_runs(
         filters=dg.RunsFilter(job_name=EDINET_SEGMENTS_JOB, statuses=list(NOT_FINISHED_STATUSES)),
@@ -169,29 +235,34 @@ def edinet_reports_due(
         due = fe.due_by_filer(conn)
     if not due:
         return dg.SkipReason("no report is due")
-    reports = sum(d.filings for d in due.values())
-    if reports > MAX_DUE_PER_TICK:
-        due = {code: d for code, d in due.items() if d.recent}
-        if not due:
-            return dg.SkipReason(
-                f"{reports} reports are due, more than {MAX_DUE_PER_TICK}, and none was filed in "
-                f"the last {fe.RECENT_DAYS} days: a history is a paced backfill"
-            )
     grid = context.instance.get_dynamic_partitions(EDINET_FILER_PARTITION)
-    chunks = chunks_due(grid, due)
+    plan = plan_wave(grid, due)
+    if not plan.recent and not plan.history:
+        return dg.SkipReason(f"{len(due)} filers are due and none is in the grid yet")
     wave = int(context.cursor or 0) + 1
-    context.log.info("wave %s: %s filers due, in %s runs", wave, len(due), len(chunks))
+    reports = sum(d.filings for d in due.values())
+    context.log.info(
+        "wave %s: %s reports of %s filers due; %s recent chunks, %s history chunks",
+        wave,
+        reports,
+        len(due),
+        len(plan.recent),
+        len(plan.history),
+    )
+
+    def request(keys: list[str], tags: Mapping[str, str]) -> dg.RunRequest:
+        return dg.RunRequest(
+            run_key=f"{wave}:{keys[0]}",
+            tags={
+                ASSET_PARTITION_RANGE_START_TAG: keys[0],
+                ASSET_PARTITION_RANGE_END_TAG: keys[-1],
+                **EDINET_RUN,
+                **tags,
+            },
+        )
+
     return dg.SensorResult(
-        run_requests=[
-            dg.RunRequest(
-                run_key=f"{wave}:{keys[0]}",
-                tags={
-                    ASSET_PARTITION_RANGE_START_TAG: keys[0],
-                    ASSET_PARTITION_RANGE_END_TAG: keys[-1],
-                    **EDINET_RUN,
-                },
-            )
-            for keys in chunks
-        ],
+        run_requests=[request(keys, {}) for keys in plan.recent]
+        + [request(keys, FLOOR_LANE) for keys in plan.history],
         cursor=str(wave),
     )

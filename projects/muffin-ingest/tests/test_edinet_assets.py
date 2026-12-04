@@ -26,15 +26,17 @@ import pytest
 from dagster._core.storage.tags import (
     ASSET_PARTITION_RANGE_END_TAG,
     ASSET_PARTITION_RANGE_START_TAG,
+    PRIORITY_TAG,
 )
 from muffin_ingest.facets import edinet as fe
 from muffin_ingest.providers import edinet
 from muffin_ingest.providers.documents import Document
 
-from muffin_ingest_dagster.defs.edinet import automation, core, raw
+from muffin_ingest_dagster.defs.edinet import automation, checks, core, raw
 from muffin_ingest_dagster.defs.edinet.partitions import EDINET_FILER_PARTITION
 from muffin_ingest_dagster.lib.io_managers import ParquetIOManager, RawStore
 from muffin_ingest_dagster.lib.resources import Postgres
+from tests import loaded_defs
 
 LIB_TESTS = Path(__file__).resolve().parents[3] / "libs" / "muffin-ingest-lib" / "tests"
 FIXTURES = LIB_TESTS / "fixtures" / "edinet"
@@ -607,3 +609,88 @@ def test_due_filers_are_asked_in_aligned_chunks() -> None:
     chunks = automation.chunks_due(grid, ["E00003", "E00004", "E00021", "E99999"])
     assert [c[0] for c in chunks] == ["E00000", "E00020"]
     assert all(len(c) <= 10 for c in chunks)
+
+
+# --- a history drains by itself (decided by the user 2026-12-04) --------------------------------
+
+
+def _due(**filers: tuple[int, bool]) -> dict[str, fe.Due]:
+    return {code: fe.Due(n, recent) for code, (n, recent) in filers.items()}
+
+
+GRID = [f"E{n:05d}" for n in range(100)]
+
+
+def test_under_the_cap_every_due_chunk_is_one_wave() -> None:
+    plan = automation.plan_wave(GRID, _due(E00003=(5, False), E00045=(5, False)), cap=100)
+    assert [c[0] for c in plan.recent] == ["E00000", "E00040"]
+    assert plan.history == []
+
+
+def test_above_the_cap_a_history_drains_in_bounded_waves_beside_the_recent_reports() -> None:
+    """2,060 reports of new filers on 2026-11-30 sat unread for four days behind a rule that left
+    every history to an operator. A tick now takes the recent chunks and the first history chunks
+    in grid order; the chunk already asked for a recent report is not asked twice."""
+    due = _due(
+        E00001=(400, False),
+        E00015=(400, False),
+        E00025=(400, True),
+        E00026=(400, False),
+        E00035=(400, False),
+        E00095=(400, False),
+    )
+    plan = automation.plan_wave(GRID, due, cap=1_000, history_chunks=2)
+    assert [c[0] for c in plan.recent] == ["E00020"]
+    assert [c[0] for c in plan.history] == ["E00000", "E00010"]
+
+    nothing_recent = automation.plan_wave(GRID, _due(E00001=(2_000, False)), cap=1_000)
+    assert nothing_recent.recent == [] and [c[0] for c in nothing_recent.history] == ["E00000"]
+
+
+def test_the_sensor_asks_history_at_the_floor_s_priority(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A history yields to every scheduled lane; a new annual report does not wait for it."""
+    due = _due(E00002=(900, True), E00012=(900, False), E00022=(900, False))
+    monkeypatch.setattr(fe, "due_by_filer", lambda conn: due)
+    instance = dg.DagsterInstance.ephemeral()
+    instance.add_dynamic_partitions(EDINET_FILER_PARTITION, GRID)
+    with dg.build_sensor_context(
+        instance=instance, cursor="7", resources={"postgres": FakePostgres()}
+    ) as context:
+        result = automation.edinet_reports_due(context)
+    assert isinstance(result, dg.SensorResult) and result.cursor == "8"
+    requests = result.run_requests or []
+    assert [r.run_key for r in requests] == ["8:E00000", "8:E00010", "8:E00020"]
+    assert PRIORITY_TAG not in requests[0].tags, "the recent report keeps the lane's priority"
+    assert [r.tags[PRIORITY_TAG] for r in requests[1:]] == ["-1", "-1"]
+    assert requests[1].tags[ASSET_PARTITION_RANGE_END_TAG] == "E00019"
+
+
+def _read_check(monkeypatch: pytest.MonkeyPatch, found: fe.Unread) -> dg.AssetCheckResult:
+    monkeypatch.setattr(fe, "unread", lambda conn, days: found)
+    result = checks.every_edinet_report_was_read(postgres=FakePostgres())
+    assert isinstance(result, dg.AssetCheckResult)
+    return result
+
+
+def test_a_report_never_read_is_an_error_and_one_behind_the_parser_a_warning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert _read_check(monkeypatch, fe.Unread(0, 0, 0)).passed
+    behind = _read_check(monkeypatch, fe.Unread(0, 0, 40))
+    assert not behind.passed and behind.severity is dg.AssetCheckSeverity.WARN
+    never = _read_check(monkeypatch, fe.Unread(13, 4, 40))
+    assert not never.passed and never.severity is dg.AssetCheckSeverity.ERROR
+
+
+def test_the_read_check_runs_daily_by_itself(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its own job, so it is evaluated whether or not the sensor launched anything."""
+    assert automation.edinet_read_check_daily.default_status is dg.DefaultScheduleStatus.RUNNING
+    monkeypatch.setattr(fe, "unread", lambda conn, days: fe.Unread(2, 1, 0))
+    job = loaded_defs().resolve_job_def(automation.EDINET_READ_CHECK_JOB)
+    result = job.execute_in_process(resources={"postgres": FakePostgres()}, raise_on_error=False)
+    evaluations = result.get_asset_check_evaluations()
+    assert [e.check_name for e in evaluations] == ["every_edinet_report_was_read"]
+    assert not evaluations[0].passed
+    assert result.get_asset_materialization_events() == [], "nothing is materialised"
