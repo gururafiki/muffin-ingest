@@ -291,11 +291,18 @@ REPORT_OUTCOMES = (
     "absent",
     "too_large",
     "not_pdf",
+    "server_error",
     "refused",
     "transport",
     "held_already",
     "unasked",
 )
+
+#: A RUN STOPS AFTER THIS MANY SERVER ERRORS IN A ROW, and not on one. A document CNINFO no
+#: longer serves answers its own 504 on every visit (two 2002-03 PDFs, measured 2026-12-04), and
+#: stopping on it left every report after it unasked, visit after visit. Three in a row is an
+#: incident, which still stops the run as before (decided by the user on 2026-12-04).
+SERVER_ERRORS_IN_A_ROW = 3
 #: How a later search page can end: asked and answered or absent, read from raw (`held`), or not
 #: asked (refused, a transport failure, or the budget). Counted apart: pages per filer vary.
 HISTORY_OUTCOMES = ("answered", "absent", "held", "refused", "transport", "unasked")
@@ -347,6 +354,10 @@ def raw_cninfo_filings(
     THE OUTCOMES PARTITION WHAT THEY COUNT (`SEARCH_OUTCOMES` sums to `requested`,
     `REPORT_OUTCOMES` to `reports_named`). A refusal stops the run and leaves the rest `unasked`;
     nothing is filed for a fetch that did not finish.
+
+    A SERVER ERROR ON A REPORT IS NOT A REFUSAL OF US: it is kept as that day's `report_error` row
+    and the run goes on, until `SERVER_ERRORS_IN_A_ROW` in a row stop it. The report stays not held,
+    so it is asked again; stage 2 marks it once it has failed on `cn.DEAD_AFTER_DAYS` days.
     """
     keys = list(context.partition_keys)
     run_id = context.run.run_id
@@ -482,6 +493,7 @@ def raw_cninfo_filings(
 
     plan = _round_robin(queues)
     stats["reports_named"] = stats["report_held_already"] + len(plan)
+    in_a_row = 0
     for key, url in plan:
         if stopped is None and time.monotonic() >= deadline:
             stopped = "the time budget is spent"
@@ -493,12 +505,26 @@ def raw_cninfo_filings(
         try:
             answer = cninfo.report(url, max_bytes=cn_pdf.MAX_PDF_BYTES)
         except cninfo.CninfoRefused as exc:
+            if exc.server_error and exc.document is not None:
+                error = cn.error_row(
+                    exc.document, exc.status, url=url, code=found[key].code, run_id=run_id
+                )
+                rows.append(error)
+                placed[id(error)] = key
+                stats["report_server_error"] += 1
+                in_a_row += 1
+                context.log.warning("CNINFO answered %s for %s", exc.status, url)
+                if in_a_row >= SERVER_ERRORS_IN_A_ROW:
+                    stopped = f"CNINFO answered {in_a_row} server errors in a row ({exc})"
+                time.sleep(config.pace_seconds)
+                continue
             stats["report_refused"] += 1
             stopped = f"CNINFO refused us ({exc})"
             continue
         except cninfo.CninfoTransport:
             stats["report_transport"] += 1
             continue
+        in_a_row = 0
         row = cn.report_row(answer, url=url, code=found[key].code, run_id=run_id)
         rows.append(row)
         placed[id(row)] = key

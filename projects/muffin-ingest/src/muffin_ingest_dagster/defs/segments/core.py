@@ -340,9 +340,19 @@ def security_cninfo_filer(
 #:   `no_report`   CNINFO holds no PDF there (404, or a page that is not a PDF): marked;
 #:   `too_large`   over the size gate: marked, unread;
 #:   `unreadable`  the parsing child raised, died or ran out of memory or time: marked;
+#:   `unreachable` CNINFO answered a server error for it on `cn.DEAD_AFTER_DAYS` separate days
+#:                 and never the PDF: marked with no rows, its earlier rows kept (2026-12-04);
 #:   `not_held`    stage 1 has not fetched it (refused, unasked, or pruned): left due;
 #:   `failed`      the write raised: rolled back and left due.
-CNINFO_OUTCOMES = ("read", "no_report", "too_large", "unreadable", "not_held", "failed")
+CNINFO_OUTCOMES = (
+    "read",
+    "no_report",
+    "too_large",
+    "unreadable",
+    "unreachable",
+    "not_held",
+    "failed",
+)
 
 #: The columns that say what a filer's file holds, without a report's body.
 _CN_LIGHT = ("document", "accession", "outcome", "fetched_at", "run_id", "pruned_at")
@@ -436,14 +446,26 @@ def cninfo_segment(
             for filing in due:
                 stats["filings"] += 1
                 held = cn.held_report(light, filing.accession)
-                if held is None or held.pruned:
+                facts: list[segments.SegmentFact] | None = None
+                if held is None and cn.is_dead(light, filing.accession):
+                    # Stamped with no facts, so nothing the report wrote before is retracted.
+                    outcome = "unreachable"
+                    as_of = cn.last_server_error(light, filing.accession) or ""
+                    context.log.warning(
+                        "report %s of %s unreachable: server errors on %s",
+                        filing.accession,
+                        key,
+                        ", ".join(cn.server_error_days(light, filing.accession)),
+                    )
+                elif held is None or held.pruned:
                     stats["not_held"] += 1
                     continue
-                facts: list[segments.SegmentFact] | None = None
-                outcome = {"absent": "no_report", "not_pdf": "no_report"}.get(
-                    held.outcome, held.outcome
-                )
-                if held.outcome == "answered":
+                else:
+                    outcome = {"absent": "no_report", "not_pdf": "no_report"}.get(
+                        held.outcome, held.outcome
+                    )
+                    as_of = held.fetched_at
+                if held is not None and held.outcome == "answered":
                     documents = raw_store.stored_rows_where(
                         CNINFO_FILINGS, key, {"accession": filing.accession}
                     )
@@ -482,7 +504,7 @@ def cninfo_segment(
                             filed=filing.filing_date or date.min,
                             facts=facts,
                             source=cn.SOURCE,
-                            as_of=held.fetched_at,
+                            as_of=as_of,
                             known_currencies=known,
                             parser_version=vocabulary.parser_version,
                         )

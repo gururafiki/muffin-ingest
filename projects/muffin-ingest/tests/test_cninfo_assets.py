@@ -789,3 +789,75 @@ def test_the_held_reports_are_a_gauge_since_they_are_kept() -> None:
     assert result.passed
     assert result.metadata["held_bytes"].value == 2 * 15 * 1024**3
     assert result.metadata["reports_held"].value == 2
+
+
+# --- a document CNINFO no longer serves (decided by the user 2026-12-04) --------------------------
+
+GATEWAY = b"<html>\r\n<head><title>504 Gateway Time-out</title></head></html>"
+
+
+def _504(url: str, days_ago: int = 0) -> cninfo.CninfoRefused:
+    """What the static host answered for two 2002-03 PDFs on every visit (measured 2026-12-04)."""
+    at = datetime.now(UTC) - timedelta(days=days_ago)
+    return cninfo.CninfoRefused(
+        504, url, Document(url=url, body=GATEWAY, content_type="text/html", fetched_at=at)
+    )
+
+
+def test_a_server_error_on_one_report_is_kept_and_the_run_goes_on(
+    tmp_path: Path, provider: Cninfo
+) -> None:
+    """Before, the 504 stopped the run, and the floor reached the same PDF each visit: 59 reports
+    behind it were never asked."""
+    provider.reports[FY25] = _504(FY25)
+    result = run(tmp_path, instance_with(YANGTZE, LONGI), [YANGTZE, LONGI])
+    assert result.success
+    m = meta(result, "raw_cninfo_filings")
+    assert (m["report_server_error"], m["report_answered"], m["report_unasked"]) == (1, 2, 0)
+    assert m["report_outcomes"] == m["reports_named"] == 3
+    errors = [r for r in stored(tmp_path, YANGTZE) if r["document"] == "report_error"]
+    assert [r["accession"] for r in errors] == [f"{FY25}@{datetime.now(UTC).date().isoformat()}"]
+    assert (errors[0]["http_status"], errors[0]["body"]) == (504, GATEWAY), "kept whole"
+    s = meta(result, "cninfo_segment")
+    assert (s["read"], s["not_held"], s["unreachable"]) == (2, 1, 0)
+    assert all(v is None for v in marks(FY25).values()), "one bad day marks nothing"
+
+
+def test_three_server_errors_in_a_row_stop_the_run(tmp_path: Path, provider: Cninfo) -> None:
+    """An outage answers 5xx for everything; three in a row stop the run as a refusal did."""
+    provider.paged(YANGTZE)
+    for url in (FY25, LONGI_FY25, FY24):
+        provider.reports[url] = _504(url)
+    result = run(
+        tmp_path, instance_with(YANGTZE, LONGI), [YANGTZE, LONGI], config={"history_pages": 1}
+    )
+    assert result.success
+    m = meta(result, "raw_cninfo_filings")
+    assert (m["report_server_error"], m["report_unasked"], m["report_answered"]) == (3, 1, 0)
+    assert FY14 not in provider.calls
+    assert m["report_outcomes"] == m["reports_named"] == 4
+
+
+def test_a_report_that_failed_on_three_separate_days_is_marked_and_keeps_its_rows(
+    tmp_path: Path, provider: Cninfo
+) -> None:
+    instance = instance_with(YANGTZE)
+    for days_ago in (3, 3, 1):  # three failures, two days
+        provider.reports[FY25] = _504(FY25, days_ago)
+        result = run(tmp_path, instance, [YANGTZE])
+        assert result.success and meta(result, "cninfo_segment")["unreachable"] == 0
+    assert all(v is None for v in marks(FY25).values()), "two days are not three"
+
+    provider.reports[FY25] = _504(FY25, 0)
+    CALLS.clear()
+    result = run(tmp_path, instance, [YANGTZE])
+    s = meta(result, "cninfo_segment")
+    assert (s["unreachable"], s["not_held"]) == (1, 0)
+    assert marks(FY25) == {"s-cn1": 20}, "stamped at the parser's version"
+    assert not [sql for sql, _ in CALLS if sql.startswith("delete from market.security_segment")], (
+        "a dead document retracts nothing it wrote before"
+    )
+
+    calls = len(provider.calls)
+    assert run(tmp_path, instance, [YANGTZE]).success
+    assert FY25 not in provider.calls[calls:], "a marked report is not asked again"
