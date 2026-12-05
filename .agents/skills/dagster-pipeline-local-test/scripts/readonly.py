@@ -28,6 +28,11 @@ from muffin_ingest import settings
 from muffin_ingest_dagster.lib.resources import Postgres
 
 _WRITES = re.compile(r"\b(insert into|delete from|update [\w.]+ set|merge into)\b")
+#: A STATEMENT THAT IS ONE CALL TO A `market` FUNCTION, AND NOTHING ELSE, WRITES. Every one the lanes make does
+#: (`label_fiscal_periods`, `derive_*`, `apply_*_map`, `refresh_symbol_map`...), measured
+#: 2026-12-05 over every `select market.<fn>(` in the source, and a read-only connection refuses
+#: them: the SEC filer lane's drive died on `label_fiscal_periods` until the harness skipped it.
+_WRITING_CALL = re.compile(r"^select market\.\w+\((?:(?!\bfrom\b).)*\)$")
 
 #: The first words of every write that was intercepted, in order.
 SKIPPED: list[str] = []
@@ -52,8 +57,10 @@ class SafeCursor:
         # A DATA-MODIFYING CTE starts with `with` (`with released as (delete ... returning ...)`),
         # so the first word alone does not say whether a statement writes. Met 2026-11-27 on the
         # EDINET registry, which the read-only connection then refused, as it should.
-        self._skipped = text.startswith(("insert", "update", "delete", "merge", "truncate")) or (
-            text.startswith("with") and _WRITES.search(text) is not None
+        self._skipped = (
+            text.startswith(("insert", "update", "delete", "merge", "truncate"))
+            or (text.startswith("with") and _WRITES.search(text) is not None)
+            or _WRITING_CALL.match(text) is not None
         )
         if self._skipped:
             SKIPPED.append(text[:60])
