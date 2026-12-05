@@ -543,18 +543,56 @@ def test_sec_s_date_stands_when_the_figures_end_more_than_a_week_away() -> None:
     assert built.stats["report_end_from_facts"] == 0
 
 
-def test_the_end_most_figures_state_wins_and_sec_s_date_wins_a_tie() -> None:
-    """A filing whose facts end on two days names the period by the one most facts state."""
-    for at_sec_date, expected in ((20, date(2011, 12, 31)), (40, date(2011, 12, 30))):
-        built = _calendar(
-            [
-                ("a10", "2010-12-31", "2010-12-31", 40),
-                ("a11", "2011-12-30", "2011-12-31", 40),
-                ("a12", "2012-12-31", "2012-12-31", 40),
-            ],
-            spans=[fiscal.Span("a11", "10-K", date(2011, 1, 1), date(2011, 12, 30), at_sec_date)],
-        )
-        assert expected in _fy(built), at_sec_date
+def test_sec_s_date_stands_wherever_any_filing_states_a_figure_ending_on_it() -> None:
+    """Tyson's 10-K for 2010 is dated 2010-10-02, its real year end, and tags its own figures at
+    2010-09-30; the 10-K after it states 2010 ending 2010-10-02. Moving the year to the report's own
+    end re-dated a period already filed correctly and dropped what the later filing states."""
+    built = _calendar(
+        [
+            ("a09", "2009-10-03", "2009-10-03", 40),
+            ("a10", "2010-10-02", "2010-09-30", 60),
+            ("a11", "2011-10-01", "2011-10-01", 40),
+        ],
+        spans=[fiscal.Span("a11", "10-K", date(2009, 10, 4), date(2010, 10, 2), 40)],
+    )
+    assert date(2010, 10, 2) in _fy(built)
+    assert built.stats["report_end_from_facts"] == 0
+
+
+def test_a_report_with_no_facts_of_its_own_takes_the_end_the_next_report_states() -> None:
+    """Ferrari's 20-F for 2016 is dated 2016-12-30 and carries no facts; the 20-F for 2017 states
+    2016 ending 2016-12-31."""
+    reports = [
+        fiscal.Report("f15", "20-F", date(2015, 12, 31), "annual"),
+        fiscal.Report("f16", "20-F", date(2016, 12, 30), "annual"),
+        fiscal.Report("f17", "20-F", date(2017, 12, 31), "annual"),
+    ]
+    spans = [
+        fiscal.Span("f15", "20-F", date(2015, 1, 1), date(2015, 12, 31), 40),
+        fiscal.Span("f17", "20-F", date(2017, 1, 1), date(2017, 12, 31), 40),
+        fiscal.Span("f17", "20-F", date(2016, 1, 1), date(2016, 12, 31), 40),
+    ]
+    built = fiscal.calendar_from_sec(reports, {}, spans)
+    assert date(2016, 12, 31) in _fy(built)
+    assert date(2016, 12, 30) not in _fy(built)
+
+
+def test_a_report_s_own_figures_outrank_another_filing_s() -> None:
+    """The fallback is for a report with no facts of its own. Where the report states its year
+    ending on SEC's date, a later filing's comparative a day away does not move it."""
+    reports = [
+        fiscal.Report("f15", "20-F", date(2015, 12, 31), "annual"),
+        fiscal.Report("f16", "20-F", date(2016, 12, 30), "annual"),
+        fiscal.Report("f17", "20-F", date(2017, 12, 31), "annual"),
+    ]
+    spans = [
+        fiscal.Span("f15", "20-F", date(2015, 1, 1), date(2015, 12, 31), 40),
+        fiscal.Span("f16", "20-F", date(2016, 1, 1), date(2016, 12, 30), 40),
+        fiscal.Span("f17", "20-F", date(2017, 1, 1), date(2017, 12, 31), 40),
+        fiscal.Span("f17", "20-F", date(2016, 1, 1), date(2016, 12, 31), 90),
+    ]
+    built = fiscal.calendar_from_sec(reports, {}, spans)
+    assert date(2016, 12, 30) in _fy(built)
 
 
 def test_a_quarter_ends_where_its_figures_end() -> None:

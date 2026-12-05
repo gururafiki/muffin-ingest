@@ -267,17 +267,36 @@ def _best_start(spans: Iterable[Span], end: date, low: int, high: int) -> date |
     return max(counts, key=lambda s: (counts[s], -s.toordinal()))
 
 
-def _stated_end(spans: Iterable[Span], reported: date) -> date:
-    """The end a report's own figures state for its period: SEC's `reportDate`, unless the facts of
-    that filing end on another day within `REPORT_DATE_SLACK` of it. The end most facts state wins,
-    and SEC's date wins a tie."""
-    counts: Counter[date] = Counter()
-    for span in spans:
-        if abs(span.end - reported) <= REPORT_DATE_SLACK and MIN_SPAN_DAYS <= span.days <= 400:
-            counts[span.end] += span.facts
+def _stated_end(
+    spans: Iterable[Span], reported: date, every: Collection[date], fallback: Iterable[Span] = ()
+) -> date:
+    """The end a report's period has: SEC's `reportDate` whenever any of the filer's facts end on it
+    (`every`, the ends of all its spans), otherwise the end most of the report's own facts state
+    within `REPORT_DATE_SLACK` of it.
+
+    SEC'S DATE STANDS WHEREVER ANY FILING STATES A FIGURE ENDING ON IT. Tyson's 10-K for 2010 tags
+    its own figures at 2010-09-30 while its later filings state the year ending 2010-10-02, its real
+    end, and Exelixis's 10-Q for its 2017 third quarter is the same shape. Checking only the
+    report's own figures re-dated both and dropped what the later filings state. Only a date no
+    filing ends a figure on is moved (EOG's 2011-12-30).
+
+    `fallback` is the year-long spans of the filer's annual reports, read when the report has no
+    facts of its own: Ferrari's 20-F for 2016 carries none, and its 2016 is stated, ending
+    2016-12-31, by the 20-F after it."""
+    if reported in every:
+        return reported
+
+    def near(candidates: Iterable[Span], low: int, high: int) -> Counter[date]:
+        counts: Counter[date] = Counter()
+        for span in candidates:
+            if abs(span.end - reported) <= REPORT_DATE_SLACK and low <= span.days <= high:
+                counts[span.end] += span.facts
+        return counts
+
+    counts = near(spans, MIN_SPAN_DAYS, 400) or near(fallback, *YEAR_DAYS)
     if not counts:
         return reported
-    return max(counts, key=lambda e: (counts[e], e == reported, -abs((e - reported).days)))
+    return max(counts, key=lambda e: (counts[e], -abs((e - reported).days)))
 
 
 def _is_year(start: date | None, end: date) -> bool:
@@ -440,10 +459,18 @@ def calendar_from_sec(
 
     # 1. Years from the registrant's own annual and transition reports.
     own: list[_Year] = []
+    annual_forms = {r.form for r in reports if r.role != "interim"}
+    other_years = [s for s in spans if s.form in annual_forms]
+    every_span_end = {s.end for s in spans if s.days >= MIN_SPAN_DAYS}
     for report in sorted(reports, key=lambda r: r.report_date):
         if report.role == "interim":
             continue
-        end = _stated_end(by_accession.get(report.accession, ()), report.report_date)
+        end = _stated_end(
+            by_accession.get(report.accession, ()),
+            report.report_date,
+            every_span_end,
+            fallback=other_years,
+        )
         if any(abs(y.end - end) <= SAME_END for y in own):
             stats["duplicate_report"] += 1
             continue
@@ -474,7 +501,6 @@ def calendar_from_sec(
     groups = _regimes(own)
 
     # 2. Years only facts state: a year, in an annual report, on an existing regime's anchor.
-    annual_forms = {r.form for r in reports if r.role != "interim"}
     derived: dict[date, list[Span]] = {}
     for span in spans:
         if span.form in annual_forms and YEAR_DAYS[0] <= span.days <= YEAR_DAYS[1]:
@@ -547,7 +573,9 @@ def calendar_from_sec(
     held: dict[int, dict[int, tuple[date, date | None]]] = {}
     for report in interim:
         # A QUARTER, LIKE A YEAR, ENDS WHERE ITS OWN FIGURES END (`REPORT_DATE_SLACK`).
-        end = _stated_end(by_accession.get(report.accession, ()), report.report_date)
+        end = _stated_end(
+            by_accession.get(report.accession, ()), report.report_date, every_span_end
+        )
         if end != report.report_date:
             stats["report_end_from_facts"] += 1
         candidates = [y for y in hosts if y.start is not None and y.start <= end <= y.end]
