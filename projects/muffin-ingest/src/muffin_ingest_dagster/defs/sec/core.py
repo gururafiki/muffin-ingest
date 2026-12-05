@@ -419,6 +419,7 @@ def _parse_filer(
     )
 
     found: list[sec_filings.Filing] = []
+    complete = True
     with conn.cursor() as cur:
         if main is None:
             stats["submissions_none"] += 1
@@ -426,12 +427,24 @@ def _parse_filer(
             try:
                 body = bytes(main["body"])
                 found = sec_filings.filings(body, kept)
+                held: dict[str, sec_filings.PageExtent] = {}
+                absent: set[str] = set()
                 for page in submissions:
-                    if (
-                        page.get("document") == "submissions_page"
-                        and page.get("http_status") == 200
-                    ):
+                    if page.get("document") != "submissions_page":
+                        continue
+                    name = str(page.get("page"))
+                    if page.get("http_status") == 200:
                         found += sec_filings.filings(bytes(page["body"]), kept)
+                        held[name] = sec_filings.page_extent(name, bytes(page["body"]))
+                    elif page.get("http_status") == 404:
+                        absent.add(name)
+                # A page SEC answered 404 for is absent, not a hole: nothing more can be read
+                # from it.
+                complete = all(
+                    (listed.name in absent and listed.name not in held)
+                    or sec_filings.page_is_current(held.get(listed.name), listed)
+                    for listed in sec_filings.older_page_extents(body)
+                )
                 profile = sec_filings.profile(body)
                 former = sec_filings.former_names(body)
             except sec_filings.SubmissionsUnreadable as exc:
@@ -516,6 +529,15 @@ def _parse_filer(
                 log.warning("filer %s: stored company facts unreadable: %s", key, exc)
                 return
 
+        # A FILING LIST WITH A HOLE IS NOT READ FOR THE CALENDAR. Its missing 10-Qs leave quarters
+        # off the calendar, and the retraction below then deletes statements the filer did file:
+        # Arista's first quarter of 2022 went on 2026-12-05, its 10-Q sitting between a stale older
+        # page and the main document (`sec_filings.older_page_extents`). Stage 1 asks a stale page
+        # again, so a hole lasts until a page fetch succeeds, and the filer's rows stay until then.
+        if not complete:
+            stats["submissions_incomplete"] += 1
+            log.warning("filer %s: an older submissions page is stale; calendar not read", key)
+            return
         calendar = fiscal.calendar_from_sec(sec_filings.reports(found, forms), labels, spans)
         stats.update({f"fiscal_{k}": v for k, v in calendar.stats.items()})
         if calendar.regimes:

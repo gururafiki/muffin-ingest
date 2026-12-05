@@ -475,9 +475,14 @@ class _FilerAsker:
 
 
 def _ask_submissions(
-    asker: _FilerAsker, key: str, cik: int, stored: Sequence[Mapping[str, Any]], run_id: str
+    asker: _FilerAsker,
+    key: str,
+    cik: int,
+    held: Mapping[str, sec_filings.PageExtent],
+    run_id: str,
 ) -> str:
-    """The main submissions document, then every older page it names that raw does not hold."""
+    """The main submissions document, then every older page it names that raw does not hold as SEC
+    lists it now (`sec_filings.page_is_current`)."""
     visit = asker.visit
     answer = asker.get(sec_edgar.submissions_url(cik))
     if answer is None:
@@ -490,27 +495,42 @@ def _ask_submissions(
         return "absent"
     try:
         sec_filings.profile(answer.document.body)
-        pages = sec_filings.older_pages(answer.document.body)
+        pages = sec_filings.older_page_extents(answer.document.body)
     except sec_filings.SubmissionsUnreadable as exc:
         visit.last_error = f"{key}: {exc}"
         return "unreadable"
     visit.file(key, "submissions", rows)
-    # AN OLDER PAGE NEVER CHANGES ONCE WRITTEN (its filings are all older than the main document's
-    # thousand), so a page raw holds is never asked again.
-    held = {
-        str(r["page"])
-        for r in stored
-        if r.get("page") and r.get("http_status") is not None and int(r["http_status"]) == 200
-    }
-    for name in pages:
-        if name in held:
+    # AN OLDER PAGE IS ASKED AGAIN WHEN SEC LISTS IT DIFFERENTLY. It was held never to change, and
+    # it does: SEC rewrites a filer's older pages as filings leave the main document's thousand, and
+    # the filings between a stale page and the main document were in neither
+    # (`sec_filings.older_page_extents`).
+    for listed in pages:
+        name = listed.name
+        if sec_filings.page_is_current(held.get(name), listed):
             visit.stats["pages_held"] += 1
             continue
+        if name in held:
+            visit.stats["pages_stale"] += 1
         page = asker.get(sec_edgar.submissions_page_url(name))
         if page is None:
             visit.stats["pages_transport"] += 1
         elif page.status == 404:
+            # FILED AS AN ABSENCE, once SEC is shown answering (`_settle_absences`): stage 2 reads a
+            # page SEC does not serve as absent, and one it never got as a hole in the filing list.
             visit.stats["pages_absent"] += 1
+            visit.pending_absent.append(
+                (
+                    key,
+                    "submissions_page",
+                    sec_filings.raw_rows(
+                        page.document,
+                        kind="submissions_page",
+                        page=name,
+                        http_status=page.status,
+                        run_id=run_id,
+                    ),
+                )
+            )
         else:
             visit.stats["pages_fetched"] += 1
             visit.file(
@@ -525,6 +545,26 @@ def _ask_submissions(
                 ),
             )
     return "answered"
+
+
+def held_pages(raw_store: RawStore, key: str) -> dict[str, sec_filings.PageExtent]:
+    """What each older page raw holds, read from its newest answered copy."""
+    newest: dict[str, Mapping[str, Any]] = {}
+    for row in raw_store.stored_rows_for(
+        SUBMISSIONS, key, columns=("page", "http_status", "fetched_at", "body")
+    ):
+        name = row.get("page")
+        if not name or row.get("http_status") is None or int(row["http_status"]) != 200:
+            continue
+        if name not in newest or str(row["fetched_at"]) > str(newest[name]["fetched_at"]):
+            newest[name] = row
+    out: dict[str, sec_filings.PageExtent] = {}
+    for name, row in newest.items():
+        try:
+            out[str(name)] = sec_filings.page_extent(str(name), bytes(row["body"]))
+        except sec_filings.SubmissionsUnreadable:
+            continue  # an unreadable copy is not held: it is asked again
+    return out
 
 
 def _ask_companyfacts(asker: _FilerAsker, key: str, cik: int, run_id: str) -> str:
@@ -562,8 +602,9 @@ def _settle_absences(asker: _FilerAsker) -> None:
         if proven:
             visit.file(key, document, rows)
         else:
-            visit.stats[f"{document}_absent"] -= 1
-            visit.stats[f"{document}_absent_unproven"] += 1
+            counter = "pages" if document == "submissions_page" else document
+            visit.stats[f"{counter}_absent"] -= 1
+            visit.stats[f"{counter}_absent_unproven"] += 1
 
 
 @dg.multi_asset(
@@ -633,6 +674,7 @@ def raw_sec_filer(
         stored_sub = raw_store.stored_rows_for(
             SUBMISSIONS, key, columns=("page", "http_status", "fetched_at")
         )
+        held: dict[str, sec_filings.PageExtent] = {}
         stored_facts = raw_store.stored_rows_for(
             COMPANYFACTS, key, columns=("http_status", "fetched_at")
         )
@@ -661,8 +703,10 @@ def raw_sec_filer(
                     asked.append(document)
                     continue
                 visit.stats[f"due_{reason}"] += 1
+                if document == "submissions" and any(r.get("page") for r in stored_sub):
+                    held = held_pages(raw_store, key)
                 outcome = (
-                    _ask_submissions(asker, key, cik, stored_sub, run_id)
+                    _ask_submissions(asker, key, cik, held, run_id)
                     if document == "submissions"
                     else _ask_companyfacts(asker, key, cik, run_id)
                 )
