@@ -295,23 +295,38 @@ def test_filing_rows_name_the_regulator_and_never_the_segment_markers() -> None:
 
 
 def test_the_main_document_lists_each_older_page_with_its_extent() -> None:
-    """What SEC says the page holds now: the count and the newest filing date."""
+    """What SEC says the page holds now: the count and the earliest filing date. Its `filingTo`
+    (2015-10-01 here) is not read: it is not the page's newest filing date."""
     [page] = sec_filings.older_page_extents(AAPL)
-    assert page == sec_filings.PageExtent("CIK0000320193-submissions-001.json", 1268, "2015-10-01")
+    assert page == sec_filings.PageExtent("CIK0000320193-submissions-001.json", 1268, "1994-01-26")
 
 
 def test_a_stored_page_s_extent_is_read_from_the_page() -> None:
     extent = sec_filings.page_extent("p", GEF_PAGE)
     dates = json.loads(GEF_PAGE)["filingDate"]
-    assert extent == sec_filings.PageExtent("p", len(dates), max(dates))
+    assert extent == sec_filings.PageExtent("p", len(dates), min(dates))
 
 
 def test_a_page_is_current_only_while_it_holds_what_sec_lists() -> None:
-    """SEC rewrites an older page as filings leave the main document's thousand: a held page with
-    fewer filings, or an older newest filing, is stale (Arista's ended 2022-03-15 against 06-01)."""
-    held = sec_filings.PageExtent("p", 1122, "2022-03-15")
-    assert sec_filings.page_is_current(held, sec_filings.PageExtent("p", 1122, "2022-03-15"))
-    assert not sec_filings.page_is_current(held, sec_filings.PageExtent("p", 1140, "2022-06-01"))
-    assert not sec_filings.page_is_current(held, sec_filings.PageExtent("p", 1123, "2022-03-15"))
-    assert not sec_filings.page_is_current(None, sec_filings.PageExtent("p", 1, "2022-03-15"))
+    """SEC rewrites an older page as filings leave the main document's thousand. A page that grew
+    (Arista's: 1,122 filings held against more listed) is stale, and so is a full page whose range
+    shifted: the same count, beginning on a later day."""
+    held = sec_filings.PageExtent("p", 1122, "2008-05-12")
+    assert sec_filings.page_is_current(held, sec_filings.PageExtent("p", 1122, "2008-05-12"))
+    assert not sec_filings.page_is_current(held, sec_filings.PageExtent("p", 1140, "2008-05-12"))
+    assert not sec_filings.page_is_current(held, sec_filings.PageExtent("p", 1122, "2008-06-03"))
+    assert not sec_filings.page_is_current(None, sec_filings.PageExtent("p", 1, "2008-05-12"))
     assert sec_filings.page_is_current(held, sec_filings.PageExtent("p", None, None))
+
+
+def test_a_page_listed_to_a_day_its_newest_filing_does_not_carry_is_current() -> None:
+    """AMD's newest page, fetched seconds after its listing: SEC lists it to 2018-02-21 and its
+    newest filing is dated 2018-02-20. A rule reading `filingTo` called it stale for ever."""
+    main = json.loads(AAPL)
+    page = json.loads(GEF_PAGE)
+    dates = page["filingDate"]
+    main["filings"]["files"] = [
+        {"name": "p", "filingCount": len(dates), "filingFrom": min(dates), "filingTo": "2099-01-01"}
+    ]
+    [listed] = sec_filings.older_page_extents(json.dumps(main).encode())
+    assert sec_filings.page_is_current(sec_filings.page_extent("p", GEF_PAGE), listed)
