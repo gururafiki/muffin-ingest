@@ -644,3 +644,225 @@ def test_a_transition_between_two_years_stays_a_transition() -> None:
     built = fiscal.calendar_from_sec(reports, {}, spans)
     assert _fy(built)[date(2019, 12, 31)].fiscal_period == "T"
     assert built.stats["first_report_is_a_year"] == 0
+
+
+# --- a successor preceded by its predecessor (muffin-ingest#231) ---------------------------------
+
+
+def _year(acc: str, form: str, end: date, *, fy: int) -> tuple[fiscal.Report, fiscal.Span]:
+    return (
+        fiscal.Report(acc, form, end, "annual"),
+        fiscal.Span(acc, form, date(end.year, 1, 1), end, 40),
+    )
+
+
+#: Sohu's succession: the successor's first report is its 20-F for 2018.
+BEFORE = date(2018, 5, 1)
+
+
+def _sohu() -> tuple[fiscal.Calendar, fiscal.Calendar]:
+    """Sohu's shape, measured 2026-12-05: the predecessor filed 10-Ks and 10-Qs to the succession
+    in 2018; the successor files 20-Fs, whose first states 2016 and 2017 as comparatives."""
+    pre_reports, pre_spans, labels = [], [], {}
+    for y in range(2013, 2018):
+        r, s = _year(f"k{y}", "10-K", date(y, 12, 31), fy=y)
+        pre_reports.append(r)
+        pre_spans.append(s)
+        labels[f"k{y}"] = fiscal.FilingLabel(y, "FY")
+        for q, (m, d) in enumerate(((3, 31), (6, 30), (9, 30)), start=1):
+            if y == 2017 and q > 1:
+                continue
+            acc = f"q{y}{q}"
+            pre_reports.append(fiscal.Report(acc, "10-Q", date(y, m, d), "interim"))
+            pre_spans.append(fiscal.Span(acc, "10-Q", date(y, m - 2, 1), date(y, m, d), 30))
+    own_reports, own_spans = [], []
+    for y in (2018, 2019, 2020):
+        r, s = _year(f"f{y}", "20-F", date(y, 12, 31), fy=y)
+        own_reports.append(r)
+        own_spans.append(s)
+        labels[f"f{y}"] = fiscal.FilingLabel(y, "FY")
+    own_spans += [
+        fiscal.Span("f2018", "20-F", date(2016, 1, 1), date(2016, 12, 31), 30),
+        fiscal.Span("f2018", "20-F", date(2017, 1, 1), date(2017, 12, 31), 30),
+    ]
+    own_labels = {a: v for a, v in labels.items() if a.startswith("f")}
+    own = fiscal.calendar_from_sec(own_reports, own_labels, own_spans)
+    chained = fiscal.calendar_from_sec(
+        [*pre_reports, *own_reports], labels, [*own_spans, *pre_spans]
+    )
+    return own, chained
+
+
+def _key(p: fiscal.Period) -> tuple[object, ...]:
+    return (p.fiscal_year, p.fiscal_period, p.period_start, p.period_end, p.is_canonical)
+
+
+def test_a_predecessor_never_changes_the_successor_s_own_periods() -> None:
+    """Read together, the predecessor's 10-Qs made Sohu a quarterly filer, so its 20-F years lost
+    the quarters and halves computed for a filer with no 10-Q, and their statements were retracted.
+    The successor's own calendar is kept whole."""
+    own, chained = _sohu()
+    assert any(p.fiscal_period == "H1" and p.fiscal_year == 2019 for p in own.periods)
+    assert not any(p.fiscal_period == "H1" and p.fiscal_year == 2019 for p in chained.periods)
+    merged = fiscal.preceded_by(own, chained, before=BEFORE)
+    shift = len(merged.regimes) - len(own.regimes)
+    assert shift >= 1
+    mine = [p for p in merged.periods if p.regime > shift]
+    assert sorted(map(_key, mine)) == sorted(map(_key, own.periods))
+    assert [p.regime - shift for p in mine] == [p.regime for p in own.periods]
+
+
+def test_the_predecessor_adds_its_whole_years_before_the_successor_s_first() -> None:
+    own, chained = _sohu()
+    merged = fiscal.preceded_by(own, chained, before=BEFORE)
+    boundary = min(p.period_start for p in own.periods)
+    assert boundary == date(2016, 1, 1)
+    taken = [p for p in merged.periods if p.period_end < boundary]
+    assert {p.fiscal_year for p in taken if p.fiscal_period == "FY"} == {2013, 2014, 2015}
+    # Its observed quarters come with each year, and nothing of 2016 or later is the predecessor's.
+    q = {(p.fiscal_year, p.fiscal_period) for p in taken if p.fiscal_period.startswith("Q")}
+    assert {(2015, "Q1"), (2015, "Q2"), (2015, "Q3")} <= q
+    assert all(p.period_start < boundary for p in taken)
+    assert merged.stats["chain_years_taken"] == 3
+
+
+def test_the_predecessor_s_regimes_come_first_and_are_closed() -> None:
+    own, chained = _sohu()
+    merged = fiscal.preceded_by(own, chained, before=BEFORE)
+    shift = len(merged.regimes) - len(own.regimes)
+    assert [r.regime for r in merged.regimes] == list(range(1, len(merged.regimes) + 1))
+    first, successor = merged.regimes[shift - 1], merged.regimes[shift]
+    assert first.last_year_end == date(2015, 12, 31)
+    assert first.last_year_end >= first.first_year_end
+    assert successor.change_kind == "successor"
+    assert merged.regimes[0].change_kind == "initial"
+    assert merged.regimes[-1].last_year_end is None
+    regimes = {r.regime for r in merged.regimes}
+    assert all(p.regime in regimes for p in merged.periods)
+
+
+def test_a_year_straddling_the_successor_s_first_period_is_not_taken() -> None:
+    """A June year ending after the successor's first December year begins: its quarters before
+    the boundary would sit beside the successor's year under one label."""
+    own = fiscal.Calendar(
+        [fiscal.Regime(1, 12, 31, False, None, date(2020, 12, 31), None, "initial")],
+        [fiscal.Period(1, 2020, "FY", date(2020, 1, 1), date(2020, 12, 31), True, True)],
+    )
+    chained = fiscal.Calendar(
+        [fiscal.Regime(1, 6, 30, False, None, date(2019, 6, 30), None, "initial")],
+        [
+            fiscal.Period(1, 2019, "FY", date(2018, 7, 1), date(2019, 6, 30), True, True),
+            fiscal.Period(1, 2020, "Q1", date(2019, 7, 1), date(2019, 9, 30), True, True),
+            fiscal.Period(1, 2020, "Q2", date(2019, 10, 1), date(2019, 12, 31), True, True),
+            fiscal.Period(1, 2020, "FY", date(2019, 7, 1), date(2020, 6, 30), True, True),
+        ],
+    )
+    merged = fiscal.preceded_by(own, chained, before=BEFORE)
+    assert {(p.fiscal_year, p.fiscal_period) for p in merged.periods if p.regime == 1} == {
+        (2019, "FY")
+    }
+    assert merged.regimes[0].last_year_end == date(2019, 6, 30)
+
+
+def test_a_taken_label_the_successor_also_holds_is_superseded() -> None:
+    """One canonical period per label (the partial unique index): the successor's wins."""
+    own = fiscal.Calendar(
+        [fiscal.Regime(1, 12, 31, False, None, date(2020, 12, 31), None, "initial")],
+        [fiscal.Period(1, 2020, "FY", date(2020, 1, 1), date(2020, 12, 31), True, True)],
+    )
+    chained = fiscal.Calendar(
+        [fiscal.Regime(1, 3, 31, False, None, date(2019, 3, 31), None, "initial")],
+        [
+            fiscal.Period(1, 2019, "FY", date(2018, 4, 1), date(2019, 3, 31), True, True),
+            fiscal.Period(1, 2020, "FY", date(2019, 4, 1), date(2019, 12, 31), True, True),
+        ],
+    )
+    merged = fiscal.preceded_by(own, chained, before=BEFORE)
+    canonical = Counter((p.fiscal_year, p.fiscal_period) for p in merged.periods if p.is_canonical)
+    assert canonical == {(2019, "FY"): 1, (2020, "FY"): 1}
+    assert merged.stats["chain_periods_superseded"] == 1
+
+
+def test_a_successor_with_no_calendar_of_its_own_takes_the_chain_s() -> None:
+    """ExxonMobil's new CIK has one 10-Q and no annual report."""
+    _, chained = _sohu()
+    assert fiscal.preceded_by(fiscal.Calendar([], []), chained, before=BEFORE) is chained
+
+
+def _alphabet() -> tuple[fiscal.Calendar, fiscal.Calendar]:
+    """Alphabet's shape: Google filed to the second quarter of 2015; Alphabet's first 10-Q is the
+    third quarter, and its first 10-K states 2013 and 2014 as comparatives."""
+    google, spans, labels = [], [], {}
+    for y in (2011, 2012, 2013, 2014):
+        r, s = _year(f"g{y}", "10-K", date(y, 12, 31), fy=y)
+        google.append(r)
+        spans.append(s)
+        labels[f"g{y}"] = fiscal.FilingLabel(y, "FY")
+    for y, quarters in ((2011, 3), (2012, 3), (2013, 3), (2014, 3), (2015, 2)):
+        for q, (m, d) in enumerate(((3, 31), (6, 30), (9, 30))[:quarters], start=1):
+            acc = f"gq{y}{q}"
+            google.append(fiscal.Report(acc, "10-Q", date(y, m, d), "interim"))
+            spans.append(fiscal.Span(acc, "10-Q", date(y, m - 2, 1), date(y, m, d), 30))
+    own_reports = [
+        fiscal.Report("a2015", "10-K", date(2015, 12, 31), "annual"),
+        fiscal.Report("aq3", "10-Q", date(2015, 9, 30), "interim"),
+    ]
+    own_spans = [
+        fiscal.Span("a2015", "10-K", date(y, 1, 1), date(y, 12, 31), 40) for y in (2013, 2014, 2015)
+    ] + [fiscal.Span("aq3", "10-Q", date(2015, 7, 1), date(2015, 9, 30), 30)]
+    own_labels = {"a2015": fiscal.FilingLabel(2015, "FY")}
+    own = fiscal.calendar_from_sec(own_reports, own_labels, own_spans)
+    chained = fiscal.calendar_from_sec(
+        [*google, *own_reports], {**labels, **own_labels}, [*own_spans, *spans]
+    )
+    return own, chained
+
+
+def test_the_predecessor_s_quarters_fill_the_successor_s_first_year() -> None:
+    own, chained = _alphabet()
+    assert not any(p.fiscal_year == 2015 and p.fiscal_period == "Q1" for p in own.periods)
+    merged = fiscal.preceded_by(own, chained, before=date(2015, 10, 2))
+    filled = [
+        p for p in merged.periods if p.fiscal_year == 2015 and p.fiscal_period in ("Q1", "Q2")
+    ]
+    assert sorted((p.fiscal_period, p.period_end, p.is_canonical) for p in filled) == [
+        ("Q1", date(2015, 3, 31), True),
+        ("Q2", date(2015, 6, 30), True),
+    ]
+    year = next(p for p in merged.periods if p.fiscal_year == 2015 and p.fiscal_period == "FY")
+    assert {p.regime for p in filled} == {year.regime}
+    assert merged.stats["chain_interim_periods_filled"] == 2
+    # The successor's own periods are all there, and one canonical period per label.
+    canonical = Counter((p.fiscal_year, p.fiscal_period) for p in merged.periods if p.is_canonical)
+    assert max(canonical.values()) == 1
+    assert len(merged.periods) == len(own.periods) + 2 + sum(
+        1 for p in merged.periods if p.period_end < min(q.period_start for q in own.periods)
+    )
+
+
+def test_a_quarter_after_the_succession_is_not_filled() -> None:
+    own, chained = _alphabet()
+    merged = fiscal.preceded_by(own, chained, before=date(2015, 5, 1))
+    assert {
+        p.fiscal_period
+        for p in merged.periods
+        if p.fiscal_year == 2015 and p.fiscal_period[0] == "Q"
+    } == {"Q1", "Q3", "Q4"}
+
+
+def test_a_quarter_of_a_year_starting_elsewhere_is_not_filled() -> None:
+    """A June-year predecessor's quarter inside a December-year successor would take a number its
+    position in the successor's year does not give it."""
+    own = fiscal.Calendar(
+        [fiscal.Regime(1, 12, 31, False, None, date(2020, 12, 31), None, "initial")],
+        [fiscal.Period(1, 2020, "FY", date(2020, 1, 1), date(2020, 12, 31), True, True)],
+    )
+    chained = fiscal.Calendar(
+        [fiscal.Regime(1, 6, 30, False, None, date(2020, 6, 30), None, "initial")],
+        [
+            fiscal.Period(1, 2020, "FY", date(2019, 7, 1), date(2020, 6, 30), True, True),
+            fiscal.Period(1, 2020, "Q3", date(2020, 1, 1), date(2020, 3, 31), True, True),
+        ],
+    )
+    merged = fiscal.preceded_by(own, chained, before=date(2021, 1, 1))
+    assert [(p.fiscal_year, p.fiscal_period) for p in merged.periods] == [(2020, "FY")]

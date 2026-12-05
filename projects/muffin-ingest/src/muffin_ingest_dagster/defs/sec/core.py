@@ -456,8 +456,7 @@ def _read_chain(
     A FACT COUNTS ONLY IF THE PREDECESSOR FILED IT BEFORE THE SUCCESSION, for a period that ended
     before it. A predecessor that kept filing as a subsidiary (Apache under APA, Dow under
     DowDuPont) states its own, different figures afterwards. For an earlier period both CIKs
-    state, the successor's later filing wins in `sec_facts.statement_rows`, as any later filing
-    does."""
+    state, the successor's own row wins (`sec_facts.with_earlier_rows`)."""
     prior = _Prior()
     for link in chain:
         key = cik_key(link.predecessor)
@@ -530,8 +529,9 @@ def _parse_filer(
     submissions or facts document, or a filer with no answered document leaves its rows as they
     are. Only an answered, parsed company facts document retracts statements it no longer produces.
 
-    `chain` is the filer's adopted predecessors (`_read_chain`): their filings join the filing list
-    and the calendar, and their facts the statements, for periods before each succession.
+    `chain` is the filer's adopted predecessors (`_read_chain`): their filings join the filing list,
+    and their years and statements before the succession are ADDED to what the successor writes
+    alone, never replacing any of it (`fiscal.preceded_by`, `sec_facts.with_earlier_rows`).
     """
     cik = int(key)
     submissions = raw_store.stored_rows_for(
@@ -660,11 +660,20 @@ def _parse_filer(
             stats["submissions_incomplete"] += 1
             log.warning("filer %s: an older submissions page is stale; calendar not read", key)
             return
-        labels = {**prior.labels, **labels}
-        spans = [*spans, *prior.spans]
-        calendar = fiscal.calendar_from_sec(
-            sec_filings.reports([*found, *(f for _, f in prior.filings)], forms), labels, spans
-        )
+        # THE SUCCESSOR'S OWN CALENDAR IS KEPT WHOLE, and its predecessors add the years before it
+        # (`fiscal.preceded_by`): read together, a predecessor's 10-Qs took Sohu's computed quarters
+        # and halves, and 57 statements in six successors were retracted (measured 2026-12-05).
+        own_calendar = fiscal.calendar_from_sec(sec_filings.reports(found, forms), labels, spans)
+        calendar = own_calendar
+        chained: fiscal.Calendar | None = None
+        if chain:
+            succession = max(link.cutoff for link in chain)
+            chained = fiscal.calendar_from_sec(
+                sec_filings.reports([*found, *(f for _, f in prior.filings)], forms),
+                {**prior.labels, **labels},
+                [*spans, *prior.spans],
+            )
+            calendar = fiscal.preceded_by(own_calendar, chained, before=succession)
         stats.update({f"fiscal_{k}": v for k, v in calendar.stats.items()})
         if calendar.regimes:
             calendars, periods = fiscal.rows(
@@ -701,11 +710,27 @@ def _parse_filer(
         if (facts is not None and facts_body is not None) or prior.facts:
             own = sec_facts.read(facts_body, concepts).facts if facts_body is not None else []
             stats["facts_read"] += len(own)
-            out = sec_facts.statement_rows(
-                [*own, *prior.facts], calendar, concepts, lines,
-                security_ids=sids, known_currencies=known,
-                as_of=str(facts["fetched_at"]) if facts is not None else str(prior.as_of),
-            )  # fmt: skip
+            as_of = str(facts["fetched_at"]) if facts is not None else str(prior.as_of)
+
+            def rows_on(read: list[sec_facts.Fact], on: fiscal.Calendar) -> sec_facts.Normalised:
+                return sec_facts.statement_rows(
+                    read, on, concepts, lines,
+                    security_ids=sids, known_currencies=known, as_of=as_of,
+                )  # fmt: skip
+
+            if chained is None:
+                out = rows_on(own, calendar)
+            elif not own_calendar.regimes:
+                # A SUCCESSOR WITH NO CALENDAR OF ITS OWN had no statements to keep: ExxonMobil's
+                # new CIK has one 10-Q and no annual report, and its history is the chain's.
+                out = rows_on([*own, *prior.facts], chained)
+            else:
+                out = sec_facts.with_earlier_rows(
+                    rows_on(own, own_calendar),
+                    rows_on([*own, *prior.facts], chained),
+                    before=succession,
+                    calendar=calendar,
+                )
             stats.update({f"statement_{k}": v for k, v in out.stats.items()})
             _tally(
                 stats,
