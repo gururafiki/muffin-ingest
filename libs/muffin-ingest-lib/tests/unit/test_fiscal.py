@@ -488,3 +488,121 @@ def test_rows_write_one_calendar_per_security_and_hold_the_tables_keys() -> None
     assert (
         {c["source_code"] for c in calendars} == {"sec-xbrl"} == {p["source_code"] for p in periods}
     )
+
+
+# --- a period ends where its own figures end (the user's decision, 2026-12-05) -------------------
+
+
+def _fy(built: fiscal.Calendar) -> dict[date, fiscal.Period]:
+    return {
+        p.period_end: p
+        for p in built.periods
+        if p.is_canonical and p.fiscal_period in ("FY", "T") and p.is_observed
+    }
+
+
+def _calendar(
+    years: list[tuple[str, str, str, int]],
+    spans: list[fiscal.Span] = [],  # noqa: B006 - read only
+    interim: list[tuple[str, str]] = [],  # noqa: B006 - read only
+) -> fiscal.Calendar:
+    """Annual reports, each stating a year: (accession, SEC reportDate, the figures' end, facts),
+    plus any further spans and 10-Qs (accession, reportDate)."""
+    reports = [fiscal.Report(a, "10-K", date.fromisoformat(r), "annual") for a, r, _, _ in years]
+    reports += [fiscal.Report(a, "10-Q", date.fromisoformat(r), "interim") for a, r in interim]
+    ends = [(a, date.fromisoformat(e), n) for a, _, e, n in years]
+    stated = [fiscal.Span(a, "10-K", e - timedelta(days=364), e, n) for a, e, n in ends]
+    return fiscal.calendar_from_sec(reports, {}, [*stated, *spans])
+
+
+def test_a_year_ends_where_its_figures_end_when_sec_dates_it_a_day_early() -> None:
+    """EOG's 10-K for 2011 is dated 2011-12-30 by SEC and its facts end 2011-12-31, a Saturday. The
+    calendar held 12-30, every 2011 fact was refused as off it, and the lane filed no 2011."""
+    built = _calendar(
+        [
+            ("a10", "2010-12-31", "2010-12-31", 40),
+            ("a11", "2011-12-30", "2011-12-31", 40),
+            ("a12", "2012-12-31", "2012-12-31", 40),
+        ]
+    )
+    assert date(2011, 12, 31) in _fy(built)
+    assert date(2011, 12, 30) not in _fy(built)
+    assert built.stats["report_end_from_facts"] == 1
+
+
+def test_sec_s_date_stands_when_the_figures_end_more_than_a_week_away() -> None:
+    """Ten days is not the same period end: SEC's date is kept, as before."""
+    built = _calendar(
+        [
+            ("a10", "2010-12-31", "2010-12-31", 40),
+            ("a11", "2011-12-21", "2011-12-31", 40),
+            ("a12", "2012-12-31", "2012-12-31", 40),
+        ]
+    )
+    assert date(2011, 12, 21) in _fy(built)
+    assert built.stats["report_end_from_facts"] == 0
+
+
+def test_the_end_most_figures_state_wins_and_sec_s_date_wins_a_tie() -> None:
+    """A filing whose facts end on two days names the period by the one most facts state."""
+    for at_sec_date, expected in ((20, date(2011, 12, 31)), (40, date(2011, 12, 30))):
+        built = _calendar(
+            [
+                ("a10", "2010-12-31", "2010-12-31", 40),
+                ("a11", "2011-12-30", "2011-12-31", 40),
+                ("a12", "2012-12-31", "2012-12-31", 40),
+            ],
+            spans=[fiscal.Span("a11", "10-K", date(2011, 1, 1), date(2011, 12, 30), at_sec_date)],
+        )
+        assert expected in _fy(built), at_sec_date
+
+
+def test_a_quarter_ends_where_its_figures_end() -> None:
+    """A 10-Q dated 2011-09-30 whose facts end 2011-10-01 is the quarter ending 2011-10-01."""
+    built = _calendar(
+        [("a10", "2010-12-31", "2010-12-31", 40), ("a11", "2011-12-31", "2011-12-31", 40)],
+        spans=[fiscal.Span("q3", "10-Q", date(2011, 7, 3), date(2011, 10, 1), 30)],
+        interim=[("q3", "2011-09-30")],
+    )
+    quarters = [p for p in built.periods if p.fiscal_period == "Q3" and p.is_observed]
+    assert [q.period_end for q in quarters if q.period_end.year == 2011] == [date(2011, 10, 1)]
+
+
+def test_a_shell_s_first_report_is_the_business_s_year_when_later_reports_state_it() -> None:
+    """SoFi's CIK began as a SPAC: its own 10-K for 2020 covers 2020-07-10 to 12-31. The 10-Ks for
+    2021 and 2022 state the operating company's full 2020, which the calendar refused as the
+    shell's transition."""
+    built = _calendar(
+        [
+            ("shell", "2020-12-31", "2020-12-31", 0),
+            ("co21", "2021-12-31", "2021-12-31", 150),
+            ("co22", "2022-12-31", "2022-12-31", 150),
+        ],
+        spans=[
+            fiscal.Span("shell", "10-K", date(2020, 7, 10), date(2020, 12, 31), 30),
+            fiscal.Span("co21", "10-K", date(2020, 1, 1), date(2020, 12, 31), 140),
+            fiscal.Span("co22", "10-K", date(2021, 1, 1), date(2021, 12, 31), 140),
+        ],
+    )
+    year = _fy(built)[date(2020, 12, 31)]
+    assert (year.fiscal_period, year.period_start) == ("FY", date(2020, 1, 1))
+    assert built.stats["first_report_is_a_year"] == 1
+
+
+def test_a_transition_between_two_years_stays_a_transition() -> None:
+    """A year-end change: a June year, then a 10-KT from July to December 2019. A later report's
+    twelve months ending 2019-12-31 do not make the transition a year: its months are its own."""
+    reports = [
+        fiscal.Report("fy19", "10-K", date(2019, 6, 30), "annual"),
+        fiscal.Report("t19", "10-KT", date(2019, 12, 31), "transition"),
+        fiscal.Report("fy20", "10-K", date(2020, 12, 31), "annual"),
+    ]
+    spans = [
+        fiscal.Span("fy19", "10-K", date(2018, 7, 1), date(2019, 6, 30), 40),
+        fiscal.Span("t19", "10-KT", date(2019, 7, 1), date(2019, 12, 31), 40),
+        fiscal.Span("fy20", "10-K", date(2020, 1, 1), date(2020, 12, 31), 40),
+        fiscal.Span("fy20", "10-K", date(2019, 1, 1), date(2019, 12, 31), 30),
+    ]
+    built = fiscal.calendar_from_sec(reports, {}, spans)
+    assert _fy(built)[date(2019, 12, 31)].fiscal_period == "T"
+    assert built.stats["first_report_is_a_year"] == 0
