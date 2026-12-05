@@ -2,12 +2,13 @@
 
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any
 
 import dagster as dg
 from dagster import AssetExecutionContext
-from muffin_ingest.facets import fiscal, fx, insider, sec_facts, sec_filings
+from muffin_ingest.facets import fiscal, fx, insider, sec_facts, sec_filings, sec_succession
 from muffin_ingest.writers import (
     WriteResult,
     retract_unproduced,
@@ -17,6 +18,7 @@ from muffin_ingest.writers import (
 
 from muffin_ingest_dagster.defs.sec.partitions import (
     FILERS_PER_RUN,
+    cik_key,
     insider_quarters,
     quarter_key,
     quarter_of,
@@ -312,6 +314,10 @@ def sec_filer_facts(
 
     A CIK FANS OUT to every equity holding it at parse time, so GOOG and GOOGL each get Alphabet's
     filings, profile, calendar and statements.
+
+    AN ADOPTED PREDECESSOR'S PARTITION PARSES ITS HEAD (`defs/sec/succession.py`): the successor
+    nobody adopted, whose history the chain extends. So one parse, one writer and one retraction
+    scope cover the company, whichever CIK's documents this run fetched.
     """
     keys = list(context.partition_keys)
     run_id = context.run.run_id
@@ -323,19 +329,31 @@ def sec_filer_facts(
         concepts = sec_facts.concepts(conn)
         lines = sec_facts.lines(conn)
         known = fx.known_currencies(conn)
-        mapped = sorted({sid for k in keys for sid in filers.get(int(k), [])})
+        links = sec_succession.chains(conn)
+        head_of = {link.predecessor: link.head for link in links}
+        mapped = sorted({sid for k in keys for sid in filers.get(head_of.get(int(k), int(k)), [])})
         with conn.cursor() as cur:
             cur.execute(FILER_PROFILE, (mapped,))
             profiled = {str(r[0]) for r in cur.fetchall()}
     kept = {code for code, form in forms.items() if form.kept}
+    chain_of: dict[int, list[sec_succession.Link]] = {}
+    for link in links:
+        chain_of.setdefault(link.head, []).append(link)
+    parsed: set[int] = set()
 
     for key in keys:
-        sids = filers.get(int(key), [])
+        head = head_of.get(int(key), int(key))
+        if head in parsed:
+            continue
+        sids = filers.get(head, [])
         if not sids:
             stats["filers_not_mapped"] += 1
             continue
-        runs = raw_store.stored_rows_for(SUBMISSIONS, key, ("run_id", "http_status"))
-        runs = [*runs, *raw_store.stored_rows_for(COMPANYFACTS, key, ("run_id", "http_status"))]
+        chain = chain_of.get(head, [])
+        runs: list[Mapping[str, Any]] = []
+        for k in {key, cik_key(head), *(cik_key(link.predecessor) for link in chain)}:
+            runs += raw_store.stored_rows_for(SUBMISSIONS, k, ("run_id", "http_status"))
+            runs += raw_store.stored_rows_for(COMPANYFACTS, k, ("run_id", "http_status"))
         fresh = any(r.get("run_id") == run_id for r in runs)
         # A FILER SEC DOES NOT KNOW has no profile and never will: without an answered document it
         # is not a newly mapped share class, and re-reading its absences every visit says nothing.
@@ -346,11 +364,13 @@ def sec_filer_facts(
             stats["filers_unchanged"] += 1
             continue
         stats["filers_parsed"] += 1
+        stats["filers_parsed_with_predecessors"] += bool(chain)
+        parsed.add(head)
         with postgres.connect() as conn:
             _parse_filer(
-                conn, key, sids, raw_store, stats,
+                conn, cik_key(head), sids, raw_store, stats,
                 kept=kept, forms=forms, concepts=concepts, lines=lines, known=known,
-                log=context.log, filing_sids=holders.get(int(key), sids),
+                log=context.log, filing_sids=holders.get(head, sids), chain=chain,
             )  # fmt: skip
             conn.commit()
 
@@ -365,7 +385,8 @@ def sec_filer_facts(
         return {k: v for k, v in sorted(stats.items()) if k.startswith(prefixes)}
 
     yield dg.MaterializeResult(
-        asset_key="sec_filing", metadata={**common, **picked("filing", "submissions_")}
+        asset_key="sec_filing",
+        metadata={**common, **picked("filing", "submissions_", "chain_", "filers_parsed_with")},
     )
     yield dg.MaterializeResult(
         asset_key="filer_profile", metadata={**common, **picked("profile", "sic_")}
@@ -382,6 +403,106 @@ def sec_filer_facts(
     )
 
 
+def _filing_list(
+    submissions: Sequence[Mapping[str, Any]], body: bytes, kept: set[str]
+) -> tuple[list[sec_filings.Filing], bool]:
+    """A filer's kept filings from its main document and every older page held, and whether the
+    pages held are the ones SEC lists now (a page SEC answered 404 for is absent, not a hole:
+    nothing more can be read from it). Raises `SubmissionsUnreadable`."""
+    found = sec_filings.filings(body, kept)
+    held: dict[str, sec_filings.PageExtent] = {}
+    absent: set[str] = set()
+    for page in submissions:
+        if page.get("document") != "submissions_page":
+            continue
+        name = str(page.get("page"))
+        if page.get("http_status") == 200:
+            found += sec_filings.filings(bytes(page["body"]), kept)
+            held[name] = sec_filings.page_extent(name, bytes(page["body"]))
+        elif page.get("http_status") == 404:
+            absent.add(name)
+    complete = all(
+        (listed.name in absent and listed.name not in held)
+        or sec_filings.page_is_current(held.get(listed.name), listed)
+        for listed in sec_filings.older_page_extents(body)
+    )
+    return found, complete
+
+
+@dataclass
+class _Prior:
+    """What a filer's adopted predecessors add to its history, each read up to its cutoff."""
+
+    filings: list[tuple[int, sec_filings.Filing]] = field(default_factory=list)
+    labels: dict[str, fiscal.FilingLabel] = field(default_factory=dict)
+    spans: list[fiscal.Span] = field(default_factory=list)
+    facts: list[sec_facts.Fact] = field(default_factory=list)
+    as_of: str | None = None
+
+
+def _read_chain(
+    raw_store: RawStore,
+    chain: Sequence[sec_succession.Link],
+    *,
+    kept: set[str],
+    concepts: Sequence[sec_facts.Concept],
+    stats: Counter[str],
+    log: Any,
+) -> _Prior | None:
+    """Each adopted predecessor's filings, labels, spans and facts for periods ending before its
+    cutoff, or None when one cannot be read whole: its documents not held yet, unreadable, or a
+    stale older page. Then the head is not parsed at all, so nothing it wrote is retracted.
+
+    A FACT COUNTS ONLY IF THE PREDECESSOR FILED IT BEFORE THE SUCCESSION, for a period that ended
+    before it. A predecessor that kept filing as a subsidiary (Apache under APA, Dow under
+    DowDuPont) states its own, different figures afterwards. For an earlier period both CIKs
+    state, the successor's later filing wins in `sec_facts.statement_rows`, as any later filing
+    does."""
+    prior = _Prior()
+    for link in chain:
+        key = cik_key(link.predecessor)
+        submissions = raw_store.stored_rows_for(
+            SUBMISSIONS, key, ("document", "page", "http_status", "fetched_at", "body")
+        )
+        main = _newest(submissions, document="submissions", http_status=200)
+        facts = _newest(
+            raw_store.stored_rows_for(COMPANYFACTS, key, ("http_status", "fetched_at", "body")),
+            http_status=200,
+        )
+        if main is None or facts is None:
+            stats["chain_not_held"] += 1
+            log.info("predecessor %s of %s: documents not held yet", key, link.head)
+            return None
+        try:
+            found, complete = _filing_list(submissions, bytes(main["body"]), kept)
+            labels, spans = fiscal.summarise_facts(bytes(facts["body"]))
+            read = sec_facts.read(bytes(facts["body"]), concepts)
+        except (sec_filings.SubmissionsUnreadable, fiscal.FactsUnreadable) as exc:
+            stats["chain_unreadable"] += 1
+            log.warning("predecessor %s of %s: unreadable: %s", key, link.head, exc)
+            return None
+        if not complete:
+            stats["chain_incomplete"] += 1
+            log.warning("predecessor %s of %s: an older page is stale", key, link.head)
+            return None
+        before = [f for f in found if f.filing_date < link.cutoff]
+        accessions = {f.accession for f in before}
+        prior.filings += [(link.predecessor, f) for f in before]
+        prior.labels.update({a: label for a, label in labels.items() if a in accessions})
+        prior.spans += [x for x in spans if x.accession in accessions and x.end < link.cutoff]
+        taken = [
+            f
+            for f in read.facts
+            if f.end < link.cutoff and (f.filed is None or f.filed < link.cutoff)
+        ]
+        prior.facts += taken
+        prior.as_of = prior.as_of or str(facts["fetched_at"])
+        stats["chain_read"] += 1
+        stats["chain_filings"] += len(before)
+        stats["chain_facts"] += len(taken)
+    return prior
+
+
 def _parse_filer(
     conn: Any,
     key: str,
@@ -396,6 +517,7 @@ def _parse_filer(
     known: frozenset[str],
     log: Any,
     filing_sids: Sequence[str] | None = None,
+    chain: Sequence[sec_succession.Link] = (),
 ) -> None:
     """One filer's five tables, in the caller's transaction.
 
@@ -407,6 +529,9 @@ def _parse_filer(
     NOTHING IS RETRACTED ON A DOCUMENT THAT WAS NOT READ: an absence, a body that is not a
     submissions or facts document, or a filer with no answered document leaves its rows as they
     are. Only an answered, parsed company facts document retracts statements it no longer produces.
+
+    `chain` is the filer's adopted predecessors (`_read_chain`): their filings join the filing list
+    and the calendar, and their facts the statements, for periods before each succession.
     """
     cik = int(key)
     submissions = raw_store.stored_rows_for(
@@ -418,6 +543,14 @@ def _parse_filer(
         http_status=200,
     )
 
+    prior = (
+        _read_chain(raw_store, chain, kept=kept, concepts=concepts, stats=stats, log=log)
+        if chain
+        else _Prior()
+    )
+    if prior is None:
+        return
+
     found: list[sec_filings.Filing] = []
     complete = True
     with conn.cursor() as cur:
@@ -426,25 +559,7 @@ def _parse_filer(
         else:
             try:
                 body = bytes(main["body"])
-                found = sec_filings.filings(body, kept)
-                held: dict[str, sec_filings.PageExtent] = {}
-                absent: set[str] = set()
-                for page in submissions:
-                    if page.get("document") != "submissions_page":
-                        continue
-                    name = str(page.get("page"))
-                    if page.get("http_status") == 200:
-                        found += sec_filings.filings(bytes(page["body"]), kept)
-                        held[name] = sec_filings.page_extent(name, bytes(page["body"]))
-                    elif page.get("http_status") == 404:
-                        absent.add(name)
-                # A page SEC answered 404 for is absent, not a hole: nothing more can be read
-                # from it.
-                complete = all(
-                    (listed.name in absent and listed.name not in held)
-                    or sec_filings.page_is_current(held.get(listed.name), listed)
-                    for listed in sec_filings.older_page_extents(body)
-                )
+                found, complete = _filing_list(submissions, body, kept)
                 profile = sec_filings.profile(body)
                 former = sec_filings.former_names(body)
             except sec_filings.SubmissionsUnreadable as exc:
@@ -457,6 +572,13 @@ def _parse_filer(
             rows = sec_filings.filing_rows(
                 found, cik=cik, security_ids=filing_sids or sids, as_of=as_of
             )
+            for predecessor in sorted({c for c, _ in prior.filings}):
+                rows += sec_filings.filing_rows(
+                    [f for c, f in prior.filings if c == predecessor],
+                    cik=predecessor,
+                    security_ids=filing_sids or sids,
+                    as_of=as_of,
+                )
             _tally(
                 stats,
                 upsert(
@@ -538,7 +660,11 @@ def _parse_filer(
             stats["submissions_incomplete"] += 1
             log.warning("filer %s: an older submissions page is stale; calendar not read", key)
             return
-        calendar = fiscal.calendar_from_sec(sec_filings.reports(found, forms), labels, spans)
+        labels = {**prior.labels, **labels}
+        spans = [*spans, *prior.spans]
+        calendar = fiscal.calendar_from_sec(
+            sec_filings.reports([*found, *(f for _, f in prior.filings)], forms), labels, spans
+        )
         stats.update({f"fiscal_{k}": v for k, v in calendar.stats.items()})
         if calendar.regimes:
             calendars, periods = fiscal.rows(
@@ -572,12 +698,13 @@ def _parse_filer(
             stats["calendar_none"] += 1
             return
 
-        if facts is not None and facts_body is not None:
-            read = sec_facts.read(facts_body, concepts)
-            stats["facts_read"] += len(read.facts)
+        if (facts is not None and facts_body is not None) or prior.facts:
+            own = sec_facts.read(facts_body, concepts).facts if facts_body is not None else []
+            stats["facts_read"] += len(own)
             out = sec_facts.statement_rows(
-                read.facts, calendar, concepts, lines,
-                security_ids=sids, known_currencies=known, as_of=str(facts["fetched_at"]),
+                [*own, *prior.facts], calendar, concepts, lines,
+                security_ids=sids, known_currencies=known,
+                as_of=str(facts["fetched_at"]) if facts is not None else str(prior.as_of),
             )  # fmt: skip
             stats.update({f"statement_{k}": v for k, v in out.stats.items()})
             _tally(

@@ -15,7 +15,7 @@ from typing import Any
 
 import dagster as dg
 from dagster import AssetExecutionContext
-from muffin_ingest.facets import insider, sec_facts, sec_filings, sec_index
+from muffin_ingest.facets import insider, sec_facts, sec_filings, sec_index, sec_succession
 from muffin_ingest.providers import sec_edgar
 
 from muffin_ingest_dagster.defs.sec.partitions import (
@@ -653,6 +653,9 @@ def raw_sec_filer(
     keys = list(context.partition_keys)
     with postgres.connect() as conn:
         filers = insider.tracked_issuers(conn)
+        # AN ADOPTED PREDECESSOR IS ASKED LIKE A FILER (`defs/sec/succession.py`): no equity holds
+        # its CIK, and its documents are read into its successor's history.
+        predecessors = {link.predecessor for link in sec_succession.chains(conn)}
     visit = _FilerVisit()
     for document in FILER_DOCUMENTS:
         for outcome in FILER_OUTCOMES:
@@ -661,7 +664,7 @@ def raw_sec_filer(
     now = datetime.now(UTC)
     deadline = time.monotonic() + config.budget_seconds
     run_id = context.run.run_id
-    askable = [k for k in keys if int(k) in filers]
+    askable = [k for k in keys if int(k) in filers or int(k) in predecessors]
 
     for position, key in enumerate(askable):
         remaining = len(askable) - position

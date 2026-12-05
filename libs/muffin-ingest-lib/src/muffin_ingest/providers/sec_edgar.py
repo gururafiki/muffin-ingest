@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import os
 import threading
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from types import ModuleType
@@ -262,6 +262,21 @@ def nport_search_url(series_id: str, *, start: str, end: str) -> str:
         f"{_fts()}/LATEST/search-index"
         f"?q=%22{quote(series_id)}%22&forms=NPORT-P&startdt={start}&enddt={end}"
     )
+
+
+def deregistration_search_url(forms: Sequence[str], start: date, end: date, offset: int = 0) -> str:
+    """EDGAR full-text search for every filing of `forms` between two days, one page of 100 from
+    `offset`. With no query text, the search lists filings by form and date alone."""
+    page = f"&from={offset}" if offset else ""
+    return (
+        f"{_fts()}/LATEST/search-index?forms={quote(','.join(forms))}"
+        f"&dateRange=custom&startdt={start.isoformat()}&enddt={end.isoformat()}{page}"
+    )
+
+
+def archive_url(path: str) -> str:
+    """A path under www.sec.gov (`/Archives/edgar/data/...`), as a filing's HTML index links it."""
+    return f"{_www()}{path}"
 
 
 def nport_primary_doc_url(cik: str, accession: str) -> str:

@@ -1,0 +1,137 @@
+{
+ "hits": {
+  "total": {
+   "value": 211,
+   "relation": "eq"
+  },
+  "hits": [
+   {
+    "_id": "0000876661-26-000593:primary_doc.xml",
+    "_source": {
+     "ciks": [
+      "0000034088",
+      "0000876661"
+     ],
+     "display_names": [
+      "EXXON MOBIL CORP  (XOM)  (CIK 0000034088)",
+      "NEW YORK STOCK EXCHANGE LLC  (CIK 0000876661)"
+     ],
+     "form": "25-NSE",
+     "file_date": "2026-07-02",
+     "root_forms": [
+      "25-NSE"
+     ],
+     "adsh": "0000876661-26-000593"
+    }
+   },
+   {
+    "_id": "0001417835-26-000251:primary_doc.xml",
+    "_source": {
+     "ciks": [
+      "0001552947",
+      "0001417835"
+     ],
+     "display_names": [
+      "Two Roads Shared Trust  (CIK 0001552947)",
+      "Cboe BZX Exchange, Inc.  (CIK 0001417835)"
+     ],
+     "form": "25-NSE",
+     "file_date": "2026-08-04",
+     "root_forms": [
+      "25-NSE"
+     ],
+     "adsh": "0001417835-26-000251"
+    }
+   },
+   {
+    "_id": "0001417835-26-000249:primary_doc.xml",
+    "_source": {
+     "ciks": [
+      "0001552947",
+      "0001417835"
+     ],
+     "display_names": [
+      "Two Roads Shared Trust  (CIK 0001552947)",
+      "Cboe BZX Exchange, Inc.  (CIK 0001417835)"
+     ],
+     "form": "25-NSE",
+     "file_date": "2026-08-04",
+     "root_forms": [
+      "25-NSE"
+     ],
+     "adsh": "0001417835-26-000249"
+    }
+   },
+   {
+    "_id": "0001417835-26-000246:primary_doc.xml",
+    "_source": {
+     "ciks": [
+      "0001516212",
+      "0001417835"
+     ],
+     "display_names": [
+      "SSGA Active Trust  (CIK 0001516212)",
+      "Cboe BZX Exchange, Inc.  (CIK 0001417835)"
+     ],
+     "form": "25-NSE",
+     "file_date": "2026-08-04",
+     "root_forms": [
+      "25-NSE"
+     ],
+     "adsh": "0001417835-26-000246"
+    }
+   },
+   {
+    "_id": "0001853620-26-000188:gsms2013gc13_15d_82026.htm",
+    "_source": {
+     "ciks": [
+      "0001578422"
+     ],
+     "display_names": [
+      "GS Mortgage Securities Trust 2013-GC13  (CIK 0001578422)"
+     ],
+     "form": "15-15D",
+     "file_date": "2026-08-05",
+     "root_forms": [
+      "15-15D"
+     ],
+     "adsh": "0001853620-26-000188"
+    }
+   },
+   {
+    "_id": "0001104659-26-090723:tm2622296d1_1512g.htm",
+    "_source": {
+     "ciks": [
+      "0001433309"
+     ],
+     "display_names": [
+      "Plastec Technologies, Ltd.  (PLTYF)  (CIK 0001433309)"
+     ],
+     "form": "15-12G",
+     "file_date": "2026-08-05",
+     "root_forms": [
+      "15-12G"
+     ],
+     "adsh": "0001104659-26-090723"
+    }
+   },
+   {
+    "_id": "0001193125-26-332816:d29107d1512g.htm",
+    "_source": {
+     "ciks": [
+      "0001563577"
+     ],
+     "display_names": [
+      "Galera Therapeutics, Inc.  (GRTX, GRTXD)  (CIK 0001563577)"
+     ],
+     "form": "15-12G",
+     "file_date": "2026-08-04",
+     "root_forms": [
+      "15-12G"
+     ],
+     "adsh": "0001193125-26-332816"
+    }
+   }
+  ]
+ }
+}
