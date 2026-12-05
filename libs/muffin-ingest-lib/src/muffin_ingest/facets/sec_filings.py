@@ -210,11 +210,11 @@ def older_pages(body: bytes) -> list[str]:
 
 @dataclass(frozen=True)
 class PageExtent:
-    """What an older page holds: how many filings, and the newest filing date."""
+    """What an older page holds: how many filings, and the earliest filing date."""
 
     name: str
     filing_count: int | None
-    filing_to: str | None
+    filing_from: str | None
 
 
 def older_page_extents(body: bytes) -> list[PageExtent]:
@@ -224,8 +224,17 @@ def older_page_extents(body: bytes) -> list[PageExtent]:
     REWRITES its older pages as filings leave that thousand. Measured 2026-12-05: Arista's main
     document lists `CIK0001596532-submissions-001.json` as running to 2022-06-01, while the copy raw
     held, fetched 2026-11-01, ended 2022-03-15. The filings between, its first-quarter 10-Q for 2022
-    among them, were in neither, so every re-parse refused that quarter and retracted it. 1,598 of
-    3,802 grid filers held a page ending before SEC's."""
+    among them, were in neither, so every re-parse refused that quarter and retracted it.
+
+    THE EXTENT IS THE COUNT AND THE EARLIEST FILING DATE, NEVER `filingTo`. On 384 pages fetched
+    seconds after the main document listed them, `filingFrom` equalled the page's earliest filing
+    date on all 384 and `filingTo` its newest on only 227 (AMD's newest page: listed to 2018-02-21,
+    newest filing 2018-02-20). Comparing `filingTo` called a page stale the moment it was fetched,
+    and stage 2 then held back the statements of 53 of the first 100 filers re-read. The count
+    alone is not enough
+    either: 62 held pages had the count SEC lists and began on a different day, a page whose range
+    had shifted. Over all 1,806 grid filers with older pages, count plus earliest date agreed on
+    every filer with whether the filer's distinct accessions add up to what SEC lists."""
     payload = _load(body)
     files = (payload.get("filings") or {}).get("files") or []
     out = []
@@ -237,7 +246,7 @@ def older_page_extents(body: bytes) -> list[PageExtent]:
             PageExtent(
                 name=str(f["name"]),
                 filing_count=int(count) if isinstance(count, int) else None,
-                filing_to=_text(f.get("filingTo")),
+                filing_from=_text(f.get("filingFrom")),
             )
         )
     return out
@@ -247,7 +256,7 @@ def page_extent(name: str, body: bytes) -> PageExtent:
     """What a stored older page holds, read from the page itself."""
     payload = _load(body)
     dates = [d for d in (payload.get("filingDate") or []) if isinstance(d, str) and d]
-    return PageExtent(name=name, filing_count=len(dates), filing_to=max(dates) if dates else None)
+    return PageExtent(name=name, filing_count=len(dates), filing_from=min(dates) if dates else None)
 
 
 def page_is_current(held: PageExtent | None, listed: PageExtent) -> bool:
@@ -255,9 +264,9 @@ def page_is_current(held: PageExtent | None, listed: PageExtent) -> bool:
     without an extent is taken as current, as before."""
     if held is None:
         return False
-    if listed.filing_count is None and listed.filing_to is None:
+    if listed.filing_count is None and listed.filing_from is None:
         return True
-    return (held.filing_count, held.filing_to) == (listed.filing_count, listed.filing_to)
+    return (held.filing_count, held.filing_from) == (listed.filing_count, listed.filing_from)
 
 
 def profile(body: bytes) -> Profile:

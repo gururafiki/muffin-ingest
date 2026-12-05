@@ -44,14 +44,20 @@ TSM_SUB = (FIXTURES / "submissions_TSM.trimmed.json").read_bytes()
 A_PAGE = (FIXTURES / "CIK0000043920-submissions-001.trimmed.json").read_bytes()
 
 
-def listing(main: bytes, page: bytes, name: str) -> bytes:
-    """The main document listing `page` as SEC would, with its count and newest filing date. The
-    trimmed fixtures disagree (AAPL's main lists 1,268 filings to 2015-10-01; the page holds
-    12), and a page that disagrees with its listing is a stale page, asked again on every visit."""
+def listing(main: bytes, page: bytes, name: str, filing_to: str | None = None) -> bytes:
+    """The main document listing `page` as SEC would, with its count and earliest filing date. The
+    trimmed fixtures disagree (AAPL's main lists 1,268 filings from 1994-01-26; the page holds
+    12), and a page that disagrees with its listing is a stale page, asked again on every visit.
+    SEC's `filingTo` is often not the page's newest filing date, so a test can set it apart."""
     d = json.loads(main)
     dates = json.loads(page)["filingDate"]
     d["filings"]["files"] = [
-        {"name": name, "filingCount": len(dates), "filingFrom": min(dates), "filingTo": max(dates)}
+        {
+            "name": name,
+            "filingCount": len(dates),
+            "filingFrom": min(dates),
+            "filingTo": filing_to or max(dates),
+        }
     ]
     return json.dumps(d).encode()
 
@@ -432,6 +438,28 @@ def test_a_filing_list_with_a_hole_writes_no_calendar_and_retracts_no_statement(
     assert writes, "the filings and profile are still written"
     assert not [w for w in writes if "security_statement" in w or "market.fiscal_" in w]
     assert meta(result, "sec_filing")["submissions_incomplete"] == 1
+
+
+def test_a_page_listed_to_a_day_none_of_its_filings_carries_is_current(
+    tmp_path: Path, sec: Sec
+) -> None:
+    """SEC listed AMD's newest page to 2018-02-21 seconds after serving it with a newest filing of
+    2018-02-20. Read as an extent, that date made every freshly fetched page stale: stage 1 asked it
+    again on every visit, and stage 2 held back the statements of 53 of the first 100 filers."""
+    newest = max(json.loads(A_PAGE)["filingDate"])
+    off = (date.fromisoformat(newest) + timedelta(days=1)).isoformat()
+    sec.filer(AAPL, listing(AAPL_SUB, A_PAGE, AAPL_PAGE, off), (AAPL_PAGE, 200, A_PAGE), AAPL_FACTS)
+    instance = instance_with(K_AAPL)
+    result = run(tmp_path, instance, [K_AAPL], stage2=True)
+    assert result.success
+    assert meta(result, "sec_filing").get("submissions_incomplete", 0) == 0
+    sec.calls.clear()
+
+    tomorrow = (datetime.now(UTC).date() + timedelta(days=1)).isoformat()
+    result = run(tmp_path, instance, [K_AAPL], config={"filed_submissions": {K_AAPL: tomorrow}})
+    assert result.success
+    assert sec.calls == [sec_edgar.submissions_url(AAPL)], "the held page is not asked again"
+    assert meta(result, "raw_sec_submissions").get("pages_stale", 0) == 0
 
 
 def test_a_page_sec_answers_404_for_is_absent_not_a_hole(tmp_path: Path, sec: Sec) -> None:
