@@ -57,6 +57,13 @@ YEAR_DAYS = (355, 375)
 QUARTER_DAYS = (75, 125)
 #: Two ends this close are one end.
 SAME_END = timedelta(days=20)
+#: How far a report's own figures may end from SEC's `reportDate` and still name its period. SEC's
+#: field can be the last business day while the figures end on the calendar day: EOG's 10-K for 2011
+#: is dated 2011-12-30 and its facts end 2011-12-31, a Saturday (Teradyne 2011 and Ferrari 2016
+#: alike). The calendar held 12-30, every fact was refused as off it, and the lane filed nothing for
+#: those years (the user's decision, 2026-12-05: match within 7 days). A week holds a weekend and a
+#: holiday, and stays far inside `SAME_END`.
+REPORT_DATE_SLACK = timedelta(days=7)
 #: A SEC year overlapping a newer regime's year by more than this is superseded. Measured
 #: 2026-11-07 over production's canonical years: Magnera's December 2022 (Glatfelter) and its
 #: September 2023 (Berry's spun-off business, the accounting acquirer) overlap by 90 days, and
@@ -260,6 +267,38 @@ def _best_start(spans: Iterable[Span], end: date, low: int, high: int) -> date |
     return max(counts, key=lambda s: (counts[s], -s.toordinal()))
 
 
+def _stated_end(
+    spans: Iterable[Span], reported: date, every: Collection[date], fallback: Iterable[Span] = ()
+) -> date:
+    """The end a report's period has: SEC's `reportDate` whenever any of the filer's facts end on it
+    (`every`, the ends of all its spans), otherwise the end most of the report's own facts state
+    within `REPORT_DATE_SLACK` of it.
+
+    SEC'S DATE STANDS WHEREVER ANY FILING STATES A FIGURE ENDING ON IT. Tyson's 10-K for 2010 tags
+    its own figures at 2010-09-30 while its later filings state the year ending 2010-10-02, its real
+    end, and Exelixis's 10-Q for its 2017 third quarter is the same shape. Checking only the
+    report's own figures re-dated both and dropped what the later filings state. Only a date no
+    filing ends a figure on is moved (EOG's 2011-12-30).
+
+    `fallback` is the year-long spans of the filer's annual reports, read when the report has no
+    facts of its own: Ferrari's 20-F for 2016 carries none, and its 2016 is stated, ending
+    2016-12-31, by the 20-F after it."""
+    if reported in every:
+        return reported
+
+    def near(candidates: Iterable[Span], low: int, high: int) -> Counter[date]:
+        counts: Counter[date] = Counter()
+        for span in candidates:
+            if abs(span.end - reported) <= REPORT_DATE_SLACK and low <= span.days <= high:
+                counts[span.end] += span.facts
+        return counts
+
+    counts = near(spans, MIN_SPAN_DAYS, 400) or near(fallback, *YEAR_DAYS)
+    if not counts:
+        return reported
+    return max(counts, key=lambda e: (counts[e], -abs((e - reported).days)))
+
+
 def _is_year(start: date | None, end: date) -> bool:
     return start is None or YEAR_DAYS[0] <= (end - start).days <= YEAR_DAYS[1]
 
@@ -420,20 +459,29 @@ def calendar_from_sec(
 
     # 1. Years from the registrant's own annual and transition reports.
     own: list[_Year] = []
+    annual_forms = {r.form for r in reports if r.role != "interim"}
+    other_years = [s for s in spans if s.form in annual_forms]
+    every_span_end = {s.end for s in spans if s.days >= MIN_SPAN_DAYS}
     for report in sorted(reports, key=lambda r: r.report_date):
         if report.role == "interim":
             continue
-        if any(abs(y.end - report.report_date) <= SAME_END for y in own):
+        end = _stated_end(
+            by_accession.get(report.accession, ()),
+            report.report_date,
+            every_span_end,
+            fallback=other_years,
+        )
+        if any(abs(y.end - end) <= SAME_END for y in own):
             stats["duplicate_report"] += 1
             continue
-        start = _best_start(
-            by_accession.get(report.accession, ()), report.report_date, MIN_SPAN_DAYS, 400
-        )
-        is_transition = report.role == "transition" or not _is_year(start, report.report_date)
+        if end != report.report_date:
+            stats["report_end_from_facts"] += 1
+        start = _best_start(by_accession.get(report.accession, ()), end, MIN_SPAN_DAYS, 400)
+        is_transition = report.role == "transition" or not _is_year(start, end)
         label = labels.get(report.accession)
         own.append(
             _Year(
-                end=report.report_date,
+                end=end,
                 start=start,
                 label="T" if is_transition else "FY",
                 fiscal_year=label.fiscal_year if label else None,
@@ -453,14 +501,28 @@ def calendar_from_sec(
     groups = _regimes(own)
 
     # 2. Years only facts state: a year, in an annual report, on an existing regime's anchor.
-    annual_forms = {r.form for r in reports if r.role != "interim"}
     derived: dict[date, list[Span]] = {}
     for span in spans:
         if span.form in annual_forms and YEAR_DAYS[0] <= span.days <= YEAR_DAYS[1]:
             derived.setdefault(span.end, []).append(span)
     every_end = [y.end for g in groups for y in g]
+    first_own = min((y for g in groups for y in g), key=lambda y: y.end)
     for end in sorted(derived):
         if any(abs(end - e) <= SAME_END for e in every_end):
+            # A FILER'S FIRST REPORT CAN BE A SHELL'S STUB, AND THE YEAR ITS LATER REPORTS STATE FOR
+            # THE SAME END IS THE BUSINESS'S YEAR. SoFi's CIK began as a SPAC: its own 10-K for 2020
+            # covers 2020-07-10 to 12-31, so the calendar held a transition there, and the operating
+            # company's full 2020, stated as a comparative by the 10-Ks for 2021 and 2022, was
+            # refused as the transition's (the user's decision, 2026-12-05). Only the FIRST report:
+            # a transition between two years is a year-end change, and its months are its own.
+            if (
+                first_own.label == "T"
+                and abs(first_own.end - end) <= REPORT_DATE_SLACK
+                and (start := _best_start(derived[end], end, *YEAR_DAYS)) is not None
+                and (first_own.start is None or start < first_own.start)
+            ):
+                first_own.label, first_own.start, first_own.end = "FY", start, end
+                stats["first_report_is_a_year"] += 1
             continue
         homes = [i for i, g in enumerate(groups) if anchor(g[0].end) == anchor(end)]
         if not homes:
@@ -510,15 +572,19 @@ def calendar_from_sec(
     first_interim = interim[0].report_date if interim else None
     held: dict[int, dict[int, tuple[date, date | None]]] = {}
     for report in interim:
-        candidates = [
-            y for y in hosts if y.start is not None and y.start <= report.report_date <= y.end
-        ]
+        # A QUARTER, LIKE A YEAR, ENDS WHERE ITS OWN FIGURES END (`REPORT_DATE_SLACK`).
+        end = _stated_end(
+            by_accession.get(report.accession, ()), report.report_date, every_span_end
+        )
+        if end != report.report_date:
+            stats["report_end_from_facts"] += 1
+        candidates = [y for y in hosts if y.start is not None and y.start <= end <= y.end]
         if not candidates:
             stats["interim_off_calendar"] += 1
             continue
         host = max(candidates, key=lambda y: (y.regime, y.end))
         assert host.start is not None
-        number = _nth(host.start, report.report_date, 91.3)
+        number = _nth(host.start, end, 91.3)
         filed = labels.get(report.accession)
         if filed is not None and filed.fiscal_period in ("Q1", "Q2", "Q3", "Q4"):
             stats["quarter_label_disagrees"] += filed.fiscal_period != f"Q{number}"
@@ -527,8 +593,8 @@ def calendar_from_sec(
             stats["interim_off_calendar"] += 1
             continue
         quarters[number] = (
-            report.report_date,
-            _best_start(by_accession.get(report.accession, ()), report.report_date, *QUARTER_DAYS),
+            end,
+            _best_start(by_accession.get(report.accession, ()), end, *QUARTER_DAYS),
         )
         stats["quarters_observed"] += 1
     for year in years:
