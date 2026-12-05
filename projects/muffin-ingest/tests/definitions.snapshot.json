@@ -1573,6 +1573,38 @@
       ],
       "tags": {}
     },
+    "raw_sec_succession": {
+      "automation_condition": null,
+      "backfill_policy": {
+        "max_partitions_per_run": 50,
+        "type": "MULTI_RUN"
+      },
+      "code_version": null,
+      "deps": {
+        "sec_filing": "IdentityPartitionMapping"
+      },
+      "execution_type": "MATERIALIZATION",
+      "freshness_policy": {
+        "fail_window_seconds": 2851200.0,
+        "kind": "time_window",
+        "warn_window_seconds": null
+      },
+      "group_name": "sec",
+      "io_manager_key": "parquet_io",
+      "kinds": [
+        "parquet",
+        "sec"
+      ],
+      "owners": [],
+      "partitions": {
+        "kind": "dynamic",
+        "name": "sec_filer"
+      },
+      "pools": [
+        "sec"
+      ],
+      "tags": {}
+    },
     "raw_sector_performance": {
       "automation_condition": null,
       "backfill_policy": null,
@@ -1842,6 +1874,38 @@
         "kind": "time_window",
         "start": "2006-01-01T00:00:00+00:00",
         "timezone": "UTC"
+      },
+      "pools": [
+        "sql"
+      ],
+      "tags": {}
+    },
+    "sec_predecessor": {
+      "automation_condition": null,
+      "backfill_policy": {
+        "max_partitions_per_run": 50,
+        "type": "MULTI_RUN"
+      },
+      "code_version": null,
+      "deps": {
+        "raw_sec_companyfacts": "IdentityPartitionMapping",
+        "raw_sec_succession": "IdentityPartitionMapping"
+      },
+      "execution_type": "MATERIALIZATION",
+      "freshness_policy": {
+        "fail_window_seconds": 2851200.0,
+        "kind": "time_window",
+        "warn_window_seconds": null
+      },
+      "group_name": "sec",
+      "io_manager_key": "io_manager",
+      "kinds": [
+        "postgres"
+      ],
+      "owners": [],
+      "partitions": {
+        "kind": "dynamic",
+        "name": "sec_filer"
       },
       "pools": [
         "sql"
@@ -2997,8 +3061,10 @@
         "filer_profile",
         "raw_sec_companyfacts",
         "raw_sec_submissions",
+        "raw_sec_succession",
         "sec_filing",
         "sec_fiscal_calendar",
+        "sec_predecessor",
         "sec_statement",
         "security_former_name"
       ],

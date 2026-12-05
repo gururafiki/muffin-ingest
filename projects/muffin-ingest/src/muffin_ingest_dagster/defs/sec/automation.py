@@ -26,7 +26,7 @@ from dagster._core.storage.tags import (
     ASSET_PARTITION_RANGE_END_TAG,
     ASSET_PARTITION_RANGE_START_TAG,
 )
-from muffin_ingest.facets import insider, sec_filings, sec_index
+from muffin_ingest.facets import insider, sec_filings, sec_index, sec_succession
 
 from muffin_ingest_dagster.defs.sec.core import (
     sec_filer_facts,
@@ -55,6 +55,7 @@ from muffin_ingest_dagster.defs.sec.raw import (
     raw_sec_form4,
     raw_sec_insider_dataset,
 )
+from muffin_ingest_dagster.defs.sec.succession import raw_sec_succession, sec_predecessor
 from muffin_ingest_dagster.lib.io_managers import RawStore
 from muffin_ingest_dagster.lib.resources import Postgres
 from muffin_ingest_dagster.lib.runtime import SEC_DATASET_RUN, SEC_RUN
@@ -76,7 +77,9 @@ sec_daily_index_job = dg.define_asset_job(
 #: this run fetched, so it must run in the same run as stage 1.
 sec_filers_job = dg.define_asset_job(
     FILERS_JOB,
-    selection=dg.AssetSelection.assets(raw_sec_filer, sec_filer_facts),
+    selection=dg.AssetSelection.assets(
+        raw_sec_filer, sec_filer_facts, raw_sec_succession, sec_predecessor
+    ),
     partitions_def=sec_filers,
     run_tags=SEC_RUN,
 )
@@ -204,10 +207,13 @@ def new_sec_filers(context: dg.SensorEvaluationContext, postgres: Postgres) -> d
     in the lane rather than gone from its history. Running in code: it asks SEC nothing.
     """
     with postgres.connect() as conn:
-        ciks = insider.tracked_issuers(conn)
+        ciks = list(insider.tracked_issuers(conn))
+        # AN ADOPTED PREDECESSOR IS A FILER TOO: the lane fetches its documents and reads them into
+        # its successor's history (`defs/sec/succession.py`).
+        ciks += [link.predecessor for link in sec_succession.chains(conn)]
     existing = set(context.instance.get_dynamic_partitions(SEC_FILER_PARTITION))
     # Sorted, so a first pass appends the grid in CIK order and its 50-filer chunks are stable.
-    new = sorted(k for k in (cik_key(c) for c in ciks) if k not in existing)
+    new = sorted({k for k in (cik_key(c) for c in ciks) if k not in existing})
     context.log.info("%s filers held, %s new", len(ciks), len(new))
     return dg.SensorResult(
         run_requests=[],

@@ -20,7 +20,7 @@ from dagster._core.storage.tags import (
     ASSET_PARTITION_RANGE_START_TAG,
     MAX_RUNTIME_SECONDS_TAG,
 )
-from muffin_ingest.facets import fiscal, sec_filings, sec_index
+from muffin_ingest.facets import fiscal, sec_filings, sec_index, sec_succession
 from muffin_ingest.providers import sec_edgar
 from muffin_ingest.providers.documents import Document
 
@@ -28,6 +28,7 @@ from muffin_ingest_dagster.defs.sec import automation as sec_automation
 from muffin_ingest_dagster.defs.sec import checks as sec_checks
 from muffin_ingest_dagster.defs.sec import core as sec_core
 from muffin_ingest_dagster.defs.sec import raw as sec_raw
+from muffin_ingest_dagster.defs.sec import succession as sec_succession_defs
 from muffin_ingest_dagster.defs.sec.partitions import (
     FILERS_PER_RUN,
     SEC_FILER_PARTITION,
@@ -852,3 +853,373 @@ def test_everything_that_asks_sec_runs() -> None:
     assert sec_automation.new_sec_filers.default_status == dg.DefaultSensorStatus.RUNNING
     assert sec_automation.sec_filers_due.default_status == dg.DefaultSensorStatus.RUNNING
     assert sec_automation.sec_insider_datasets.default_status == dg.DefaultScheduleStatus.RUNNING
+
+
+# --- an earlier CIK ------------------------------------------------------------------------------
+#
+# A synthetic succession over AAPL's own documents: a successor (CIK 999) files from 2025-06-01 on,
+# and AAPL (320193) is its adopted predecessor. The successor states what AAPL filed from that day
+# (comparatives included); AAPL's documents hold the rest.
+
+SUCC = 999
+K_SUCC = cik_key(SUCC)
+CUTOFF = date(2025, 6, 1)
+
+
+def _successor_documents() -> tuple[bytes, bytes]:
+    sub = json.loads((FIXTURES / "submissions_AAPL.trimmed.json").read_bytes())
+    recent = sub["filings"]["recent"]
+    keep = [i for i, d in enumerate(recent["filingDate"]) if d >= CUTOFF.isoformat()]
+    sub["filings"]["recent"] = {k: [v[i] for i in keep] for k, v in recent.items()}
+    sub["filings"]["files"] = []
+    sub["cik"] = str(SUCC)
+    facts = json.loads(AAPL_FACTS)
+    for taxonomy in facts["facts"].values():
+        for concept in taxonomy.values():
+            for unit, points in concept["units"].items():
+                concept["units"][unit] = [p for p in points if p["filed"] >= CUTOFF.isoformat()]
+    return json.dumps(sub).encode(), json.dumps(facts).encode()
+
+
+def _without_pages(body: bytes) -> bytes:
+    sub = json.loads(body)
+    sub["filings"]["files"] = []
+    return json.dumps(sub).encode()
+
+
+def _scaled(body: bytes, factor: int) -> bytes:
+    """`body`'s company facts with every value multiplied, so a statement shows whose it is."""
+    facts = json.loads(body)
+    for taxonomy in facts["facts"].values():
+        for concept in taxonomy.values():
+            for points in concept["units"].values():
+                for p in points:
+                    p["val"] = p["val"] * factor
+    return json.dumps(facts).encode()
+
+
+def _statement_rows() -> list[dict[str, Any]]:
+    return _rows_of("market.security_statement")
+
+
+def _rows_of(table: str) -> list[dict[str, Any]]:
+    """The rows an upsert into `table` wrote, rebuilt from its column list and parameters."""
+    out: list[dict[str, Any]] = []
+    for sql, params in _inserts(table):
+        columns = [c.strip() for c in sql.split("(", 1)[1].split(")", 1)[0].split(",")]
+        for i in range(0, len(params) - len(params) % len(columns), len(columns)):
+            out.append(dict(zip(columns, params[i : i + len(columns)], strict=True)))
+    return out
+
+
+def _chain(sec: Sec, tmp_path: Path, *, adopted: bool) -> dg.ExecuteInProcessResult:
+    sub, facts = _successor_documents()
+    sec.filer(SUCC, sub, None, facts)
+    # AAPL's main document alone: the trimmed fixture's older page is Greif's, whose October year
+    # would read into the merged calendar as a year-end change.
+    sec.filer(AAPL, _without_pages(AAPL_SUB), None, _scaled(AAPL_FACTS, 10))
+    FILERS[:] = [(SUCC, ["s-new"])]
+    if adopted:
+        ANSWERS["from market.sec_predecessor p where p.adopted"] = [(SUCC, AAPL, CUTOFF, 1)]
+    keys = sorted([K_SUCC, *([K_AAPL] if adopted else [])])
+    return run(tmp_path, instance_with(*keys), keys, stage2=True)
+
+
+def test_an_adopted_predecessor_s_history_is_read_into_its_successor(
+    tmp_path: Path, sec: Sec
+) -> None:
+    """The successor gains the periods only its predecessor stated, all ending before the
+    succession, and nothing the predecessor states for a later period."""
+    alone = _chain(sec, tmp_path / "alone", adopted=False)
+    assert alone.success, alone.get_step_failure_events()
+    own = {(r["statement"], r["period_ending"], r["period_type"]) for r in _statement_rows()}
+    CALLS.clear()
+
+    chained = _chain(sec, tmp_path / "chained", adopted=True)
+    assert chained.success, chained.get_step_failure_events()
+    rows = _statement_rows()
+    keys = {(r["statement"], r["period_ending"], r["period_type"]) for r in rows}
+    gained = keys - own
+    assert gained, "the predecessor added no period"
+    assert all(str(k[1]) < CUTOFF.isoformat() for k in gained), sorted(gained)
+    assert {r["security_id"] for r in rows} == {"s-new"}, "only the successor's securities"
+    m = meta(chained, "sec_filing")
+    assert (m["chain_read"], m["filers_parsed"], m["filers_parsed_with_predecessors"]) == (1, 1, 1)
+
+
+def test_the_successor_s_own_figures_win_where_both_state_a_period(
+    tmp_path: Path, sec: Sec
+) -> None:
+    """The predecessor's values are scaled by ten: a period the successor states (a comparative)
+    keeps the successor's value, and only a period it does not state takes the predecessor's."""
+    alone = _chain(sec, tmp_path / "alone", adopted=False)
+    assert alone.success
+    own = {
+        (r["statement"], r["period_ending"], r["period_type"]): r["data"] for r in _statement_rows()
+    }
+    CALLS.clear()
+    assert _chain(sec, tmp_path / "chained", adopted=True).success
+    for r in _statement_rows():
+        key = (r["statement"], r["period_ending"], r["period_type"])
+        if key in own:
+            assert r["data"] == own[key], (
+                f"the predecessor's figure replaced the successor's: {key}"
+            )
+
+
+def test_the_predecessor_s_filings_join_the_filing_list_up_to_the_succession(
+    tmp_path: Path, sec: Sec
+) -> None:
+    """Filed under the predecessor's CIK, so a reader opens AAPL's own archive; none after the
+    succession, when the successor reports for the company."""
+    assert _chain(sec, tmp_path, adopted=True).success
+    rows = _rows_of("market.security_filing")
+    theirs = [r for r in rows if "/edgar/data/320193/" in str(r["report_url"])]
+    assert theirs, "no filing of the predecessor's was written"
+    assert all(str(r["filing_date"]) < CUTOFF.isoformat() for r in theirs)
+    assert {r["security_id"] for r in theirs} == {"s-new"}
+    mine = [r for r in rows if "/edgar/data/999/" in str(r["report_url"])]
+    assert mine and all(str(r["filing_date"]) >= CUTOFF.isoformat() for r in mine)
+
+
+def test_a_predecessor_s_partition_parses_its_head_once(tmp_path: Path, sec: Sec) -> None:
+    """Both keys in one run: the predecessor's key is not a filer of its own (no equity holds its
+    CIK) and parses the successor, which is parsed once."""
+    result = _chain(sec, tmp_path, adopted=True)
+    assert result.success
+    m = meta(result, "sec_statement")
+    assert (m["filers_parsed"], m.get("filers_not_mapped", 0)) == (1, 0)
+    assert len([p for sql, p in CALLS if sql.startswith("delete from market.fiscal_calendar")]) == 1
+
+
+def test_a_predecessor_whose_documents_are_not_held_leaves_the_successor_as_it_is(
+    tmp_path: Path, sec: Sec
+) -> None:
+    """Adopted, not fetched yet (its key joins the grid after the adoption): the successor is not
+    parsed at all, so nothing it holds is retracted on a history read half."""
+    sub, facts = _successor_documents()
+    sec.filer(SUCC, sub, None, facts)
+    FILERS[:] = [(SUCC, ["s-new"])]
+    ANSWERS["from market.sec_predecessor p where p.adopted"] = [(SUCC, AAPL, CUTOFF, 1)]
+    result = run(tmp_path, instance_with(K_SUCC), [K_SUCC], stage2=True)
+    assert result.success
+    assert meta(result, "sec_filing")["chain_not_held"] == 1
+    writes = [sql for sql, _ in CALLS if sql.startswith(("insert", "delete", "update"))]
+    assert not writes, writes
+
+
+def test_an_adopted_predecessor_is_asked_like_a_filer(tmp_path: Path, sec: Sec) -> None:
+    """No equity holds AAPL's CIK here, and its documents are still fetched."""
+    sec.filer(AAPL, AAPL_SUB, (AAPL_PAGE, 200, A_PAGE), AAPL_FACTS)
+    FILERS[:] = [(SUCC, ["s-new"])]
+    ANSWERS["from market.sec_predecessor p where p.adopted"] = [(SUCC, AAPL, CUTOFF, 1)]
+    result = run(tmp_path, instance_with(K_AAPL), [K_AAPL])
+    assert result.success
+    m = meta(result, "raw_sec_companyfacts")
+    assert (m["not_askable"], m["companyfacts_answered"]) == (0, 1)
+
+
+# --- finding the earlier CIK ---------------------------------------------------------------------
+#
+# ExxonMobil's succession as SEC served it on 2026-12-05 (library fixtures, `sec/succession/`).
+
+SUCC_FX = FIXTURES / "succession"
+XOM, XOM_OLD = 2115436, 34088
+K_XOM = cik_key(XOM)
+XOM_ACC = "0001193125-26-291990"
+XOM_DAY = date(2026, 7, 1)
+SEARCH = (SUCC_FX / "deregistrations_2026-06-26_2026-08-05.trimmed.json").read_bytes()
+EMPTY_PAGE = json.dumps({"hits": {"total": {"value": 211}, "hits": []}}).encode()
+XOM_NEW_FACTS = (SUCC_FX / "companyfacts_CIK0002115436.trimmed.json").read_bytes()
+XOM_OLD_FACTS = (SUCC_FX / "companyfacts_CIK0000034088.trimmed.json").read_bytes()
+SUCCESSIONS_MARK = "with own as"
+ELSEWHERE_MARK = "select predecessor_cik, successor_cik from market.sec_predecessor where adopted"
+
+
+def _exxon(sec: Sec) -> None:
+    start, end = XOM_DAY - timedelta(days=5), XOM_DAY + timedelta(days=35)
+    forms = sec_succession.DEREGISTRATION_FORMS
+    sec.answers[sec_edgar.deregistration_search_url(forms, start, end)] = (200, SEARCH)
+    sec.answers[sec_edgar.deregistration_search_url(forms, start, end, 100)] = (200, EMPTY_PAGE)
+    sec.answers[sec_edgar.filing_index_html_url(XOM, XOM_ACC)] = (
+        200,
+        (SUCC_FX / "index_0001193125-26-291990_8k12b.htm").read_bytes(),
+    )
+    sec.answers[
+        sec_edgar.archive_url("/Archives/edgar/data/2115436/000119312526291990/d71068d8k12b.htm")
+    ] = (200, (SUCC_FX / "8k12b_0001193125-26-291990.trimmed.htm").read_bytes())
+    sec.answers[sec_edgar.companyfacts_url(XOM_OLD)] = (200, XOM_OLD_FACTS)
+    sec.filer(XOM, _without_pages(AAPL_SUB), None, XOM_NEW_FACTS)
+    FILERS[:] = [(XOM, ["s-xom"])]
+    ANSWERS[SUCCESSIONS_MARK] = [(XOM, XOM_ACC, "8-K12B", XOM_DAY)]
+    ANSWERS["join market.listing l"] = [(XOM, ["XOM"])]
+
+
+def run_succession(
+    tmp_path: Path,
+    instance: dg.DagsterInstance,
+    keys: Sequence[str],
+    *,
+    config: dict[str, Any] | None = None,
+) -> dg.ExecuteInProcessResult:
+    single = len(keys) == 1
+    return dg.materialize(
+        [sec_raw.raw_sec_filer, sec_succession_defs.raw_sec_succession,
+         sec_succession_defs.sec_predecessor],
+        instance=instance,
+        partition_key=keys[0] if single else None,
+        tags=None
+        if single
+        else {ASSET_PARTITION_RANGE_START_TAG: keys[0], ASSET_PARTITION_RANGE_END_TAG: keys[-1]},
+        run_config={"ops": {"raw_sec_succession": {"config": config or {}}}},
+        resources={
+            "postgres": FakePostgres(),
+            "parquet_io": ParquetIOManager(str(tmp_path)),
+            "raw_store": RawStore(base_path=str(tmp_path)),
+        },
+        raise_on_error=False,
+    )  # fmt: skip
+
+
+def _verdicts() -> list[list[Any]]:
+    return [p for sql, p in CALLS if sql.startswith("insert into market.sec_predecessor")]
+
+
+def test_a_successor_is_checked_and_its_predecessor_adopted(tmp_path: Path, sec: Sec) -> None:
+    """The search, the 8-K12B and the one candidate's company facts, then 230 of 230 values equal
+    before the succession: Exxon Mobil Corp is adopted."""
+    _exxon(sec)
+    result = run_succession(tmp_path, instance_with(K_XOM), [K_XOM])
+    assert result.success, result.get_step_failure_events()
+    m = meta(result, "raw_sec_succession")
+    assert (m["successors"], m["checked"], m["due_never"], m["candidates_fetched"]) == (1, 1, 1, 1)
+    assert sec_edgar.companyfacts_url(XOM_OLD) in sec.calls
+    [deleted] = [p for sql, p in CALLS if sql.startswith("delete from market.sec_predecessor")]
+    assert deleted == [XOM]
+    [verdict] = _verdicts()
+    assert verdict == [
+        XOM, XOM_OLD, XOM_DAY, "8-K12B", XOM_ACC, "EXXON MOBIL CORP", 230, 230, True, True,
+        "sec-fts",
+    ]  # fmt: skip
+    p = meta(result, "sec_predecessor")
+    assert (p["successors_measured"], p["verified"], p["adopted"]) == (1, 1, 1)
+
+
+def test_a_filer_that_is_no_successor_asks_nothing(tmp_path: Path, sec: Sec) -> None:
+    sec.filer(XOM, _without_pages(AAPL_SUB), None, XOM_NEW_FACTS)
+    FILERS[:] = [(XOM, ["s-xom"])]
+    result = run_succession(tmp_path, instance_with(K_XOM), [K_XOM])
+    assert result.success
+    assert [c for c in sec.calls if "search-index" in c or "Archives" in c] == []
+    assert meta(result, "raw_sec_succession")["successors"] == 0
+    assert _verdicts() == []
+
+
+def test_a_successor_with_an_adopted_predecessor_is_not_asked_again(
+    tmp_path: Path, sec: Sec
+) -> None:
+    """A succession is a past event: once adopted, nothing is asked unless forced."""
+    _exxon(sec)
+    ANSWERS[ELSEWHERE_MARK] = [(XOM_OLD, XOM)]
+    result = run_succession(tmp_path, instance_with(K_XOM), [K_XOM])
+    assert result.success
+    assert meta(result, "raw_sec_succession")["not_due"] == 1
+    assert not [c for c in sec.calls if "search-index" in c]
+    forced = run_succession(tmp_path, instance_with(K_XOM), [K_XOM], config={"force": True})
+    assert meta(forced, "raw_sec_succession")["checked"] == 1
+
+
+def test_a_predecessor_another_successor_adopted_is_not_adopted_twice(
+    tmp_path: Path, sec: Sec
+) -> None:
+    """Exxon Mobil Corp verifies here too, and stays unadopted: one history, one company."""
+    _exxon(sec)
+    ANSWERS[ELSEWHERE_MARK] = [(XOM_OLD, 777)]
+    result = run_succession(tmp_path, instance_with(K_XOM), [K_XOM])
+    assert result.success
+    [verdict] = _verdicts()
+    assert verdict[8:10] == [True, False], "verified, not adopted"
+    assert meta(result, "sec_predecessor")["adopted_elsewhere"] == 1
+
+
+def test_a_candidate_whose_figures_differ_is_recorded_and_not_adopted(
+    tmp_path: Path, sec: Sec
+) -> None:
+    """Norbord for West Fraser: the name matched, the figures did not. The row stays, verified
+    false, so the refusal and its numbers are visible."""
+    _exxon(sec)
+    sec.answers[sec_edgar.companyfacts_url(XOM_OLD)] = (200, _scaled(XOM_OLD_FACTS, 3))
+    result = run_succession(tmp_path, instance_with(K_XOM), [K_XOM])
+    assert result.success
+    [verdict] = _verdicts()
+    # One value is zero, and zero scaled is still zero: 1 of 230, far below 30%.
+    assert verdict[6:10] == [230, 1, False, False]
+    assert meta(result, "sec_predecessor")["adopted"] == 0
+
+
+def test_a_refused_search_stops_the_run_and_files_nothing(tmp_path: Path, sec: Sec) -> None:
+    _exxon(sec)
+    start, end = XOM_DAY - timedelta(days=5), XOM_DAY + timedelta(days=35)
+    url = sec_edgar.deregistration_search_url(sec_succession.DEREGISTRATION_FORMS, start, end)
+    sec.answers[url] = sec_edgar.SecRefused(429, url)
+    result = run_succession(tmp_path, instance_with(K_XOM), [K_XOM])
+    assert result.success
+    m = meta(result, "raw_sec_succession")
+    assert (m["unasked"], m["throttled"], m.get("checked", 0)) == (1, 1, 0)
+    assert _verdicts() == []
+
+
+@pytest.mark.parametrize(
+    ("stored_rows", "adopted", "force", "want"),
+    [
+        ([], False, False, "never"),
+        ([{"fetched_at": "2026-11-20T00:00:00+00:00"}], False, False, None),
+        ([{"fetched_at": "2026-08-01T00:00:00+00:00"}], False, False, "recheck"),
+        ([{"fetched_at": "2026-08-01T00:00:00+00:00"}], True, False, None),
+        ([], True, True, "forced"),
+    ],
+)
+def test_a_succession_check_is_due_for_one_reason(
+    stored_rows: list[dict[str, Any]], adopted: bool, force: bool, want: str | None
+) -> None:
+    now = datetime(2026, 12, 5, tzinfo=UTC)
+    assert sec_succession_defs.check_due(stored_rows, adopted=adopted, now=now, force=force) == want
+
+
+def test_a_restatement_the_predecessor_filed_after_the_succession_is_not_read(
+    tmp_path: Path, sec: Sec
+) -> None:
+    """Apache kept filing as APA's subsidiary, restating its earlier years as a subsidiary. Such a
+    figure, for a period before the succession the successor never stated, must not be read: only
+    what the predecessor filed before the succession is its history."""
+    sub, facts = _successor_documents()
+    mine = json.loads(facts)
+    stated = {
+        (c, p.get("start"), p["end"])
+        for t in mine["facts"].values()
+        for c, node in t.items()
+        for pts in node["units"].values()
+        for p in pts
+    }
+    theirs = json.loads(AAPL_FACTS)
+    marker = 123456789
+    planted = False
+    for t in theirs["facts"].values():
+        for c, node in t.items():
+            for pts in node["units"].values():
+                for p in list(pts):
+                    early = p["end"] < CUTOFF.isoformat() and p["filed"] < CUTOFF.isoformat()
+                    if planted or not early or (c, p.get("start"), p["end"]) in stated:
+                        continue
+                    pts.append({**p, "val": marker, "filed": "2026-02-01", "accn": "x-later"})
+                    planted = True
+    assert planted, "the fixture has no period only the predecessor stated"
+    sec.filer(SUCC, sub, None, facts)
+    sec.filer(AAPL, _without_pages(AAPL_SUB), None, json.dumps(theirs).encode())
+    FILERS[:] = [(SUCC, ["s-new"])]
+    ANSWERS["from market.sec_predecessor p where p.adopted"] = [(SUCC, AAPL, CUTOFF, 1)]
+    keys = sorted([K_SUCC, K_AAPL])
+    assert run(tmp_path, instance_with(*keys), keys, stage2=True).success
+    data = [str(r["data"]) for r in _statement_rows()]
+    assert data, "no statement was written"
+    assert not [d for d in data if str(marker) in d], "a later restatement was read as history"
