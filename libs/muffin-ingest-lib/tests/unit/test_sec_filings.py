@@ -292,3 +292,26 @@ def test_filing_rows_name_the_regulator_and_never_the_segment_markers() -> None:
         rows[0]["disclosure_source_code"] == "sec" and rows[0]["source_code"] == "sec-submissions"
     )
     assert rows[0]["report_url"].startswith("https://www.sec.gov/Archives/edgar/data/320193/")
+
+
+def test_the_main_document_lists_each_older_page_with_its_extent() -> None:
+    """What SEC says the page holds now: the count and the newest filing date."""
+    [page] = sec_filings.older_page_extents(AAPL)
+    assert page == sec_filings.PageExtent("CIK0000320193-submissions-001.json", 1268, "2015-10-01")
+
+
+def test_a_stored_page_s_extent_is_read_from_the_page() -> None:
+    extent = sec_filings.page_extent("p", GEF_PAGE)
+    dates = json.loads(GEF_PAGE)["filingDate"]
+    assert extent == sec_filings.PageExtent("p", len(dates), max(dates))
+
+
+def test_a_page_is_current_only_while_it_holds_what_sec_lists() -> None:
+    """SEC rewrites an older page as filings leave the main document's thousand: a held page with
+    fewer filings, or an older newest filing, is stale (Arista's ended 2022-03-15 against 06-01)."""
+    held = sec_filings.PageExtent("p", 1122, "2022-03-15")
+    assert sec_filings.page_is_current(held, sec_filings.PageExtent("p", 1122, "2022-03-15"))
+    assert not sec_filings.page_is_current(held, sec_filings.PageExtent("p", 1140, "2022-06-01"))
+    assert not sec_filings.page_is_current(held, sec_filings.PageExtent("p", 1123, "2022-03-15"))
+    assert not sec_filings.page_is_current(None, sec_filings.PageExtent("p", 1, "2022-03-15"))
+    assert sec_filings.page_is_current(held, sec_filings.PageExtent("p", None, None))

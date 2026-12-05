@@ -205,9 +205,59 @@ def filings(body: bytes, forms: Collection[str]) -> list[Filing]:
 
 def older_pages(body: bytes) -> list[str]:
     """The names of the filer's older pages, from the main document. A page names none."""
+    return [page.name for page in older_page_extents(body)]
+
+
+@dataclass(frozen=True)
+class PageExtent:
+    """What an older page holds: how many filings, and the newest filing date."""
+
+    name: str
+    filing_count: int | None
+    filing_to: str | None
+
+
+def older_page_extents(body: bytes) -> list[PageExtent]:
+    """Each older page the main document names, with the extent SEC says it has now.
+
+    AN OLDER PAGE CHANGES. SEC keeps a filer's newest thousand filings in the main document and
+    REWRITES its older pages as filings leave that thousand. Measured 2026-12-05: Arista's main
+    document lists `CIK0001596532-submissions-001.json` as running to 2022-06-01, while the copy raw
+    held, fetched 2026-11-01, ended 2022-03-15. The filings between, its first-quarter 10-Q for 2022
+    among them, were in neither, so every re-parse refused that quarter and retracted it. 1,598 of
+    3,802 grid filers held a page ending before SEC's."""
     payload = _load(body)
     files = (payload.get("filings") or {}).get("files") or []
-    return [str(f["name"]) for f in files if isinstance(f, dict) and f.get("name")]
+    out = []
+    for f in files:
+        if not isinstance(f, dict) or not f.get("name"):
+            continue
+        count = f.get("filingCount")
+        out.append(
+            PageExtent(
+                name=str(f["name"]),
+                filing_count=int(count) if isinstance(count, int) else None,
+                filing_to=_text(f.get("filingTo")),
+            )
+        )
+    return out
+
+
+def page_extent(name: str, body: bytes) -> PageExtent:
+    """What a stored older page holds, read from the page itself."""
+    payload = _load(body)
+    dates = [d for d in (payload.get("filingDate") or []) if isinstance(d, str) and d]
+    return PageExtent(name=name, filing_count=len(dates), filing_to=max(dates) if dates else None)
+
+
+def page_is_current(held: PageExtent | None, listed: PageExtent) -> bool:
+    """Whether a stored page still holds what the main document lists for it. A page SEC lists
+    without an extent is taken as current, as before."""
+    if held is None:
+        return False
+    if listed.filing_count is None and listed.filing_to is None:
+        return True
+    return (held.filing_count, held.filing_to) == (listed.filing_count, listed.filing_to)
 
 
 def profile(body: bytes) -> Profile:

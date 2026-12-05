@@ -39,10 +39,32 @@ from muffin_ingest_dagster.lib.io_managers import ParquetIOManager, RawStore
 from muffin_ingest_dagster.lib.resources import Postgres
 
 FIXTURES = Path(__file__).parents[3] / "libs" / "muffin-ingest-lib" / "tests" / "fixtures" / "sec"
-AAPL_SUB = (FIXTURES / "submissions_AAPL.trimmed.json").read_bytes()
 TSM_SUB = (FIXTURES / "submissions_TSM.trimmed.json").read_bytes()
 #: An older page's shape (Greif's): the page tests only need a body SEC would serve for one.
 A_PAGE = (FIXTURES / "CIK0000043920-submissions-001.trimmed.json").read_bytes()
+
+
+def listing(main: bytes, page: bytes, name: str) -> bytes:
+    """The main document listing `page` as SEC would, with its count and newest filing date. The
+    trimmed fixtures disagree (AAPL's main lists 1,268 filings to 2015-10-01; the page holds
+    12), and a page that disagrees with its listing is a stale page, asked again on every visit."""
+    d = json.loads(main)
+    dates = json.loads(page)["filingDate"]
+    d["filings"]["files"] = [
+        {"name": name, "filingCount": len(dates), "filingFrom": min(dates), "filingTo": max(dates)}
+    ]
+    return json.dumps(d).encode()
+
+
+def grown(page: bytes, filing_date: str) -> bytes:
+    """`page` after SEC moved one more filing into it from the main document's thousand."""
+    d = json.loads(page)
+    for column, values in d.items():
+        if isinstance(values, list) and values:
+            values.insert(0, filing_date if column == "filingDate" else values[0])
+    return json.dumps(d).encode()
+
+
 FACTS = json.loads((FIXTURES / "companyfacts_trimmed.json").read_bytes())
 AAPL_FACTS = json.dumps(FACTS["AAPL"]).encode()
 TSM_FACTS = json.dumps(FACTS["TSM"]).encode()
@@ -52,6 +74,7 @@ INDEX_1023 = (FIXTURES / "form.20261023.trimmed.idx").read_bytes()
 
 AAPL, TSM, ABSENT = 320193, 1046179, 99
 AAPL_PAGE, TSM_PAGE = "CIK0000320193-submissions-001.json", "CIK0001046179-submissions-001.json"
+AAPL_SUB = listing((FIXTURES / "submissions_AAPL.trimmed.json").read_bytes(), A_PAGE, AAPL_PAGE)
 
 
 # --- SEC -----------------------------------------------------------------------------------------
@@ -372,6 +395,55 @@ def test_a_filing_makes_the_submissions_due_and_a_held_page_is_not_asked_again(
     assert meta(result, "raw_sec_companyfacts")["companyfacts_not_due"] == 1
     # The new main document replaced the old one; the page stayed.
     assert len(stored(tmp_path, "raw_sec_submissions", K_AAPL)) == 2
+
+
+def test_a_held_page_sec_now_lists_differently_is_asked_again(tmp_path: Path, sec: Sec) -> None:
+    """SEC rewrites an older page as filings leave the main document's thousand. Arista's held page
+    ended 2022-03-15 while SEC listed it to 2022-06-01, and the 10-Q between was in neither."""
+    sec.filer(AAPL, AAPL_SUB, (AAPL_PAGE, 200, A_PAGE), AAPL_FACTS)
+    instance = instance_with(K_AAPL)
+    assert run(tmp_path, instance, [K_AAPL]).success
+    sec.calls.clear()
+
+    bigger = grown(A_PAGE, "2014-02-01")
+    sec.filer(AAPL, listing(AAPL_SUB, bigger, AAPL_PAGE), (AAPL_PAGE, 200, bigger), AAPL_FACTS)
+    tomorrow = (datetime.now(UTC).date() + timedelta(days=1)).isoformat()
+    result = run(tmp_path, instance, [K_AAPL], config={"filed_submissions": {K_AAPL: tomorrow}})
+    assert result.success
+    assert sec.calls == [sec_edgar.submissions_url(AAPL), sec_edgar.submissions_page_url(AAPL_PAGE)]
+    m = meta(result, "raw_sec_submissions")
+    assert (m["pages_stale"], m["pages_fetched"], m.get("pages_held", 0)) == (1, 1, 0)
+    [page] = [r for r in stored(tmp_path, "raw_sec_submissions", K_AAPL) if r["page"]]
+    assert bytes(page["body"]) == bigger
+
+
+def test_a_filing_list_with_a_hole_writes_no_calendar_and_retracts_no_statement(
+    tmp_path: Path, sec: Sec
+) -> None:
+    """Stage 2 over a stale page: the missing 10-Qs would leave quarters off the calendar, and the
+    retraction would delete statements the filer did file (Arista's 2022 first quarter)."""
+    stale = listing(AAPL_SUB, grown(A_PAGE, "2014-02-01"), AAPL_PAGE)
+    sec.filer(AAPL, stale, (AAPL_PAGE, 200, A_PAGE), AAPL_FACTS)
+    instance = instance_with(K_AAPL)
+    # Stage 1 asks the page, SEC answers the old copy (a stale cache, say): the hole remains.
+    result = run(tmp_path, instance, [K_AAPL], stage2=True)
+    assert result.success
+    writes = [sql for sql, _ in CALLS if sql.startswith(("insert", "delete", "update"))]
+    assert writes, "the filings and profile are still written"
+    assert not [w for w in writes if "security_statement" in w or "market.fiscal_" in w]
+    assert meta(result, "sec_filing")["submissions_incomplete"] == 1
+
+
+def test_a_page_sec_answers_404_for_is_absent_not_a_hole(tmp_path: Path, sec: Sec) -> None:
+    """Nothing more can be read from a page SEC does not serve; counting it as a hole would stop the
+    filer's statements for good."""
+    sec.filer(TSM, TSM_SUB, (TSM_PAGE, 404, b""), TSM_FACTS)
+    result = run(tmp_path, instance_with(K_TSM), [K_TSM], stage2=True)
+    assert result.success
+    assert meta(result, "raw_sec_submissions")["pages_absent"] == 1
+    assert meta(result, "sec_filing").get("submissions_incomplete", 0) == 0
+    cal = meta(result, "sec_fiscal_calendar")
+    assert cal.get("calendar_filers", 0) + cal.get("calendar_none", 0) == 1, "the calendar was read"
 
 
 def test_a_404_is_filed_only_once_the_control_shows_sec_answering(tmp_path: Path, sec: Sec) -> None:
