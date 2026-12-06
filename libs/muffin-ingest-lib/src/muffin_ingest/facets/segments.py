@@ -66,11 +66,25 @@ class AxisSpec:
 
 @dataclass(frozen=True, slots=True)
 class ConceptSpec:
-    """Which concept expresses which metric, from `market.xbrl_concept`."""
+    """Which concept expresses which metric, from `market.xbrl_concept`.
+
+    `sic_from`/`sic_to` scope a `segment_total_concept` row to an SEC industry range (inclusive);
+    None on both applies to every filer. Santander states its business lines as segment
+    `GrossProfit`, which for a bank is its total income and for any other company is gross profit,
+    not a total of the company.
+    """
 
     metric_code: str
     concept: str
     priority: int
+    sic_from: int | None = None
+    sic_to: int | None = None
+
+    def applies_to(self, sic: int | None) -> bool:
+        """Whether this concept may be read for a filer of SEC industry `sic`."""
+        if self.sic_from is None or self.sic_to is None:
+            return True
+        return sic is not None and self.sic_from <= sic <= self.sic_to
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +118,11 @@ class SegmentFact:
 
     `partition_id` 1..n numbers the disclosed splits that reconcile; 0 means a subtotal or a member
     that could not be placed, which nothing may aggregate (`assign_partitions`).
+
+    `qualifiers` is the figure's dimensions beyond its axis and parent, as sorted `axis=member`
+    pairs joined by `;`, and empty for a figure of a split. A QUALIFIED FIGURE IS KEPT AND NEVER
+    PLACED (the user's rule, 2026-12-06: a rule may decide the split, never what is kept): Toyota's
+    external and intersegment revenue, a major customer's revenue, a figure on a filer's own axis.
     """
 
     axis: str
@@ -118,6 +137,7 @@ class SegmentFact:
     parent_member: str | None
     reconciled_to: float | None
     partition_id: int
+    qualifiers: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -457,6 +477,9 @@ class _Candidate:
     currency: str | None
     #: The qualifier axes this fact carries, sorted and joined (`qualifier_key`).
     qualifier: str
+    #: Every dimension beyond the axis and parent, as `SegmentFact.qualifiers` spells them: what
+    #: the fact is stored under when another fact of the same member takes its place in the split.
+    rest: str = ""
 
 
 def _key(metric: str, period_type: str, start: str, end: str) -> str:
@@ -476,17 +499,40 @@ def segment_facts_from(
     axes: Iterable[AxisSpec],
     concepts: Iterable[ConceptSpec],
     member_roles: Iterable[MemberRole] = (),
+    geography: Collection[str] = (),
 ) -> list[SegmentFact]:
-    """Instance text -> segment facts, partitioned.
+    """Instance text -> segment facts, partitioned, and every other dimensioned figure kept.
 
-    A fact is kept only when, after removing qualifier axes, one or two allowlisted segment axes
-    remain and no unknown axis does. That last clause keeps `FairValueByFairValueHierarchyLevelAxis`
-    and `StatementEquityComponentsAxis` out: Apple's instance carries 206 dimensioned facts of which
-    44 are segmentations.
+    A fact takes part in a split only when, after removing qualifier axes, one or two allowlisted
+    segment axes remain, no unknown axis does, and every pinned qualifier carries its member. That
+    keeps `FairValueByFairValueHierarchyLevelAxis` and `StatementEquityComponentsAxis` out of a
+    split: Apple's instance carries 206 dimensioned facts of which 44 are segmentations.
+
+    EVERY OTHER DIMENSIONED FIGURE OF A SEGMENT METRIC IS KEPT, at partition 0 and with its other
+    dimensions in `qualifiers` (the user's rule, 2026-12-06). Measured over each SEC filer's newest
+    annual instance, about 66,000 such figures were dropped against ~96,500 stored: a major
+    customer's revenue, an intersegment column, a figure on a filer's own axis. They never take part
+    in partitioning, so no split this function places changes because of them:
+      * a segment axis (or two) plus an unknown or mismatched qualifier dimension: the segment axes
+        are the axis and parent, every other dimension a qualifier;
+      * three or more segment axes: the finest is the axis, the next the parent, the rest
+        qualifiers;
+      * a subtotal member: kept as it is, at partition 0 (a split containing one double-counts);
+      * no segment axis at all (major customers, acquisitions, legal entities, a qualifier-only
+        total such as an elimination): the dimension that sorts first is the axis, the rest
+        qualifiers;
+      * a second fact for a member that differs only in its qualifiers (an intersegment column
+        beside the external one): the first in document order takes part, as it always has, and the
+        other is kept under its qualifiers.
+
+    `geography` names the members that are places (`segment_member` rows of kind geography; a
+    `country:` member always is). A split that mixes places with business lines on one axis is
+    replaced by a one-kind subset when one also reconciles (`_one_kind`).
     """
     axes = list(axes)
     concepts = list(concepts)
     roles = list(member_roles)
+    places = frozenset(geography)
     subtotals = {r.member_code for r in roles if r.role == SUBTOTAL}
     residuals = {r.member_code for r in roles if r.role == RESIDUAL}
     units = parse_units(xml)
@@ -534,6 +580,47 @@ def segment_facts_from(
     # dimension and exactly one qualifier: the columns a segment column's total is derived from.
     qualifier_member_totals: dict[str, dict[str, float]] = {}
     candidates: list[_Candidate] = []
+    # Figures no split may use, stored as the filing states them (the docstring's list).
+    kept: list[SegmentFact] = []
+
+    def order_segments(segs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        """Finest axis first (higher `segment_axis.priority`), then by name."""
+        return sorted(segs, key=lambda am: (-priority_of_axis.get(am[0], 0), _collation_key(am[0])))
+
+    def keep(
+        f: RawFact,
+        dims: list[tuple[str, str]],
+        segs: list[tuple[str, str]],
+        period_type: str,
+        start: str,
+        end: str,
+        currency: str,
+    ) -> None:
+        if segs:
+            ordered = order_segments(segs)
+            axis, member = ordered[0]
+            parent = ordered[1] if len(ordered) > 1 else None
+        else:
+            axis, member = sorted(dims, key=lambda am: _collation_key(am[0]))[0]
+            parent = None
+        used = {axis} | ({parent[0]} if parent else set())
+        kept.append(
+            SegmentFact(
+                axis=axis,
+                member_code=member,
+                metric_code=f.metric_code,
+                period_type=period_type,
+                period_start=start,
+                period_ending=end,
+                value=f.value,
+                currency=currency,
+                parent_axis=parent[0] if parent else None,
+                parent_member=parent[1] if parent else None,
+                reconciled_to=None,
+                partition_id=0,
+                qualifiers=qualifiers_of(d for d in dims if d[0] not in used),
+            )
+        )
 
     for f in facts:
         ctx = contexts.get(f.ctx_ref)
@@ -555,9 +642,10 @@ def segment_facts_from(
 
         dims = list(ctx.dims.items())
         segs = [(a, m) for a, m in dims if is_segment(a)]
-        # A SUBTOTAL IS NOT A SEGMENT, dropped before partitioning: a subtotal plus a residual can
-        # reconcile perfectly and would then BE the chosen partition.
+        # A SUBTOTAL IS NOT A SEGMENT, kept out of partitioning: a subtotal plus a residual can
+        # reconcile perfectly and would then BE the chosen partition. Its figure is still kept.
         if any(m in subtotals for _, m in segs):
+            keep(f, dims, segs, period_type, start, end, currency)
             continue
         unknown = [a for a, _ in dims if a not in kind_of]
         wrong_member = any(
@@ -572,9 +660,12 @@ def segment_facts_from(
             qualifier_member_totals.setdefault(bucket_key, {})[member] = f.value
 
         if wrong_member:
+            keep(f, dims, segs, period_type, start, end, currency)
             continue
-        # AN UNKNOWN AXIS DISQUALIFIES THE FACT, before it can be mistaken for a total below.
+        # AN UNKNOWN AXIS DISQUALIFIES THE FACT FROM A SPLIT, before it can be mistaken for a total
+        # below. The figure is kept.
         if unknown:
+            keep(f, dims, segs, period_type, start, end, currency)
             continue
 
         if not segs:
@@ -596,18 +687,20 @@ def segment_facts_from(
             if held_q is None or priority > held_q[1]:
                 totals_by_qualifier[qk] = (f.value, priority)
             totals_by_concept_qualifier[f"{f.concept}|{qual}|{k}"] = f.value
+            # A QUALIFIER-ONLY TOTAL IS A FIGURE TOO (an elimination, a gross segment total, a
+            # parent-only figure). An undimensioned one is the company's statement, not a segment.
+            if dims:
+                keep(f, dims, segs, period_type, start, end, currency)
             continue
-        if len(segs) < 1 or len(segs) > 2:
+        if len(segs) > 2:
+            keep(f, dims, segs, period_type, start, end, currency)
             continue
 
         # TWO SEGMENT AXES IS A CROSS-TAB CELL. The finer axis (higher `segment_axis.priority`) is
         # the member and the coarser its parent: Alphabet lists product lines WITHIN Google
         # Services.
-        ordered = (
-            sorted(segs, key=lambda am: (-priority_of_axis.get(am[0], 0), _collation_key(am[0])))
-            if len(segs) == 2
-            else segs
-        )
+        ordered = order_segments(segs) if len(segs) == 2 else segs
+        used = {am[0] for am in ordered}
         candidates.append(
             _Candidate(
                 axis=ordered[0][0],
@@ -622,22 +715,44 @@ def segment_facts_from(
                 value=f.value,
                 currency=currency,
                 qualifier=qualifier_key(dims),
+                rest=qualifiers_of(d for d in dims if d[0] not in used),
             )
         )
 
     # A filing can state one fact twice at different `decimals`; keep the first, or the member is
-    # counted twice inside its own partition.
-    seen: set[str] = set()
+    # counted twice inside its own partition. A SECOND FACT THAT DIFFERS IN ITS QUALIFIERS is a
+    # different figure (an intersegment column beside the external one): the first in document
+    # order takes part in the split, as it always has, and the other is kept under its qualifiers.
+    seen: dict[str, _Candidate] = {}
     unique: list[_Candidate] = []
     for c in candidates:
         k = (
             f"{c.axis}|{c.member_code}|{c.parent_member or ''}|{c.metric_code}|"
             f"{c.period_type}|{c.period_ending}"
         )
-        if k in seen:
+        first = seen.get(k)
+        if first is None:
+            seen[k] = c
+            unique.append(c)
             continue
-        seen.add(k)
-        unique.append(c)
+        if c.rest and c.rest != first.rest:
+            kept.append(
+                SegmentFact(
+                    axis=c.axis,
+                    member_code=c.member_code,
+                    metric_code=c.metric_code,
+                    period_type=c.period_type,
+                    period_start=c.period_start,
+                    period_ending=c.period_ending,
+                    value=c.value,
+                    currency=c.currency,
+                    parent_axis=c.parent_axis,
+                    parent_member=c.parent_member,
+                    reconciled_to=None,
+                    partition_id=0,
+                    qualifiers=c.rest,
+                )
+            )
 
     marginals = _marginals(unique)
     synthetic = set(marginals)
@@ -703,6 +818,11 @@ def segment_facts_from(
             if cands[0].metric_code == "revenue" and not target > 0:
                 continue
             placement = assign_partitions([(c.member_code, c.value) for c in cands], target)
+            # ONLY ON AN AXIS THAT IS NOT GEOGRAPHY. There every member is a place whether or not
+            # `segment_member` resolves it, so partial resolution would make a regional split look
+            # mixed, and a US / non-US pair could replace it.
+            if kind_of.get(cands[0].axis) != "geography":
+                placement = _one_kind(cands, target, placement, places)
             target_by_bucket[bucket_key] = target
             placed = sum(1 for p in placement.values() if p > 0)
             if placed > best_placed:
@@ -772,7 +892,84 @@ def segment_facts_from(
                     partition_id=partition_id,
                 )
             )
+    # ONE ROW PER KEY. A kept figure never shares a placed one's key (it is qualified, or on an axis
+    # no split uses, or a subtotal member), but two kept figures can: a fact stated twice.
+    taken = {_fact_key(o) for o in out}
+    for k_fact in kept:
+        fk = _fact_key(k_fact)
+        if fk in taken:
+            continue
+        taken.add(fk)
+        out.append(k_fact)
     return out
+
+
+def qualifiers_of(dims: Iterable[tuple[str, str]]) -> str:
+    """`SegmentFact.qualifiers`: sorted `axis=member` pairs joined by `;`. XBRL promises no
+    dimension order, so the same figure must always spell its qualifiers the same way."""
+    return ";".join(sorted(f"{a}={m}" for a, m in dims))
+
+
+def _fact_key(f: SegmentFact) -> tuple[str, ...]:
+    """`market.security_segment`'s key, less the security."""
+    return (
+        f.axis,
+        f.member_code,
+        f.parent_member or "",
+        f.metric_code,
+        f.period_type,
+        f.period_ending,
+        f.qualifiers,
+    )
+
+
+#: How close a one-kind subset must come to count as the filing's own split before the usual half
+#: percent is tried: a hundredth of a percent, the rounding of a table stated in units
+#: (`cn_pdf.TOLERANCE_FRACTION`).
+ONE_KIND_EXACT = 0.0001
+
+
+def _is_place(member_code: str, places: Collection[str]) -> bool:
+    return member_code.startswith("country:") or member_code in places
+
+
+def _one_kind(
+    cands: Sequence[_Candidate],
+    target: float,
+    placement: dict[str, int],
+    places: Collection[str],
+) -> dict[str, int]:
+    """A split mixing places with business lines, replaced by a one-kind subset that reconciles.
+
+    Santander FY2025 tags its countries and its business lines on one axis. The six business lines
+    sum EXACTLY to the 62,390 m it states, while the largest subset within tolerance is a mixture
+    of seven countries, five business lines and three others, 0.27% off: a split no filing made.
+    When the first partition mixes the two kinds and a subset of one kind alone reconciles, that
+    subset is the split; the kind placing more members wins, business lines on a tie. A split of
+    one kind, or a mixture no single kind can replace, is returned as it was.
+    """
+    first = [c for c in cands if placement.get(c.member_code) == 1]
+    if len({_is_place(c.member_code, places) for c in first}) < 2:
+        return placement
+    best: tuple[int, dict[str, int]] | None = None
+    for geo in (False, True):
+        members = [
+            (c.member_code, c.value) for c in cands if _is_place(c.member_code, places) == geo
+        ]
+        if len(members) < 2:
+            continue
+        # EXACT FIRST. Within the business lines alone the search still prefers more members within
+        # half a percent: Santander's seven-member 62,135 m (Digital Consumer Bank Europe counted
+        # inside Digital Consumer Bank) beats the six lines that state 62,390 m exactly.
+        found = assign_partitions(members, target, ONE_KIND_EXACT)
+        if sum(1 for p in found.values() if p == 1) < 2:
+            found = assign_partitions(members, target)
+        placed = sum(1 for p in found.values() if p == 1)
+        if placed >= 2 and (best is None or placed > best[0]):
+            best = (placed, found)
+    if best is None:
+        return placement
+    return {c.member_code: best[1].get(c.member_code, 0) for c in cands}
 
 
 def _marginals(unique: Sequence[_Candidate]) -> list[_Candidate]:
@@ -1105,6 +1302,9 @@ SEGMENT_METRICS = (
     "cost_of_revenue",
     "long_lived_assets",
     "goodwill",
+    # A bank's business lines are stated as its total income (the user's decision, 2026-11-27).
+    # No `xbrl_concept` row reads it: only a `segment_total_concept` row does, scoped by industry.
+    "total_income",
 )
 
 
@@ -1127,6 +1327,8 @@ class Vocabulary:
     #: Totals consulted only when `concepts` place no revenue split in a filing
     #: (`segment_total_concept.fallback`): see `segment_facts`.
     fallback_concepts: tuple[ConceptSpec, ...] = ()
+    #: Members that are places (`segment_member` rows of kind geography), for `_one_kind`.
+    geography: frozenset[str] = frozenset()
 
 
 class VocabularyEmpty(RuntimeError):
@@ -1166,24 +1368,51 @@ def vocabulary(conn: Any, regulator: str) -> Vocabulary:
             "select axis, kind, priority, required_member from market.segment_axis order by axis"
         )
         axes = tuple(AxisSpec(str(a), str(k), int(p), r) for a, k, p, r in cur.fetchall())
+        # A ROW SCOPED TO AN INDUSTRY STAYS ITS OWN ROW, never merged into an unscoped one: merged,
+        # its scope would be lost and it would apply to every filer.
         cur.execute(
-            "select metric_code, concept, max(priority) from ("
+            "select metric_code, concept, max(priority), null::int, null::int from ("
             "  select metric_code, concept, priority from market.xbrl_concept"
             "   where metric_code = any(%s)"
             "  union all"
             "  select metric_code, concept, priority from market.segment_total_concept"
             "   where regulator = %s and metric_code = any(%s) and not fallback"
-            ") c group by metric_code, concept order by metric_code, concept",
-            (list(SEGMENT_METRICS), regulator, list(SEGMENT_METRICS)),
+            "     and sic_from is null"
+            ") c group by metric_code, concept"
+            " union all"
+            " select metric_code, concept, priority, sic_from, sic_to"
+            "   from market.segment_total_concept"
+            "  where regulator = %s and metric_code = any(%s) and not fallback"
+            "    and sic_from is not null"
+            " order by 1, 2, 4 nulls first, 5",
+            (
+                list(SEGMENT_METRICS),
+                regulator,
+                list(SEGMENT_METRICS),
+                regulator,
+                list(SEGMENT_METRICS),
+            ),
         )
-        concepts = tuple(ConceptSpec(str(m), str(c), int(p)) for m, c, p in cur.fetchall())
+        concepts = tuple(
+            ConceptSpec(str(m), str(c), int(p), _int_or_none(lo), _int_or_none(hi))
+            for m, c, p, lo, hi in cur.fetchall()
+        )
         cur.execute(
-            "select metric_code, concept, priority from market.segment_total_concept"
+            "select metric_code, concept, priority, sic_from, sic_to"
+            "  from market.segment_total_concept"
             " where regulator = %s and metric_code = any(%s) and fallback"
-            " order by metric_code, concept",
+            " order by metric_code, concept, sic_from nulls first, sic_to",
             (regulator, list(SEGMENT_METRICS)),
         )
-        fallback = tuple(ConceptSpec(str(m), str(c), int(p)) for m, c, p in cur.fetchall())
+        fallback = tuple(
+            ConceptSpec(str(m), str(c), int(p), _int_or_none(lo), _int_or_none(hi))
+            for m, c, p, lo, hi in cur.fetchall()
+        )
+        cur.execute(
+            "select member_code from market.segment_member where kind = 'geography'"
+            " order by member_code"
+        )
+        geography = frozenset(str(m) for (m,) in cur.fetchall())
         cur.execute(
             "select member_code, class from market.segment_member_class order by member_code"
         )
@@ -1199,10 +1428,14 @@ def vocabulary(conn: Any, regulator: str) -> Vocabulary:
             f"market.segment_parser has no row for {regulator}: its filings would be stamped with "
             "a version nothing compares against"
         )
-    return Vocabulary(axes, concepts, roles, int(found[0]), fallback)
+    return Vocabulary(axes, concepts, roles, int(found[0]), fallback, geography)
 
 
-def segment_facts(xml: str, vocabulary: Vocabulary) -> list[SegmentFact]:
+def _int_or_none(value: object) -> int | None:
+    return None if value is None else int(str(value))
+
+
+def segment_facts(xml: str, vocabulary: Vocabulary, sic: int | None = None) -> list[SegmentFact]:
     """`segment_facts_from` with the vocabulary's own concepts, and with its fallback totals added
     only when those place no revenue split in this filing.
 
@@ -1214,23 +1447,37 @@ def segment_facts(xml: str, vocabulary: Vocabulary) -> list[SegmentFact]:
     the members sum to competes with the first: Equinor's served FY2023 split moved from
     155.9 bn to 106.8 bn and NatWest's from 16.6 bn to 13.2 bn, and Enel Chile lost a year. As a
     fallback, a filing that places a revenue split keeps exactly what it placed.
+
+    `sic` is the filer's SEC industry: a concept scoped to an industry (`ConceptSpec.applies_to`) is
+    read only for a filer inside it, and never when the industry is unknown. A fallback may place a
+    bank's TOTAL INCOME split instead of a revenue split (Santander's segment `GrossProfit`).
     """
-    facts = segment_facts_from(xml, vocabulary.axes, vocabulary.concepts, vocabulary.roles)
-    if not vocabulary.fallback_concepts or places_a_revenue_split(facts):
+    concepts = tuple(c for c in vocabulary.concepts if c.applies_to(sic))
+    fallback = tuple(c for c in vocabulary.fallback_concepts if c.applies_to(sic))
+    facts = segment_facts_from(
+        xml, vocabulary.axes, concepts, vocabulary.roles, vocabulary.geography
+    )
+    if not fallback or places_a_split(facts):
         return facts
     widened = segment_facts_from(
-        xml,
-        vocabulary.axes,
-        vocabulary.concepts + vocabulary.fallback_concepts,
-        vocabulary.roles,
+        xml, vocabulary.axes, concepts + fallback, vocabulary.roles, vocabulary.geography
     )
-    return widened if places_a_revenue_split(widened) else facts
+    return widened if places_a_split(widened) else facts
 
 
 def places_a_revenue_split(facts: Sequence[SegmentFact]) -> bool:
     """A flat revenue member placed in a partition: what the stock page serves."""
     return any(
         f.metric_code == "revenue" and f.partition_id > 0 and not f.parent_member for f in facts
+    )
+
+
+def places_a_split(facts: Sequence[SegmentFact]) -> bool:
+    """A flat revenue or total-income member placed in a partition. A bank's business lines are
+    its total income, and the page serves them as it serves a revenue split."""
+    return any(
+        f.metric_code in ("revenue", "total_income") and f.partition_id > 0 and not f.parent_member
+        for f in facts
     )
 
 
@@ -1283,6 +1530,8 @@ SEGMENT_KEY = (
     "metric_code",
     "period_type",
     "period_ending",
+    # The figure's other dimensions (2026-12-06): `''` for a figure of a split.
+    "qualifiers",
 )
 #: What a parse may change. `as_of` is last and is left out of the comparison: it says when the
 #: document was read, and a re-read that changes nothing must not rewrite the row.
@@ -1308,6 +1557,7 @@ SEGMENT_RETRACT_TYPES = {
     "metric_code": "text",
     "period_type": "text",
     "period_ending": "date",
+    "qualifiers": "text",
 }
 
 #: A filing read is stamped whether or not it had segments: "this filing discloses none" is a
@@ -1368,7 +1618,10 @@ def segment_rows(
                 "accession_number": accession,
                 "source_code": source,
                 "as_of": as_of,
+                "qualifiers": f.qualifiers,
             }
         )
         stats["placed" if f.partition_id > 0 else "unplaced"] += 1
+        if f.qualifiers:
+            stats["qualified"] += 1
     return rows, stats

@@ -127,6 +127,26 @@ def due_by_filer(conn: Any) -> dict[int, Due]:
         return {int(cik): Due(int(n), int(r or 0)) for cik, n, r in cur.fetchall()}
 
 
+#: Each filer's SEC industry, from its securities (one CIK, one SIC). A segment total concept can be
+#: scoped to an industry (`segment_total_concept.sic_from`): Santander's segment `GrossProfit` is a
+#: bank's total income and any other company's gross profit.
+SIC_BY_CIK = """
+select cik::bigint, max(sic)
+  from market.security
+ where cik = any(%s::int[]) and sic ~ '^[0-9]{1,4}$'
+ group by cik
+"""
+
+
+def sic_by_cik(conn: Any, ciks: Sequence[int]) -> dict[int, int]:
+    """`SIC_BY_CIK`: a filer with no numeric SIC is absent, and reads no industry-scoped concept."""
+    if not ciks:
+        return {}
+    with conn.cursor() as cur:
+        cur.execute(SIC_BY_CIK, (list(ciks),))
+        return {int(cik): int(sic) for cik, sic in cur.fetchall()}
+
+
 def filings(conn: Any, ciks: Sequence[int], named: Sequence[str] = ()) -> dict[int, list[Filing]]:
     """Per filer, its due filings and any `named` accession, OLDEST FIRST.
 
