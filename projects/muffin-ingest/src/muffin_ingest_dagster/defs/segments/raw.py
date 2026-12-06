@@ -40,12 +40,13 @@ FRESH_WEEK = dg.FreshnessPolicy.time_window(fail_window=timedelta(days=7))
 TRANSPORT_STOP = 3
 
 #: How a filing asked about in a run can end. They partition the filings named, so they sum to
-#: `named`. A refusal stops the run and is never an absence; `held_already` and `unasked` cost no
-#: request.
+#: `named`. A refusal (403, 429) stops the run and is never an absence; a `server_error` is kept as
+#: that day's row and the run goes on; `held_already` and `unasked` cost no request.
 INSTANCE_OUTCOMES = (
     "answered",
     "absent",
     "too_large",
+    "server_error",
     "refused",
     "transport",
     "held_already",
@@ -100,10 +101,18 @@ def raw_sec_instance(
     due, and two or three requests per filing fetched (`index.json`, the HTML index when that
     names no instance, the instance). A filer with nothing due costs nothing and its file stands.
 
-    THE OUTCOMES PARTITION THE FILINGS NAMED (`INSTANCE_OUTCOMES`). A refusal (403, 429, 5xx) stops
-    the run, and so do three transport failures before anything answered; the rest are `unasked`
-    and stay due. Nothing is filed for a filing whose fetch did not finish, so raw never holds
-    half of one.
+    THE OUTCOMES PARTITION THE FILINGS NAMED (`INSTANCE_OUTCOMES`). A refusal (403, 429) stops the
+    run, and so do three transport failures before anything answered; the rest are `unasked` and
+    stay due. Nothing is filed for a filing whose fetch did not finish, so raw never holds half of
+    one.
+
+    A SERVER ERROR ON ONE FILING IS NOT A REFUSAL OF US (CNINFO's rule, taken for SEC by the user on
+    2026-12-06): it is kept as that day's `server_error@<day>` row and the run goes on, until
+    `SERVER_ERRORS_IN_A_ROW` in a row stop it as an outage. The filing stays not held, so it is
+    asked again on the next visit, and stage 2 stamps it unreachable after server errors on
+    `sec_segments.DEAD_AFTER_DAYS` separate days. Measured the evening SEC's parser went to 21: the
+    first three runs each stopped at their first 504, and one of those, Flowserve's `index.json`,
+    draws SEC's own 504 every time, so its chunk stopped there on every visit.
     """
     keys = list(context.partition_keys)
     reread = {key: set(accessions) for key, accessions in (config.reread or {}).items()}
@@ -127,6 +136,7 @@ def raw_sec_instance(
     placed: dict[int, str] = {}
     deadline = time.monotonic() + config.budget_seconds
     transport_in_a_row = 0
+    server_errors_in_a_row = 0
     answered_any = False
     stopped: str | None = None
     for key, filing in plan:
@@ -143,6 +153,18 @@ def raw_sec_instance(
         try:
             fetch = sec_edgar.fetch_instance(filing.cik, filing.accession)
         except sec_edgar.SecRefused as exc:
+            if exc.server_error and exc.document is not None:
+                error = sec_segments.error_row(
+                    exc.document, exc.status, accession=filing.accession, run_id=context.run.run_id
+                )
+                rows.append(error)
+                placed[id(error)] = key
+                stats["instance_server_error"] += 1
+                server_errors_in_a_row += 1
+                context.log.warning("SEC answered %s for %s", exc.status, exc.document.url)
+                if server_errors_in_a_row >= SERVER_ERRORS_IN_A_ROW:
+                    stopped = f"{SERVER_ERRORS_IN_A_ROW} server errors in a row ({exc})"
+                continue
             stats["instance_refused"] += 1
             stopped = f"SEC refused us ({exc})"
             continue
@@ -153,6 +175,7 @@ def raw_sec_instance(
                 stopped = f"{TRANSPORT_STOP} transport failures and nothing answered ({exc})"
             continue
         transport_in_a_row = 0
+        server_errors_in_a_row = 0
         answered_any = True
         stats[f"instance_{fetch.outcome}"] += 1
         if fetch.filed_under is not None:

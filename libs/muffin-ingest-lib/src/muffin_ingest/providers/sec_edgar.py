@@ -64,11 +64,21 @@ Provider = Literal["sec", "sec-data", "sec-fts"]
 
 
 class SecRefused(RuntimeError):
-    """SEC answered with a status that refuses us (403, 429, 5xx). Never an absence."""
+    """SEC answered with a status that refuses us (403, 429, 5xx). Never an absence.
 
-    def __init__(self, status: int, url: str) -> None:
+    `document` is what SEC sent, whole, so a caller that records a server error keeps the answer as
+    raw does any other: a 5xx on one filing's document is kept and the run goes on (the user's rule
+    for CNINFO on 2026-12-04, taken for SEC on 2026-12-06).
+    """
+
+    def __init__(self, status: int, url: str, document: Document | None = None) -> None:
         super().__init__(f"SEC refused {url}: HTTP {status}")
         self.status = status
+        self.document = document
+
+    @property
+    def server_error(self) -> bool:
+        return 500 <= self.status < 600
 
 
 class SecTransport(RuntimeError):
@@ -173,7 +183,16 @@ def fetch(
             outcome["outcome"] = "absent"
         elif response.status_code != 200:
             outcome["outcome"] = "throttled" if response.status_code == 429 else "refused"
-            refused = SecRefused(response.status_code, url)
+            refused = SecRefused(
+                response.status_code,
+                url,
+                Document(
+                    url=url,
+                    body=body,
+                    content_type=response.headers.get("content-type", "application/octet-stream"),
+                    fetched_at=datetime.now(UTC),
+                ),
+            )
         elif too_large:
             outcome["outcome"] = "too_large"
     # RAISED OUTSIDE THE METRICS BLOCK, which records any exception escaping it as `transport`.
