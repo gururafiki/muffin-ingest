@@ -16,6 +16,10 @@
       "additional_deps": [],
       "blocking": false
     },
+    "edinet_segment:tagged_business_splits_agree": {
+      "additional_deps": [],
+      "blocking": false
+    },
     "esef_segment:every_esef_filing_was_read": {
       "additional_deps": [],
       "blocking": false
@@ -2926,7 +2930,8 @@
     "edinet_read_check": {
       "assets": [],
       "ops": [
-        "edinet_segment_every_edinet_report_was_read"
+        "edinet_segment_every_edinet_report_was_read",
+        "edinet_segment_tagged_business_splits_agree"
       ],
       "partitions": null
     },

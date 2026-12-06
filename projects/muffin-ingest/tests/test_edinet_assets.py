@@ -55,6 +55,8 @@ def _rules() -> ModuleType:
 RULES = _rules()
 DAY = (FIXTURES / "edinet_day_2026-06-25.json").read_bytes()
 YELLOW_HAT = gzip.decompress((FIXTURES / "edinet_yellowhat-S100YC2P.xbrl.gz").read_bytes())
+RIKEN = gzip.decompress((FIXTURES / "edinet_riken-S100Y9PN.xbrl.gz").read_bytes())
+DAIWA_HOUSE = gzip.decompress((FIXTURES / "edinet_daiwahouse-S100YAZ5.xbrl.gz").read_bytes())
 EMPTY_DAY = json.dumps(
     {"metadata": {"status": "200", "resultset": {"count": 0}}, "results": []}
 ).encode()
@@ -688,9 +690,102 @@ def test_the_read_check_runs_daily_by_itself(monkeypatch: pytest.MonkeyPatch) ->
     """Its own job, so it is evaluated whether or not the sensor launched anything."""
     assert automation.edinet_read_check_daily.default_status is dg.DefaultScheduleStatus.RUNNING
     monkeypatch.setattr(fe, "unread", lambda conn, days: fe.Unread(2, 1, 0))
+    monkeypatch.setattr(fe, "all_filers", lambda conn: [])
     job = loaded_defs().resolve_job_def(automation.EDINET_READ_CHECK_JOB)
-    result = job.execute_in_process(resources={"postgres": FakePostgres()}, raise_on_error=False)
-    evaluations = result.get_asset_check_evaluations()
-    assert [e.check_name for e in evaluations] == ["every_edinet_report_was_read"]
-    assert not evaluations[0].passed
+    result = job.execute_in_process(
+        resources={"postgres": FakePostgres(), "raw_store": RawStore(base_path="/nonexistent")},
+        raise_on_error=False,
+    )
+    evaluations = {e.check_name: e for e in result.get_asset_check_evaluations()}
+    assert set(evaluations) == {"every_edinet_report_was_read", "tagged_business_splits_agree"}
+    assert not evaluations["every_edinet_report_was_read"].passed
     assert result.get_asset_materialization_events() == [], "nothing is materialised"
+
+
+# --- the tagged-split check ---------------------------------------------------------------------
+
+NEWEST = {"E00838": "S100Y9PN", "E00048": "S100YAZ5"}
+#: What the reader serves from each: Riken's five lines, and nothing for Daiwa House's FY2026.
+RIKEN_SERVED = fe.Served((42_842e6, 36_474e6, 25_693e6, 26_333e6, 35e6), False)
+
+
+def _tagged_check(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    provider: Edinet,
+    served: Mapping[str, fe.Served],
+    *,
+    fetch: bool = True,
+) -> dg.AssetCheckEvaluation:
+    """Stage 1 writes both archives as production does, then the check's own job reads them."""
+    if fetch:
+        FILERS.update({"E00838": ["s-riken"], "E00048": ["s-daiwa"]})
+        _filing("s-riken", "S100Y9PN", "2026-06-10")
+        _filing("s-daiwa", "S100YAZ5", "2026-06-17")
+        provider.archives = {
+            "S100Y9PN": (200, archive(RIKEN)),
+            "S100YAZ5": (200, archive(DAIWA_HOUSE)),
+        }
+        assert run_filers(tmp_path, ["E00048", "E00838"]).success
+    monkeypatch.setattr(fe, "all_filers", lambda conn: ["E00048", "E00838", "E99999"])
+    monkeypatch.setattr(checks, "in_rotation", lambda code, day: code != "E99999")
+    monkeypatch.setattr(
+        fe, "newest_reports", lambda conn, codes: {c: NEWEST[c] for c in codes if c in NEWEST}
+    )
+    monkeypatch.setattr(fe, "served_business_split", lambda conn, acc, axis, end: served[acc])
+    monkeypatch.setattr(fe, "unread", lambda conn, days: fe.Unread(0, 0, 0))
+    job = loaded_defs().resolve_job_def(automation.EDINET_READ_CHECK_JOB)
+    result = job.execute_in_process(resources=resources(tmp_path), raise_on_error=False)
+    assert result.get_asset_materialization_events() == [], "nothing is materialised"
+    evaluations = {e.check_name: e for e in result.get_asset_check_evaluations()}
+    assert set(evaluations) == {"every_edinet_report_was_read", "tagged_business_splits_agree"}
+    return evaluations["tagged_business_splits_agree"]
+
+
+def _values(evaluation: dg.AssetCheckEvaluation) -> dict[str, Any]:
+    return {k: v.value for k, v in evaluation.metadata.items()}
+
+
+def test_a_report_whose_tagged_split_is_not_served_fails_and_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: Edinet
+) -> None:
+    """Daiwa House's FY2026 split is tagged and not served: one of two compared is disputed, over
+    the tripwire, so the check fails as an error and names the report."""
+    evaluation = _tagged_check(
+        tmp_path,
+        monkeypatch,
+        provider,
+        {"S100Y9PN": RIKEN_SERVED, "S100YAZ5": fe.Served((), False)},
+    )
+    found = _values(evaluation)
+    assert not evaluation.passed and evaluation.severity is dg.AssetCheckSeverity.ERROR
+    assert (found["filers"], found["compared"], found["agree"], found["missing"]) == (2, 2, 1, 1)
+    assert found["named"] == "E00048 S100YAZ5 2026-03-31: missing"
+
+
+def test_every_tagged_split_served_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: Edinet
+) -> None:
+    daiwa = fe.Served(
+        (1_334_831e6, 1_426_094e6, 271_502e6, 1_283_062e6, 1_146_215e6, 87_009e6, 28_146e6), False
+    )
+    evaluation = _tagged_check(
+        tmp_path, monkeypatch, provider, {"S100Y9PN": RIKEN_SERVED, "S100YAZ5": daiwa}
+    )
+    assert evaluation.passed, _values(evaluation)
+    assert _values(evaluation)["disputed"] == 0
+
+
+def test_a_check_that_compared_nothing_never_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: Edinet
+) -> None:
+    """Nothing held: nothing was verified, which must not read as a pass, nor page anyone."""
+    evaluation = _tagged_check(tmp_path, monkeypatch, provider, {}, fetch=False)
+    assert not evaluation.passed and evaluation.severity is dg.AssetCheckSeverity.WARN
+    assert (_values(evaluation)["compared"], _values(evaluation)["not_held"]) == (0, 2)
+
+
+def test_each_filer_is_checked_once_a_week() -> None:
+    days = range(738_000, 738_000 + checks.ROTATION_DAYS)
+    for code in ("E00048", "E00838", "E99999"):
+        assert sum(checks.in_rotation(code, d) for d in days) == 1, "each filer once a week"

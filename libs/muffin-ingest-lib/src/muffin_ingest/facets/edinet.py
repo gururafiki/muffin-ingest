@@ -389,6 +389,102 @@ def read_report(xml: str, vocabulary: Vocabulary) -> ReportRead:
     return ReportRead(concept, nonconsolidated, note)
 
 
+# ── What the filing tags: the guard against the note reader ────────────────────────────────────
+
+#: Members of `OperatingSegmentsAxis` that state a total or an adjustment, never a segment. NAMED,
+#: NEVER MATCHED BY A WORD: on 2026-11-29 "Corporate" matched "Logistics, Business and Corporate
+#: Facilities". Measured 2026-12-06 over 440 filers' newest reports, these three are the only
+#: standard members tagged beside a split. The other-segments member
+#: (`OperatingSegmentsNotIncludedInReportableSegments…`) is part of the split and stays.
+TAGGED_NOT_A_SEGMENT = frozenset(
+    {
+        "ReportableSegmentsMember",
+        "TotalOfReportableSegmentsAndOthersMember",
+        "ReconcilingItemsMember",
+    }
+)
+
+#: How far a stored figure may sit from the tagged one and still be the same line: one unit of a
+#: table stated in 百万円, which rounds every cell the tags state in yen.
+MATCH_YEN = 1_000_000.0
+
+
+def tagged_business_split(xml: str) -> tuple[str | None, dict[str, float]]:
+    """The newest annual business split the filing TAGS: `RevenuesFromExternalCustomers` on a
+    context whose only dimension is `OperatingSegmentsAxis` (beside the non-consolidated pin), as
+    (period end, member -> yen). (None, {}) when it tags fewer than two segments.
+
+    MOST FILERS TAG THE SPLIT THE NOTE STATES (44 of 60 sampled on 2026-11-29), and the values
+    equal what the note reader stores, to the million yen. That is what makes the tags a check on
+    the reader, though not a replacement for it: products and regions are tagged on no dimension.
+    """
+    contexts = segments.parse_contexts(xml)
+    by_end: dict[str, dict[str, float]] = {}
+    for concept, ctx_id, _unit, value in _numeric_facts(xml):
+        if _local(concept) != "RevenuesFromExternalCustomers":
+            continue
+        ctx = contexts.get(ctx_id)
+        if ctx is None or ctx.start is None or ctx.end is None:
+            continue
+        if segments.period_type_for(ctx.start, ctx.end) != "annual":
+            continue
+        dims = {_local(a): _local(m) for a, m in ctx.dims.items()}
+        if dims.get(_NON_CONSOLIDATED[0]) == _NON_CONSOLIDATED[1]:
+            del dims[_NON_CONSOLIDATED[0]]
+        member = dims.get("OperatingSegmentsAxis")
+        if len(dims) != 1 or member is None or member in TAGGED_NOT_A_SEGMENT:
+            continue
+        by_end.setdefault(ctx.end, {})[member] = value
+    if not by_end:
+        return None, {}
+    end = max(by_end)
+    split = by_end[end]
+    return (end, split) if len(split) >= 2 else (None, {})
+
+
+@dataclass(frozen=True)
+class SplitAgreement:
+    """A stored business split against the tagged one.
+
+    `agree`     every stored line is a tagged line (a tagged parent beside its children may be
+                left over: Kyushu FG tags "Total Bank" beside the banks);
+    `missing`   the filing tags a split and we serve none for that year (Nissan, 2026-12-04;
+                Daiwa House FY2026, which stores only the prior year's columns);
+    `disagree`  a stored line matches no tagged one;
+    `other`     we serve the year as total income, a bank's measure the tags do not state;
+    `untagged`  the filing tags fewer than two segments: nothing to compare.
+    """
+
+    verdict: Literal["agree", "missing", "disagree", "other", "untagged"]
+    tagged: int
+    stored: int
+    unmatched: int
+
+
+def compare_business_split(
+    tagged: Mapping[str, float], stored: Sequence[float], *, total_income: bool = False
+) -> SplitAgreement:
+    """`stored` is the served revenue split for the tagged year: the placed, top-level lines of the
+    business axis. A zero line is ignored on both sides (Yellow Hat's その他 is 0 in the note)."""
+    lines = [v for v in stored if v != 0]
+    if len(tagged) < 2:
+        return SplitAgreement("untagged", len(tagged), len(lines), 0)
+    if not lines:
+        verdict: Literal["missing", "other"] = "other" if total_income else "missing"
+        return SplitAgreement(verdict, len(tagged), 0, 0)
+    left = [v for v in tagged.values() if v != 0]
+    unmatched = 0
+    for v in lines:
+        hit = next((i for i, t in enumerate(left) if abs(t - v) <= MATCH_YEN), None)
+        if hit is None:
+            unmatched += 1
+        else:
+            left.pop(hit)
+    return SplitAgreement(
+        "agree" if unmatched == 0 else "disagree", len(tagged), len(lines), unmatched
+    )
+
+
 # ── Queries ────────────────────────────────────────────────────────────────────────────────────
 
 #: Japanese equities, the four-character local code Tokyo lists them under (a Japanese venue's
@@ -467,6 +563,36 @@ select count(distinct f.accession_number) filter (where {{never}}),
     never="f.segments_parsed_at is null and f.as_of <= now() - make_interval(days => %(days)s)"
 )
 
+#: Every EDINET filer mapped to a security.
+ALL_FILERS = (
+    "select distinct filer_id from market.security_filer where source_code = 'edinet'"
+    " order by filer_id"
+)
+
+#: The newest annual report each named filer holds.
+NEWEST_REPORTS = f"""
+select distinct on (sf.filer_id) sf.filer_id, f.accession_number
+  from market.security_filer sf
+  join market.security_filing f on f.security_id = sf.security_id
+   and f.source_code = 'edinet' and f.report_type = '{ANNUAL}'
+ where sf.source_code = 'edinet' and sf.filer_id = any(%s)
+ order by sf.filer_id, f.filing_date desc nulls last, f.accession_number desc
+"""
+
+#: The business split served from one report for one year: its placed top-level lines, by metric,
+#: as one of the securities holding the report sees them (they all hold the same rows).
+SERVED_BUSINESS_SPLIT = """
+select g.metric_code, g.value::float8
+  from market.security_segment g
+ where g.accession_number = %(acc)s and g.source_code = 'edinet'
+   and g.axis = %(axis)s and g.period_type = 'annual' and g.period_ending = %(end)s
+   and g.partition_id > 0 and g.parent_member is null
+   and g.metric_code in ('revenue', 'total_income')
+   and g.security_id = (select f.security_id from market.security_filing f
+                         where f.accession_number = %(acc)s
+                         order by f.security_id limit 1)
+"""
+
 #: Files the annual reports of the filers named (or of every filer, given NULL) into
 #: `security_filing`, and removes a withdrawn report's (muffin-deployment, 20261127100000).
 FILE_FILINGS = (
@@ -530,6 +656,39 @@ def unread(conn: Any, days: int) -> Unread:
     if row is None:
         return Unread(0, 0, 0)
     return Unread(int(row[0]), int(row[1]), int(row[2]))
+
+
+def all_filers(conn: Any) -> list[str]:
+    with conn.cursor() as cur:
+        cur.execute(ALL_FILERS)
+        return [str(c) for (c,) in cur.fetchall()]
+
+
+def newest_reports(conn: Any, codes: Sequence[str]) -> dict[str, str]:
+    """EDINET code -> the docID of its newest annual report."""
+    if not codes:
+        return {}
+    with conn.cursor() as cur:
+        cur.execute(NEWEST_REPORTS, (list(codes),))
+        return {str(c): str(a) for c, a in cur.fetchall()}
+
+
+@dataclass(frozen=True)
+class Served:
+    """The business split served from one report for one year."""
+
+    revenue: tuple[float, ...]
+    total_income: bool
+
+
+def served_business_split(conn: Any, accession: str, axis: str, end: str) -> Served:
+    with conn.cursor() as cur:
+        cur.execute(SERVED_BUSINESS_SPLIT, {"acc": accession, "axis": axis, "end": end})
+        rows = cur.fetchall()
+    return Served(
+        tuple(float(v) for m, v in rows if m == "revenue"),
+        any(m == "total_income" for m, _ in rows),
+    )
 
 
 @dataclass(frozen=True)

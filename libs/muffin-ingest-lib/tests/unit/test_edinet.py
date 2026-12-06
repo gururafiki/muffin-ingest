@@ -13,7 +13,13 @@ the numeric facts of anchorable contexts), and remain valid XBRL:
   - Musashino Bank (S100YDFO, captured 2026-11-29): segment 経常収益 adding up to the segment
     total it tags (¥105,863 m), apart from its consolidated 経常収益 (¥105,684 m), and a
     151-character list of its other businesses before the FY2026 table.
-The trimmer keeps the two segment-total contexts since 2026-11-29.
+  - Riken Technos (S100Y9PN, captured 2026-12-06): a business split it also TAGS on
+    `OperatingSegmentsAxis`, equal to what the note reader stores;
+  - Daiwa House (S100YAZ5, captured 2026-12-06): a tagged FY2026 split the reader places nothing
+    for (it places the prior year), the defect the tagged-split check exists to name.
+The trimmer keeps the two segment-total contexts since 2026-11-29. The two captured on 2026-12-06
+were trimmed on the node to the undimensioned and `OperatingSegmentsAxis`-only contexts, their
+numeric facts, the units and the note block; each reads the same as its full instance.
 `edinet_day_2026-06-25.json` is that day's list trimmed to one document of each shape.
 """
 
@@ -390,6 +396,130 @@ def test_the_vocabulary_reads_its_rules_in_priority_order() -> None:
     labels = [label.role for label in edinet_rules.vocabulary().note.labels]
     assert labels.index("capital_expenditure") < labels.index("long_lived_assets")
     assert json.dumps(fe.RULES).count("priority desc") == 1
+
+
+# ── The tagged split, against what the note reader serves ─────────────────────────────────────
+
+
+def served(r: fe.ReportRead, end: str) -> list[float]:
+    return [
+        f.value
+        for f in r.note.facts
+        if f.axis == "edinet:報告セグメント"
+        and f.metric_code == "revenue"
+        and f.period_ending == end
+        and f.partition_id > 0
+        and not f.parent_member
+    ]
+
+
+def test_the_tagged_split_is_the_one_the_note_reader_serves() -> None:
+    """Riken Technos tags its four segments and its other segments in yen; the totals it tags beside
+    them are not segments. The note states the same five in 百万円 (35, 25,693, 26,333, 36,474 and
+    42,842), each within a rounding of the tag."""
+    x = instance("riken-S100Y9PN")
+    end, tagged = fe.tagged_business_split(x)
+    assert end == "2026-03-31"
+    assert sorted(tagged.values()) == [
+        34_682_000,
+        25_692_831_000,
+        26_333_209_000,
+        36_474_347_000,
+        42_842_310_000,
+    ]
+    assert not set(tagged) & fe.TAGGED_NOT_A_SEGMENT
+    r = fe.read_report(x, edinet_rules.vocabulary())
+    assert fe.compare_business_split(tagged, served(r, end)) == fe.SplitAgreement("agree", 5, 5, 0)
+
+
+def test_a_tagged_year_the_reader_did_not_place_is_missing() -> None:
+    """Daiwa House tags its FY2026 split; the reader places the FY2025 columns and not FY2026."""
+    x = instance("daiwahouse-S100YAZ5")
+    end, tagged = fe.tagged_business_split(x)
+    assert end == "2026-03-31" and len(tagged) == 7
+    r = fe.read_report(x, edinet_rules.vocabulary())
+    assert served(r, "2025-03-31") and not served(r, end)
+    assert fe.compare_business_split(tagged, served(r, end)).verdict == "missing"
+
+
+def tagged_instance(*facts: tuple[str, str, str, float]) -> str:
+    """A minimal instance: (member, start, end, yen) per `RevenuesFromExternalCustomers` fact on
+    `OperatingSegmentsAxis`, a standard member in `jpcrp_cor`, a filer's in its own namespace."""
+    contexts, values = [], []
+    for i, (member, start, end, value) in enumerate(facts):
+        ns = "jpcrp_cor" if member in fe.TAGGED_NOT_A_SEGMENT else "jpcrp030000-asr_E99999-000"
+        contexts.append(
+            f'<xbrli:context id="c{i}"><xbrli:entity><xbrli:identifier scheme="x">E99999-000'
+            f"</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:startDate>{start}"
+            f"</xbrli:startDate><xbrli:endDate>{end}</xbrli:endDate></xbrli:period>"
+            f'<xbrli:scenario><xbrldi:explicitMember dimension="jpcrp_cor:OperatingSegmentsAxis">'
+            f"{ns}:{member}</xbrldi:explicitMember></xbrli:scenario></xbrli:context>"
+        )
+        values.append(
+            f'<jpcrp_cor:RevenuesFromExternalCustomers contextRef="c{i}" unitRef="JPY" '
+            f'decimals="-6">{value:.0f}</jpcrp_cor:RevenuesFromExternalCustomers>'
+        )
+    unit = '<xbrli:unit id="JPY"><xbrli:measure>iso4217:JPY</xbrli:measure></xbrli:unit>'
+    return "<xbrli:xbrl>" + "".join(contexts) + unit + "".join(values) + "</xbrli:xbrl>"
+
+
+YEAR = ("2025-04-01", "2026-03-31")
+
+
+def test_a_segment_and_the_totals_beside_it_is_one_segment_and_nothing_to_compare() -> None:
+    """A single-segment company tags its segment beside the two totals. Counted as three segments
+    it would be compared, and reported missing every day, since one segment is no split."""
+    x = tagged_instance(
+        ("ChemicalsMember", *YEAR, 5e9),
+        ("ReportableSegmentsMember", *YEAR, 5e9),
+        ("TotalOfReportableSegmentsAndOthersMember", *YEAR, 5e9),
+        ("ReconcilingItemsMember", *YEAR, -1e8),
+    )
+    assert fe.tagged_business_split(x) == (None, {})
+
+
+def test_the_split_is_the_newest_annual_one_and_never_a_quarter() -> None:
+    x = tagged_instance(
+        ("ChemicalsMember", "2024-04-01", "2025-03-31", 4e9),
+        ("MetalsMember", "2024-04-01", "2025-03-31", 3e9),
+        ("ChemicalsMember", *YEAR, 5e9),
+        ("MetalsMember", *YEAR, 2e9),
+        ("ChemicalsMember", "2026-04-01", "2026-06-30", 1e9),
+        ("MetalsMember", "2026-04-01", "2026-06-30", 1e9),
+    )
+    end, tagged = fe.tagged_business_split(x)
+    assert (end, tagged) == ("2026-03-31", {"ChemicalsMember": 5e9, "MetalsMember": 2e9})
+
+
+@pytest.mark.parametrize(
+    ("stored", "verdict", "unmatched"),
+    [
+        ([10e9, 5e9], "agree", 0),
+        ([10e9 + 0.6e6, 5e9 - 0.4e6], "agree", 0),  # a 百万円 table rounds each cell
+        ([10e9 + 2e6, 5e9], "disagree", 1),
+        ([10e9, 5e9, 15e9], "disagree", 1),  # the table's 合計 stored as a segment
+        ([10e9, 5e9, 0.0], "agree", 0),  # a zero line, as Yellow Hat's その他
+        ([10e9, 10e9], "disagree", 1),  # one tagged line cannot stand for two stored ones
+        ([], "missing", 0),
+    ],
+)
+def test_a_stored_split_agrees_only_line_for_line(
+    stored: list[float], verdict: str, unmatched: int
+) -> None:
+    agreement = fe.compare_business_split({"A": 10e9, "B": 5e9}, stored)
+    assert (agreement.verdict, agreement.unmatched) == (verdict, unmatched)
+
+
+def test_a_tagged_parent_beside_its_children_is_left_over_and_still_agrees() -> None:
+    """Kyushu FG tags "Total Bank" beside the banks it totals; the served split is the children."""
+    tagged = {"BankA": 6e9, "BankB": 4e9, "TotalBank": 10e9, "Other": 1e9}
+    assert fe.compare_business_split(tagged, [6e9, 4e9, 1e9]).verdict == "agree"
+
+
+def test_a_bank_served_as_total_income_is_another_measure_not_missing() -> None:
+    tagged = {"Retail": 6e9, "Corporate": 4e9}
+    assert fe.compare_business_split(tagged, [], total_income=True).verdict == "other"
+    assert fe.compare_business_split({"Only": 6e9}, [6e9]).verdict == "untagged"
 
 
 # ── The catalogue, the queries and raw ─────────────────────────────────────────────────────────
