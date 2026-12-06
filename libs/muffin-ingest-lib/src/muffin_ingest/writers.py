@@ -211,6 +211,7 @@ def upsert(
     merge_json: Sequence[str] = (),
     compare: Sequence[str] | None = None,
     computed: Sequence[str] = (),
+    constraint: str | None = None,
 ) -> WriteResult:
     """Insert many rows, updating on conflict — and dedupe on the conflict key first, always.
 
@@ -250,6 +251,14 @@ def upsert(
     it is never inserted. EVERY ROW STILL CARRIES IT, as the table would compute it: the dedupe
     runs on the whole conflict key, and without it a cross-tab cell and the flat member of the same
     axis collapse into one row before the statement ever sees them.
+
+    `constraint` NAMES THE UNIQUE CONSTRAINT THE STATEMENT CONFLICTS ON, in place of the column list
+    Postgres would otherwise infer it from. `conflict` still keys the dedupe and must be that
+    constraint's columns. For a table whose key is about to gain a column: `on conflict (a, b)`
+    stops matching any index the moment the key becomes `(a, b, c)`, so a writer naming columns
+    breaks between the deploy that widens the key and the roll that widens the writer, while one
+    naming the constraint keeps working across it (`security_segment` gained `qualifiers`,
+    2026-12-06).
     """
     if not rows:
         # NOTHING SENT IS A KNOWN ZERO, not an unknown: None here made every empty partition
@@ -268,6 +277,7 @@ def upsert(
 
     target = _qualified(table)
     keys = [_ident(c) for c in conflict]
+    on_conflict = f"on constraint {_ident(constraint)}" if constraint else f"({', '.join(keys)})"
     derived = {_ident(c) for c in computed}
     if derived - set(keys):
         raise WriterError(
@@ -342,7 +352,7 @@ def upsert(
         sql = (
             f"insert into {target} as {_STORED} ({', '.join(columns)}) "
             f"values {_values_sql(columns, len(chunk))} "
-            f"on conflict ({', '.join(keys)}) {action}"
+            f"on conflict {on_conflict} {action}"
         )
         cur.execute(sql, _flatten(chunk, columns) + guard_params)
         # INSERTED PLUS UPDATED, which is what psycopg reports for `insert … on conflict`. A

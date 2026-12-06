@@ -759,6 +759,23 @@ def test_a_computed_key_column_keys_the_dedupe_and_the_conflict_and_is_never_ins
     assert 3 in params and 2 not in params, "the LAST duplicate wins, as everywhere"
 
 
+def test_a_named_constraint_is_the_conflict_target_while_the_columns_still_key_the_dedupe() -> None:
+    """`on conflict (a, b)` matches no index once the key becomes `(a, b, c)`; naming the constraint
+    matches it before and after. The dedupe must still run on the columns: two rows with one key
+    in a statement fail it whole (SQLSTATE 21000) whatever the target is called."""
+    cur = FakeCursor()
+    rows = [{"k": 1, "v": 1}, {"k": 1, "v": 2}, {"k": 2, "v": 3}]
+    result = upsert(cur, "market.t", rows, conflict=["k"], update=["v"], constraint="t_pkey")
+
+    assert (result.written, result.collapsed) == (2, 1)
+    sql, params = cur.calls[0]
+    assert "on conflict on constraint t_pkey do update set v = excluded.v" in sql
+    assert "on conflict (k)" not in sql
+    assert params == [1, 2, 2, 3], "the last duplicate wins, as everywhere"
+    with pytest.raises(WriterError, match="not a plain lowercase identifier"):
+        upsert(FakeCursor(), "market.t", rows, conflict=["k"], constraint="t_pkey; drop table t")
+
+
 def test_a_computed_column_must_be_in_the_key_carried_by_every_row_and_never_updated() -> None:
     row = {"security_id": "s1", "axis": "a", "member_code": "m", "parent_key": "", "value": 1}
     with pytest.raises(WriterError, match="not part of the conflict key"):

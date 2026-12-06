@@ -335,10 +335,9 @@ def test_a_due_filing_is_fetched_once_written_for_each_share_class_and_marked(
     inserts = writes("insert into market.security_segment")
     assert len(inserts) == 2, "one statement per security"
     sql, params = inserts[0]
-    assert (
-        "on conflict (security_id, axis, member_code, parent_key, metric_code, period_type, "
-        "period_ending) do update" in sql
-    )
+    # THE CONSTRAINT, NOT ITS COLUMNS: a column list stops matching any index the moment the key
+    # gains `qualifiers`, so the writer would fail between that deploy and the next roll.
+    assert "on conflict on constraint security_segment_pkey do update" in sql
     columns = sql[sql.index("(") + 1 : sql.index(")")].split(", ")
     assert "parent_key" not in columns, "a generated column is never inserted"
     assert "sec-segments" in params and Q3 in params
