@@ -43,7 +43,8 @@ KEY_CONSTRAINT = "security_segment_pkey"
 #: The keys of `security_id`'s rows that a filing filed after `accession` holds, for the periods
 #: given. A row whose filing is not in `security_filing` (no date) never outranks this one.
 HELD_BY_NEWER = """
-select g.axis, g.member_code, g.parent_key, g.metric_code, g.period_type, g.period_ending::text
+select g.axis, g.member_code, g.parent_key, g.metric_code, g.period_type, g.period_ending::text,
+       g.qualifiers
   from market.security_segment g
   join market.security_filing f
     on f.security_id = g.security_id and f.accession_number = g.accession_number

@@ -45,14 +45,38 @@ def test_a_real_instance_parses_to_the_rows_the_edge_produced(filing: dict[str, 
     body = gzip.decompress((FIXTURES / f"sec_{filing['label']}.xml.gz").read_bytes())
     assert hashlib.sha256(body).hexdigest() == filing["sha256"]
     expected = json.loads((FIXTURES / f"expected_{filing['label']}.json").read_bytes())
-    assert expected["columns"] == [f for f in segments.SegmentFact.__dataclass_fields__]
+    fields = [f for f in segments.SegmentFact.__dataclass_fields__]
+    assert expected["columns"] == fields[: fields.index("qualifiers")]
 
     facts = segments.segment_facts_from(segments.text_of(body), AXES, CONCEPTS, ROLES)
 
     # The same rows in the same order: the writer keeps the LAST row per key, so order is an answer.
-    assert [list(astuple(f)) for f in facts] == expected["rows"]
-    assert len(facts) == filing["rows"] > 0
+    # EVERY FIGURE IS KEPT since 2026-12-06, and the figures the edge dropped come after the rows it
+    # produced: the edge's rows are a prefix, unchanged, and every row after them is unplaced.
+    edge = facts[: len(expected["rows"])]
+    assert [list(astuple(f))[: len(expected["columns"])] for f in edge] == expected["rows"]
+    assert all(f.qualifiers == "" for f in edge)
+    assert len(edge) == filing["rows"] > 0
     assert sum(1 for f in facts if f.partition_id > 0) == filing["placed"] > 0
+    kept = facts[len(edge) :]
+    assert all(f.partition_id == 0 and f.reconciled_to is None for f in kept)
+    assert len(kept) == KEPT[filing["label"]], "the figures kept beside the edge's rows moved"
+
+
+#: The figures each instance states that the edge dropped (2026-12-06): a moved count is a change
+#: of what is kept, to be read, never a number to refresh.
+KEPT: dict[str, int] = {
+    # Corporate non-segment operating income, both years.
+    "aapl_10q_2026q3": 2,
+    # Goodwill by acquisition (Wiz 22.7 bn), revenue reclassified from cash-flow hedges.
+    "googl_10q_2026q3": 6,
+    # Chevron USA's revenue (a legal entity), Tengiz's (an equity investee), eliminations.
+    "cvx_10k_2025": 67,
+    # Corporate and eliminations, intersegment columns beside the segment ones.
+    "scco_10k_2018": 58,
+    # Intersegment eliminations, a joint venture.
+    "eqnr_20f_2025": 16,
+}
 
 
 def _expected(label: str) -> list[dict[str, Any]]:

@@ -108,6 +108,7 @@ def sec_segment(
         vocabulary = segments.vocabulary(conn, sec_segments.REGULATOR)
         known = fx.known_currencies(conn)
         wanted = sec_segments.filings(conn, [int(k) for k in keys], fetched_now)
+        sic = sec_segments.sic_by_cik(conn, [int(k) for k in keys])
 
     stats: Counter[str] = Counter({o: 0 for o in SEGMENT_OUTCOMES})
     errors: list[str] = []
@@ -136,7 +137,9 @@ def sec_segment(
                         if body is None:
                             stats["not_held"] += 1
                             continue
-                        facts = segments.segment_facts(segments.text_of(body), vocabulary)
+                        facts = segments.segment_facts(
+                            segments.text_of(body), vocabulary, sic.get(int(key))
+                        )
                     with conn.cursor() as cur:
                         written = segment_tables.file_filing(
                             cur,

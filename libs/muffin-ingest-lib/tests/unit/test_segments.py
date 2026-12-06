@@ -239,8 +239,19 @@ def test_a_qualifier_is_kept_and_an_unknown_second_axis_rejects_the_fact() -> No
         AXES,
         CONCEPTS,
     )
-    assert len(out) == 2 and all(f.partition_id == 1 for f in out)
-    assert not any(f.value == 999 for f in out)
+    placed = [f for f in out if f.partition_id > 0]
+    assert len(placed) == 2 and all(f.partition_id == 1 for f in placed)
+    assert not any(f.value == 999 for f in placed)
+    # KEPT, NEVER PLACED (2026-12-06): the unknown axis becomes the figure's qualifier.
+    [other] = [f for f in out if f.value == 999]
+    assert (other.axis, other.member_code, other.partition_id, other.reconciled_to) == (
+        BIZ,
+        "goog:OtherBetsMember",
+        0,
+        None,
+    )
+    assert other.qualifiers == f"{FAIR_VALUE_AXIS}=us-gaap:FairValueInputsLevel2Member"
+    assert len(out) == 3, "the undimensioned total is the company's statement, not a figure kept"
 
 
 # 5. A YEAR-TO-DATE FIGURE IS NOT A QUARTER.
@@ -494,8 +505,16 @@ def test_a_pinned_qualifier_keeps_only_the_consolidated_split() -> None:
         KR_AXES,
         CONCEPTS,
     )
-    assert len(out) == 2 and all(f.partition_id == 1 for f in out)
-    assert not any(f.value == 30 for f in out)
+    placed = [f for f in out if f.partition_id > 0]
+    assert len(placed) == 2 and all(f.partition_id == 1 for f in placed)
+    assert not any(f.value == 30 for f in placed)
+    # The parent-only figure is kept under its mismatched qualifier, and the consolidated total
+    # (qualifier-only) is kept on its qualifier axis. Neither is placed.
+    kept = {(f.axis, f.member_code, f.qualifiers, f.value) for f in out if f.partition_id == 0}
+    assert kept == {
+        (IPROD, "x:ParentOnlyMember", f"{CS}=ifrs-full:SeparateMember", 30),
+        (CS, CONSOLIDATED, "", 100),
+    }
 
 
 # 18. "NO SEGMENT DIMENSIONS" IS THE TOTAL, NOT "NO DIMENSIONS AT ALL".
@@ -511,7 +530,11 @@ def test_a_fact_carrying_only_qualifiers_is_the_total() -> None:
         KR_AXES,
         CONCEPTS,
     )
-    assert len(out) == 2 and all(f.partition_id == 1 for f in out)
+    placed = [f for f in out if f.partition_id > 0]
+    assert len(placed) == 2 and all(f.partition_id == 1 for f in placed)
+    # The total itself is a figure too, kept on its qualifier axis and never placed.
+    [total_row] = [f for f in out if f.partition_id == 0]
+    assert (total_row.axis, total_row.member_code, total_row.qualifiers) == (CS, CONSOLIDATED, "")
 
 
 # 19. THE TARGET IS THE MEMBERS' OWN CONCEPT FIRST. SK Gas's real FY2024 figures, with `Revenues`
@@ -850,8 +873,13 @@ def test_a_subtotal_member_is_dropped_before_partitioning() -> None:
         CONCEPTS,
         [MemberRole(agg, "subtotal")],
     )
-    assert [f.member_code for f in out] == ["us-gaap:AllOtherSegmentsMember"]
-    assert out[0].partition_id == 0
+    # The residual is not placed: with the subtotal it would reconcile exactly. The subtotal's
+    # figure is KEPT (2026-12-06), after the split and never placed.
+    assert [(f.member_code, f.partition_id) for f in out] == [
+        ("us-gaap:AllOtherSegmentsMember", 0),
+        (agg, 0),
+    ]
+    assert out[1].qualifiers == "" and out[1].reconciled_to is None
 
 
 # A SEGMENT COLUMN'S TOTAL, DERIVED FROM THE OTHER COLUMNS (Southern Copper FY2018): the segments
@@ -1383,7 +1411,8 @@ def test_the_member_s_own_concept_beats_a_higher_priority_concept_under_the_same
         AXES,
         [*CONCEPTS, ConceptSpec("revenue", "Revenues", 120)],
     )
-    assert len(out) == 2 and all(f.reconciled_to == 1000 for f in out)
+    placed = [f for f in out if f.partition_id > 0]
+    assert len(placed) == 2 and all(f.reconciled_to == 1000 for f in placed)
 
 
 EQUINOR_AXES = [
@@ -1411,7 +1440,14 @@ def test_a_pinned_elimination_is_still_arithmetic_for_the_segment_column_total()
         EQUINOR_AXES,
         CONCEPTS,
     )
-    assert len(out) == 2 and all(f.partition_id == 1 and f.reconciled_to == 148883 for f in out)
+    placed = [f for f in out if f.partition_id > 0]
+    assert len(placed) == 2 and all(f.reconciled_to == 148883 for f in placed)
+    # The elimination is kept as a figure of its own, never a member of the split.
+    [elimination] = [f for f in out if f.partition_id == 0]
+    assert (elimination.member_code, elimination.value) == (
+        "us-gaap:IntersegmentEliminationMember",
+        -42421,
+    )
 
 
 def test_when_nothing_reconciles_the_narrow_derived_total_is_the_target() -> None:

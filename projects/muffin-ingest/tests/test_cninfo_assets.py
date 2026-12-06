@@ -253,7 +253,8 @@ class Cursor:
             ]
         elif "from market.xbrl_concept" in text:
             self.rows = [
-                (c["metric_code"], c["concept"], c["priority"]) for c in VOCABULARY["concepts"]
+                (c["metric_code"], c["concept"], c["priority"], None, None)
+                for c in VOCABULARY["concepts"]
             ]
         elif "from market.segment_member_class" in text:
             self.rows = [(r["member_code"], r["class"]) for r in VOCABULARY["member_roles"]]
