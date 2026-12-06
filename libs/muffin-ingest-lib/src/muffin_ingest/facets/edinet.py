@@ -579,14 +579,16 @@ select distinct on (sf.filer_id) sf.filer_id, f.accession_number
  order by sf.filer_id, f.filing_date desc nulls last, f.accession_number desc
 """
 
-#: The business split served from one report for one year: its placed top-level lines, by metric,
-#: as one of the securities holding the report sees them (they all hold the same rows).
+#: The business split served from one report for one year: its top-level lines in PARTITION 1, which
+#: is the only one `security_segment_current` serves, by metric, as one of the securities holding
+#: the report sees them (they all hold the same rows). Reading every placed partition named 14
+#: reports whose 連結財務諸表計上額 column sits alone in partition 2, a row no page shows.
 SERVED_BUSINESS_SPLIT = """
 select g.metric_code, g.value::float8
   from market.security_segment g
  where g.accession_number = %(acc)s and g.source_code = 'edinet'
    and g.axis = %(axis)s and g.period_type = 'annual' and g.period_ending = %(end)s
-   and g.partition_id > 0 and g.parent_member is null
+   and g.partition_id = 1 and g.parent_member is null
    and g.metric_code in ('revenue', 'total_income')
    and g.security_id = (select f.security_id from market.security_filing f
                          where f.accession_number = %(acc)s
