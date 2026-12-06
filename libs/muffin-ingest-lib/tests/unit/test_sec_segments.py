@@ -295,37 +295,49 @@ def test_segment_rows_carry_the_key_the_filing_and_exact_numbers() -> None:
 
 def test_the_vocabulary_is_read_ordered_and_refuses_an_empty_control_table() -> None:
     axes = [("srt:ProductOrServiceAxis", "product", 100, None)]
-    concepts = [("revenue", "Revenues", 100)]
+    concepts = [("revenue", "Revenues", 100, None, None)]
     roles = [("us-gaap:AllOtherSegmentsMember", "residual")]
-    fallback = [("revenue", "RevenuesNetOfInterestExpense", 60)]
-    conn = Conn(axes, concepts, fallback, roles, [(20,)])
+    fallback = [
+        ("revenue", "RevenuesNetOfInterestExpense", 60, None, None),
+        ("total_income", "GrossProfit", 61, 6000, 6099),
+    ]
+    places = [("country:US",), ("srt:EuropeMember",)]
+    conn = Conn(axes, concepts, fallback, places, roles, [(20,)])
     got = segments.vocabulary(conn, "dart")
     assert got.parser_version == 20
     assert got.axes[0].axis == "srt:ProductOrServiceAxis" and got.axes[0].required_member is None
     assert got.concepts[0].concept == "Revenues" and got.roles[0].role == "residual"
     # THE GLOBAL CONCEPTS PLUS THIS REGULATOR'S OWN NON-FALLBACK ROWS; its fallback rows apart.
     metrics = list(segments.SEGMENT_METRICS)
-    assert conn.calls[1][1] == (metrics, "dart", metrics)
+    assert "total_income" in metrics
+    assert conn.calls[1][1] == (metrics, "dart", metrics, "dart", metrics)
     assert "from market.segment_total_concept where regulator = %s" in conn.calls[1][0]
     assert "and not fallback" in conn.calls[1][0]
-    assert conn.calls[2][1] == ("dart", metrics) and conn.calls[2][0].endswith(
-        "and fallback order by metric_code, concept"
-    )
-    assert [c.concept for c in got.fallback_concepts] == ["RevenuesNetOfInterestExpense"]
+    # AN INDUSTRY-SCOPED ROW IS NEVER MERGED INTO THE UNSCOPED ONES, which would lose its scope.
+    assert "and sic_from is null" in conn.calls[1][0]
+    assert "and sic_from is not null" in conn.calls[1][0]
+    assert conn.calls[2][1] == ("dart", metrics) and "and fallback order by" in conn.calls[2][0]
+    assert [c.concept for c in got.fallback_concepts] == [
+        "RevenuesNetOfInterestExpense",
+        "GrossProfit",
+    ]
+    assert got.fallback_concepts[1].sic_from == 6000 and got.fallback_concepts[1].sic_to == 6099
     assert all(c.concept != "RevenuesNetOfInterestExpense" for c in got.concepts)
-    assert conn.calls[4] == (
+    assert "where kind = 'geography'" in conn.calls[3][0]
+    assert got.geography == frozenset({"country:US", "srt:EuropeMember"})
+    assert conn.calls[5] == (
         "select version from market.segment_parser where regulator = %s",
         ("dart",),
     )
-    assert all("order by" in sql for sql, _ in conn.calls[:4])
+    assert all("order by" in sql for sql, _ in conn.calls[:5])
 
     with pytest.raises(segments.VocabularyEmpty, match="segment_axis"):
-        segments.vocabulary(Conn([], concepts, [], roles, [(20,)]), "sec")
+        segments.vocabulary(Conn([], concepts, [], [], roles, [(20,)]), "sec")
     with pytest.raises(segments.VocabularyEmpty, match="xbrl_concept"):
-        segments.vocabulary(Conn(axes, [], [], roles, [(20,)]), "sec")
+        segments.vocabulary(Conn(axes, [], [], [], roles, [(20,)]), "sec")
     # A REGULATOR WITH NO PARSER ROW IS REFUSED, never stamped with a made-up version.
     with pytest.raises(segments.VocabularyEmpty, match="no row for edinet"):
-        segments.vocabulary(Conn(axes, concepts, [], [], []), "edinet")
+        segments.vocabulary(Conn(axes, concepts, [], [], [], []), "edinet")
 
 
 def test_two_regulators_reads_what_it_found_and_an_empty_answer() -> None:

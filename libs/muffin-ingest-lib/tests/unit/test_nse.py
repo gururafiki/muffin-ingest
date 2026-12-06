@@ -58,15 +58,20 @@ def test_a_consolidated_instance_parses_to_the_rows_the_edge_produced(
     label: str, body: bytes
 ) -> None:
     expected = json.loads((FIXTURES / "nse" / f"expected_{label}.json").read_bytes())
-    assert expected["columns"] == list(segments.SegmentFact.__dataclass_fields__)
+    fields = list(segments.SegmentFact.__dataclass_fields__)
+    assert expected["columns"] == fields[: fields.index("qualifiers")]
 
     normalised = fn.normalise(segments.text_of(body))
     facts = segments.segment_facts_from(normalised.xml, AXES, CONCEPTS, ROLES)
 
     assert (normalised.named, normalised.annualised) == (expected["named"], expected["annualised"])
     # The same rows in the same order: the writer keeps the LAST row per key, so order is an answer.
-    assert [list(astuple(f)) for f in facts] == expected["rows"]
-    assert len(facts) == 25 and all(f.partition_id > 0 for f in facts)
+    # Every figure is kept since 2026-12-06, after the edge's rows and never placed.
+    edge = facts[: len(expected["rows"])]
+    width = len(expected["columns"])
+    assert [list(astuple(f))[:width] for f in edge] == expected["rows"]
+    assert len(edge) == 25 and all(f.partition_id > 0 and not f.qualifiers for f in edge)
+    assert all(f.partition_id == 0 for f in facts[len(edge) :])
 
 
 def test_the_year_is_told_from_the_quarter_by_the_context_id() -> None:

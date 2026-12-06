@@ -39,7 +39,12 @@ from tests import FIXTURES
 GOLDEN = FIXTURES / "segments"
 VOCABULARY = json.loads((GOLDEN / "vocabulary.json").read_bytes())
 AAPL_INSTANCE = gzip.decompress((GOLDEN / "sec_aapl_10q_2026q3.xml.gz").read_bytes())
-AAPL_ROWS = len(json.loads((GOLDEN / "expected_aapl_10q_2026q3.json").read_bytes())["rows"])
+#: The edge's rows plus the figures kept beside them since 2026-12-06 (corporate non-segment
+#: operating income, both years: `test_segments_golden.KEPT`).
+AAPL_KEPT = 2
+AAPL_ROWS = (
+    len(json.loads((GOLDEN / "expected_aapl_10q_2026q3.json").read_bytes())["rows"]) + AAPL_KEPT
+)
 
 AAPL, TSM = 320193, 1046179
 K_AAPL, K_TSM = cik_key(AAPL), cik_key(TSM)
@@ -108,7 +113,7 @@ CALLS: list[tuple[str, Any]] = []
 #: An accession whose rows the database refuses, as a bad date or an unknown metric would be.
 POISON: set[str] = set()
 #: Per security, the segment keys a NEWER filing holds:
-#: (axis, member_code, parent_key, metric_code, period_type, period_ending).
+#: (axis, member_code, parent_key, metric_code, period_type, period_ending, qualifiers).
 NEWER: dict[str, set[tuple[str, ...]]] = {}
 
 
@@ -169,7 +174,8 @@ class Cursor:
             ]
         elif "from market.xbrl_concept" in text:
             self.rows = [
-                (c["metric_code"], c["concept"], c["priority"]) for c in VOCABULARY["concepts"]
+                (c["metric_code"], c["concept"], c["priority"], None, None)
+                for c in VOCABULARY["concepts"]
             ]
         elif "from market.segment_member_class" in text:
             self.rows = [(r["member_code"], r["class"]) for r in VOCABULARY["member_roles"]]
@@ -334,6 +340,10 @@ def test_a_due_filing_is_fetched_once_written_for_each_share_class_and_marked(
 
     inserts = writes("insert into market.security_segment")
     assert len(inserts) == 2, "one statement per security"
+    # THE FILER'S INDUSTRY IS READ, so a concept scoped to one (Santander's segment GrossProfit is
+    # a bank's total income) reaches only the filers inside it.
+    [sic_query] = [p for sql, p in CALLS if "sic ~ '^[0-9]{1,4}$'" in sql]
+    assert sorted(sic_query[0]) == sorted([AAPL, TSM])
     sql, params = inserts[0]
     # THE CONSTRAINT, NOT ITS COLUMNS: a column list stops matching any index the moment the key
     # gains `qualifiers`, so the writer would fail between that deploy and the next roll.
@@ -441,7 +451,7 @@ def test_a_filing_read_again_never_takes_a_period_a_newer_filing_holds(
     columns = golden["columns"]
     restated: set[tuple[str, ...]] = {
         tuple(str(v) for v in (r["axis"], r["member_code"], r["parent_member"] or "",
-                               r["metric_code"], r["period_type"], r["period_ending"]))
+                               r["metric_code"], r["period_type"], r["period_ending"], ""))
         for r in (dict(zip(columns, row, strict=True)) for row in golden["rows"])
         if r["period_ending"] == "2025-06-28"
     }  # fmt: skip
