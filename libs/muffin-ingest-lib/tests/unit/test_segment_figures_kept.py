@@ -108,43 +108,82 @@ def test_a_split_mixing_countries_with_business_lines_gives_way_to_the_lines_tha
     assert (ITEMS, "san:AdjustmentDueToPolandDisposalMember", None, "", 3720) in kept(out)
 
 
-def test_a_country_split_replaces_a_mixture_when_only_the_countries_reconcile() -> None:
+def test_a_country_split_replaces_a_mixture_when_only_the_countries_state_the_total() -> None:
     out = segment_facts_from(
         instance(
             [
-                fact(REV, 100),
-                fact(REV, 70, {BIZ: "country:US"}),
-                fact(REV, 30, {BIZ: "country:GB"}),
-                fact(REV, 45, {BIZ: "x:AMember"}),
-                fact(REV, 25, {BIZ: "x:BMember"}),
+                fact(REV, 1_000_000),
+                fact(REV, 700_000, {BIZ: "country:US"}),
+                fact(REV, 300_000, {BIZ: "country:GB"}),
+                fact(REV, 450_000, {BIZ: "x:AMember"}),
+                fact(REV, 253_000, {BIZ: "x:BMember"}),
             ]
         ),
         AXES,
         CONCEPTS,
     )
-    # {GB, A, B} also sums to 100 and is the larger subset; only the countries alone do.
-    assert placed(out) == {"country:US": 70, "country:GB": 30}
+    # {GB, A, B} is the larger subset and 0.3% off; the countries alone state 1,000 exactly.
+    assert placed(out) == {"country:US": 700_000, "country:GB": 300_000}
 
 
-def test_a_tie_between_the_two_kinds_goes_to_the_business_lines() -> None:
+def test_an_exact_mixture_is_the_filer_s_own_split_and_stands() -> None:
+    # Grainger Q2 2018, its real figures (USD m): the reportable segments are U.S., Canada and
+    # Other businesses, and the filing also tags their "U.S. and Canada" subtotal on the same axis.
+    # The business-line subset {U.S. and Canada, Other} also states the total exactly.
     out = segment_facts_from(
         instance(
             [
-                fact(REV, 100),
-                fact(REV, 60, {BIZ: "country:US"}),
-                fact(REV, 40, {BIZ: "country:GB"}),
-                fact(REV, 70, {BIZ: "x:AMember"}),
-                fact(REV, 30, {BIZ: "x:BMember"}),
-                fact(REV, 30, {BIZ: "x:CMember"}),
+                fact(REV, 2974),
+                fact(REV, 2175, {BIZ: "country:US"}),
+                fact(REV, 177, {BIZ: "country:CA"}),
+                fact(REV, 622, {BIZ: "gww:OtherBusinessesMember"}),
+                fact(REV, 2352, {BIZ: "gww:UnitedStatesAndCanadaSegmentsMember"}),
             ]
         ),
         AXES,
         CONCEPTS,
     )
-    # {GB, B, C} is the largest subset and mixes; the countries and the lines each reconcile in two.
-    lines = placed(out)
-    assert len(lines) == 2 and not any(m.startswith("country:") for m in lines)
-    assert sum(lines.values()) == 100
+    assert placed(out) == {"country:US": 2175, "country:CA": 177, "gww:OtherBusinessesMember": 622}
+
+
+def test_business_lines_come_first_when_both_kinds_state_the_total() -> None:
+    out = segment_facts_from(
+        instance(
+            [
+                fact(REV, 1_000_000),
+                fact(REV, 450_000, {BIZ: "country:US"}),
+                fact(REV, 300_000, {BIZ: "country:GB"}),
+                fact(REV, 250_000, {BIZ: "country:FR"}),
+                fact(REV, 700_000, {BIZ: "x:AMember"}),
+                fact(REV, 300_000, {BIZ: "x:BMember"}),
+                fact(REV, 254_000, {BIZ: "x:CMember"}),
+                fact(REV, 148_000, {BIZ: "x:DMember"}),
+            ]
+        ),
+        AXES,
+        CONCEPTS,
+    )
+    # {GB, FR, B, D} is the largest subset, mixed and 0.2% off. The countries state the total
+    # exactly in three members and the lines in two: the lines, which the axis is for, win.
+    assert placed(out) == {"x:AMember": 700_000, "x:BMember": 300_000}
+
+
+def test_a_one_kind_subset_within_tolerance_but_not_exact_replaces_nothing() -> None:
+    out = segment_facts_from(
+        instance(
+            [
+                fact(REV, 1_000_000),
+                fact(REV, 500_000, {BIZ: "country:US"}),
+                fact(REV, 300_000, {BIZ: "x:AMember"}),
+                fact(REV, 203_000, {BIZ: "x:BMember"}),
+                fact(REV, 699_000, {BIZ: "x:CMember"}),
+            ]
+        ),
+        AXES,
+        CONCEPTS,
+    )
+    # {US, A, B} is 0.3% off and mixed; {A, C} is 0.1% off and of one kind, but not exact.
+    assert placed(out) == {"country:US": 500_000, "x:AMember": 300_000, "x:BMember": 203_000}
 
 
 def on_business_axis(dims: dict[str, str]) -> dict[str, str]:
@@ -155,20 +194,22 @@ def on_business_axis(dims: dict[str, str]) -> dict[str, str]:
 
 def test_a_resolved_place_counts_as_a_place_and_a_geography_axis_is_left_alone() -> None:
     facts = [
-        fact(REV, 100),
-        fact(REV, 50, {GEO: "country:US"}),
-        fact(REV, 30, {GEO: "x:EuropeMember"}),
-        fact(REV, 20, {GEO: "x:AsiaMember"}),
-        fact(REV, 50, {GEO: "us-gaap:NonUsMember"}),
+        fact(REV, 1_000_000),
+        fact(REV, 500_000, {GEO: "country:US"}),
+        fact(REV, 300_000, {GEO: "x:EuropeMember"}),
+        fact(REV, 203_000, {GEO: "x:AsiaMember"}),
+        fact(REV, 500_000, {GEO: "us-gaap:NonUsMember"}),
     ]
     axes = [*AXES, AxisSpec(GEO, "geography", 80)]
     # ON A GEOGRAPHY AXIS EVERY MEMBER IS A PLACE, resolved or not: the regional split stands.
     out = segment_facts_from(instance(facts), axes, CONCEPTS, geography={"us-gaap:NonUsMember"})
-    assert placed(out) == {"country:US": 50, "x:EuropeMember": 30, "x:AsiaMember": 20}
-    # On a business axis the same members DO mix two kinds, and the resolved places reconcile.
+    regions = {"country:US": 500_000, "x:EuropeMember": 300_000, "x:AsiaMember": 203_000}
+    assert placed(out) == regions
+    # On a business axis the same members DO mix two kinds, the mixture misses by 0.3%, and the
+    # resolved places state the total exactly.
     business = [{**f, "dims": on_business_axis(f["dims"])} for f in facts]
     out = segment_facts_from(instance(business), AXES, CONCEPTS, geography={"us-gaap:NonUsMember"})
-    assert placed(out) == {"country:US": 50, "us-gaap:NonUsMember": 50}
+    assert placed(out) == {"country:US": 500_000, "us-gaap:NonUsMember": 500_000}
 
 
 # ── What the parser used to drop ────────────────────────────────────────────────────────────────

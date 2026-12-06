@@ -526,8 +526,8 @@ def segment_facts_from(
         other is kept under its qualifiers.
 
     `geography` names the members that are places (`segment_member` rows of kind geography; a
-    `country:` member always is). A split that mixes places with business lines on one axis is
-    replaced by a one-kind subset when one also reconciles (`_one_kind`).
+    `country:` member always is). A split that mixes places with business lines on one axis and
+    misses its total is replaced by a one-kind subset that states it exactly (`_one_kind`).
     """
     axes = list(axes)
     concepts = list(concepts)
@@ -923,9 +923,8 @@ def _fact_key(f: SegmentFact) -> tuple[str, ...]:
     )
 
 
-#: How close a one-kind subset must come to count as the filing's own split before the usual half
-#: percent is tried: a hundredth of a percent, the rounding of a table stated in units
-#: (`cn_pdf.TOLERANCE_FRACTION`).
+#: How close a split must come to state its total exactly, for `_one_kind`: a hundredth of a
+#: percent, the rounding of a table stated in units (`cn_pdf.TOLERANCE_FRACTION`).
 ONE_KIND_EXACT = 0.0001
 
 
@@ -939,37 +938,41 @@ def _one_kind(
     placement: dict[str, int],
     places: Collection[str],
 ) -> dict[str, int]:
-    """A split mixing places with business lines, replaced by a one-kind subset that reconciles.
+    """A split mixing places with business lines that misses its total, replaced by a one-kind
+    subset that states it exactly.
 
     Santander FY2025 tags its countries and its business lines on one axis. The six business lines
     sum EXACTLY to the 62,390 m it states, while the largest subset within tolerance is a mixture
     of seven countries, five business lines and three others, 0.27% off: a split no filing made.
-    When the first partition mixes the two kinds and a subset of one kind alone reconciles, that
-    subset is the split; the kind placing more members wins, business lines on a tie. A split of
-    one kind, or a mixture no single kind can replace, is returned as it was.
+
+    AN EXACT MIXTURE IS THE FILER'S OWN SPLIT, and stands. Measured over every held SEC instance
+    (2026-12-06), the first version of this rule changed 42 filings, 35 of them by replacing an
+    exact mixture: Grainger's reportable segments (U.S., Canada and Other businesses, the first two
+    resolving to countries) became "U.S. and Canada" and Other, and Hyster-Yale's regional
+    segments became its business lines. Only a mixture that misses is in doubt.
+
+    EXACT ONLY, AND BUSINESS LINES FIRST. Within half a percent a subset of one kind can reconcile
+    by accident (ConocoPhillips' Lower 48 without Alaska), so the replacement must state the total
+    to a hundredth of a percent. On a non-geography axis a business-line split is the one the axis
+    is for, and the one other metrics follow: Zebra's two segments carry its operating income, while
+    its four regions, also exact, carry revenue alone. Places are tried only when no business-line
+    subset is exact.
     """
     first = [c for c in cands if placement.get(c.member_code) == 1]
     if len({_is_place(c.member_code, places) for c in first}) < 2:
         return placement
-    best: tuple[int, dict[str, int]] | None = None
+    if abs(_add_up(c.value for c in first) - target) <= _tolerance(target, ONE_KIND_EXACT):
+        return placement
     for geo in (False, True):
         members = [
             (c.member_code, c.value) for c in cands if _is_place(c.member_code, places) == geo
         ]
         if len(members) < 2:
             continue
-        # EXACT FIRST. Within the business lines alone the search still prefers more members within
-        # half a percent: Santander's seven-member 62,135 m (Digital Consumer Bank Europe counted
-        # inside Digital Consumer Bank) beats the six lines that state 62,390 m exactly.
         found = assign_partitions(members, target, ONE_KIND_EXACT)
-        if sum(1 for p in found.values() if p == 1) < 2:
-            found = assign_partitions(members, target)
-        placed = sum(1 for p in found.values() if p == 1)
-        if placed >= 2 and (best is None or placed > best[0]):
-            best = (placed, found)
-    if best is None:
-        return placement
-    return {c.member_code: best[1].get(c.member_code, 0) for c in cands}
+        if sum(1 for p in found.values() if p == 1) >= 2:
+            return {c.member_code: found.get(c.member_code, 0) for c in cands}
+    return placement
 
 
 def _marginals(unique: Sequence[_Candidate]) -> list[_Candidate]:
