@@ -17,7 +17,10 @@ from dagster._core.storage.tags import (
 )
 from muffin_ingest.facets import edinet as fe
 
-from muffin_ingest_dagster.defs.edinet.checks import every_edinet_report_was_read
+from muffin_ingest_dagster.defs.edinet.checks import (
+    every_edinet_report_was_read,
+    tagged_business_splits_agree,
+)
 from muffin_ingest_dagster.defs.edinet.core import (
     edinet_document,
     edinet_segment,
@@ -70,9 +73,10 @@ edinet_segments_job = dg.define_asset_job(
 #: check on `edinet_segment` it otherwise ran only when the sensor's runs materialised that asset,
 #: and from 2026-11-30 to 12-04 the sensor launched nothing (a history over the cap), so the check
 #: last evaluated while the stranded reports were under its threshold and stayed green.
+#: The tagged-split check rides along: a seventh of the grid's newest archives, 32 s (2026-12-06).
 edinet_read_check_job = dg.define_asset_job(
     EDINET_READ_CHECK_JOB,
-    selection=dg.AssetSelection.checks(every_edinet_report_was_read),
+    selection=dg.AssetSelection.checks(every_edinet_report_was_read, tagged_business_splits_agree),
     run_tags=SHORT_RUN,
 )
 
@@ -82,7 +86,7 @@ edinet_read_check_job = dg.define_asset_job(
     cron_schedule="10 16 * * *",
     execution_timezone="UTC",
     default_status=dg.DefaultScheduleStatus.RUNNING,
-    description="Japan's read check, daily 16:10 UTC, after the day lists are filed.",
+    description="Japan's read check and tagged-split check, daily 16:10 UTC.",
 )
 def edinet_read_check_daily(context: dg.ScheduleEvaluationContext) -> dg.RunRequest:
     return dg.RunRequest(run_key=context.scheduled_execution_time.date().isoformat())
