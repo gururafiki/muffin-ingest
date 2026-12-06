@@ -24,6 +24,7 @@ from dagster._core.storage.tags import (
     ASSET_PARTITION_RANGE_END_TAG,
     ASSET_PARTITION_RANGE_START_TAG,
     MAX_RUNTIME_SECONDS_TAG,
+    PRIORITY_TAG,
 )
 from muffin_ingest.facets import sec_segments, segments
 from muffin_ingest.providers import sec_edgar
@@ -33,6 +34,7 @@ from muffin_ingest_dagster.defs.sec.partitions import FILERS_PER_RUN, SEC_FILER_
 from muffin_ingest_dagster.defs.segments import automation, checks, core, raw
 from muffin_ingest_dagster.lib import runtime
 from muffin_ingest_dagster.lib.io_managers import ParquetIOManager, RawStore
+from muffin_ingest_dagster.lib.priority import FLOOR_LANE
 from muffin_ingest_dagster.lib.resources import Postgres
 from tests import FIXTURES
 
@@ -606,6 +608,8 @@ def test_the_sensor_requests_each_chunk_holding_a_due_filer_once() -> None:
         r.tags[MAX_RUNTIME_SECONDS_TAG] == runtime.SEC_RUN[MAX_RUNTIME_SECONDS_TAG]
         for r in requests
     )
+    # A day's filings are not history: they keep the default priority.
+    assert all(PRIORITY_TAG not in r.tags for r in requests)
     # The next wave may ask for the same chunk again: its key carries the wave.
     again = _sensor(instance, cursor="1")
     assert isinstance(again, dg.SensorResult)
@@ -666,6 +670,8 @@ def test_above_the_bound_the_sensor_still_asks_for_the_filers_with_a_recent_fili
     assert isinstance(result, dg.SensorResult)
     requests = result.run_requests or []
     assert [r.run_key for r in requests] == [f"1:{grid[0]}"], "only the chunk with a new filing"
+    # Mostly history, so it yields to every scheduled lane.
+    assert all(r.tags.get(PRIORITY_TAG) == FLOOR_LANE[PRIORITY_TAG] for r in requests)
 
     # A filing filed exactly `RECENT_DAYS` ago still counts; one day older does not.
     edge = (date.today() - timedelta(days=sec_segments.RECENT_DAYS)).isoformat()

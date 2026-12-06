@@ -151,6 +151,14 @@ def sec_instances_due(
         )
         due = recent
         filings = sum(d.filings for d in due.values())
+        # A HISTORY WAVE YIELDS TO EVERY SCHEDULED LANE. Each run reads whatever else of its filers
+        # is due, up to its byte budget, so above the bound a run is mostly history. At priority 0
+        # it ties with `nightly_prices`, and the coordinator then starts them in creation order:
+        # the first wave after SEC's parser went to 21 (2026-12-06, 58 runs at 20:30, up to 900 s
+        # of stage 1 each, all holding `sql`) would have kept the price night queued past dawn.
+        priority = FLOOR_LANE
+    else:
+        priority = {}
     grid = context.instance.get_dynamic_partitions(SEC_FILER_PARTITION)
     chunks = chunks_due(grid, due)
     wave = int(context.cursor or 0) + 1
@@ -165,6 +173,7 @@ def sec_instances_due(
                     ASSET_PARTITION_RANGE_START_TAG: keys[0],
                     ASSET_PARTITION_RANGE_END_TAG: keys[-1],
                     **SEC_RUN,
+                    **priority,
                 },
             )
             for keys in chunks
