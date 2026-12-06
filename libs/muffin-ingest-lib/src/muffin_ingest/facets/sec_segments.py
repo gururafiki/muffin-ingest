@@ -24,10 +24,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import UTC, date
 from typing import Any, get_args
 
 from muffin_ingest.facets import segments
+from muffin_ingest.providers.documents import Document
 from muffin_ingest.providers.sec_edgar import InstanceFetch, InstanceOutcome
 
 REGULATOR = "sec"
@@ -203,7 +204,11 @@ def unread(conn: Any, days: int) -> Unread:
 #:                  then found under the filer the HTML index names);
 #:   `http_status`  200 or 404, which the body does not say;
 #:   `outcome`      how the fetch ENDED (`answered`, `absent`, `too_large`), on every row of it. A
-#:                  refusal by size leaves no instance body to tell it from an absence.
+#:                  refusal by size leaves no instance body to tell it from an absence. A server
+#:                  error's row is `server_error`, which no finished fetch ever is.
+#:
+#: A SERVER ERROR IS KEPT PER DAY: its `document` is `server_error@<yyyy-mm-dd>` (UTC), so the merge
+#: keeps one row per day and the days a filing failed can be counted (`server_error_days`).
 CONTEXT_COLUMNS = ("accession", "document", "http_status", "outcome")
 
 #: The key a filer's file is merged on: a re-fetch replaces the same document of the same filing.
@@ -225,6 +230,50 @@ def raw_rows(fetch: InstanceFetch, *, accession: str, run_id: str) -> list[dict[
         }
         for kind, answer in fetch.answers
     ]
+
+
+#: The document kind of a 5xx SEC answered for one of a filing's documents, before its day.
+SERVER_ERROR = "server_error"
+
+#: A FILING IS UNREACHABLE AFTER A SERVER ERROR ON THIS MANY SEPARATE DAYS (UTC), and is then
+#: stamped read with no rows: CNINFO's rule (2026-12-04), taken for SEC by the user on 2026-12-06.
+#: Measured that evening, the first three runs after SEC's parser went to 21 each stopped at their
+#: first 504; two of the three documents answered when asked again, while Flowserve's `index.json`
+#: for 0000030625-20-000100 drew SEC's own 504 every time. Separate days, not attempts, so one bad
+#: hour cannot mark a filing.
+DEAD_AFTER_DAYS = 3
+
+
+def error_row(document: Document, status: int, *, accession: str, run_id: str) -> dict[str, Any]:
+    """The 5xx one of a filing's documents answered, whole, filed under that UTC day."""
+    day = document.fetched_at.astimezone(UTC).date().isoformat()
+    return {
+        **document.as_row(run_id),
+        "accession": accession,
+        "document": f"{SERVER_ERROR}@{day}",
+        "http_status": status,
+        "outcome": SERVER_ERROR,
+    }
+
+
+def _error_rows(rows: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    return [r for r in rows if str(r.get("document") or "").startswith(f"{SERVER_ERROR}@")]
+
+
+def server_error_days(rows: Sequence[Mapping[str, Any]]) -> list[str]:
+    """One filing's stored rows -> the UTC days SEC answered a server error for it, oldest first."""
+    return sorted({str(r["document"]).split("@", 1)[1] for r in _error_rows(rows)})
+
+
+def last_server_error(rows: Sequence[Mapping[str, Any]]) -> str | None:
+    """When the newest server error for one filing was fetched."""
+    at = [str(r["fetched_at"]) for r in _error_rows(rows) if r.get("fetched_at") is not None]
+    return max(at) if at else None
+
+
+def is_dead(rows: Sequence[Mapping[str, Any]]) -> bool:
+    """A filing SEC answered with a server error on `DEAD_AFTER_DAYS` separate days."""
+    return len(server_error_days(rows)) >= DEAD_AFTER_DAYS
 
 
 @dataclass(frozen=True)

@@ -44,9 +44,11 @@ from muffin_ingest_dagster.lib.resources import Postgres
 #:   `read`         its instance was parsed, its rows written, and it was marked;
 #:   `no_instance`  SEC holds no instance for it: marked, nothing written or retracted;
 #:   `too_large`    its instance is over the size gate: marked, nothing written or retracted;
+#:   `unreachable`  SEC answered a server error for it on `sec_segments.DEAD_AFTER_DAYS` separate
+#:                  days: marked, nothing written or retracted;
 #:   `not_held`     stage 1 has not fetched it (refused, or not asked yet): left due;
 #:   `failed`       the parse or the write raised: rolled back and left due.
-SEGMENT_OUTCOMES = ("read", "no_instance", "too_large", "not_held", "failed")
+SEGMENT_OUTCOMES = ("read", "no_instance", "too_large", "unreachable", "not_held", "failed")
 
 #: The columns that say what a filer's file holds, without a document's body.
 _LIGHT = ("accession", "document", "outcome", "fetched_at", "run_id")
@@ -120,13 +122,27 @@ def sec_segment(
         with postgres.connect() as conn:
             for filing in filings:
                 stats["filings"] += 1
-                held = sec_segments.finished(light[key].get(filing.accession, []))
-                if held is None:
+                stored = light[key].get(filing.accession, [])
+                held = sec_segments.finished(stored)
+                unreachable = held is None and sec_segments.is_dead(stored)
+                if held is None and not unreachable:
                     stats["not_held"] += 1
                     continue
+                if unreachable:
+                    context.log.warning(
+                        "filing %s of %s unreachable: server errors on %s",
+                        filing.accession,
+                        key,
+                        ", ".join(sec_segments.server_error_days(stored)),
+                    )
+                as_of = (
+                    held.fetched_at
+                    if held is not None
+                    else sec_segments.last_server_error(stored) or ""
+                )
                 facts: list[segments.SegmentFact] | None = None
                 try:
-                    if held.outcome == "answered":
+                    if held is not None and held.outcome == "answered":
                         # ONE FILING'S DOCUMENTS AT A TIME: a filer's file holds every instance
                         # fetched for it, and Principal Financial's 21 hold 413 MB, which read at
                         # once OOM-killed this step on 2026-11-14 (`row_group_rows` on stage 1).
@@ -148,7 +164,7 @@ def sec_segment(
                             filed=filing.filing_date,
                             facts=facts,
                             source=sec_segments.SOURCE,
-                            as_of=held.fetched_at,
+                            as_of=as_of,
                             known_currencies=known,
                             parser_version=vocabulary.parser_version,
                         )
@@ -160,7 +176,9 @@ def sec_segment(
                     context.log.error("filing %s of %s failed: %s", filing.accession, key, exc)
                     continue
                 stats.update(written)
-                if facts is None:
+                if held is None:
+                    stats["unreachable"] += 1
+                elif facts is None:
                     stats["no_instance" if held.outcome == "absent" else "too_large"] += 1
                 else:
                     stats["read"] += 1

@@ -478,7 +478,7 @@ def test_a_refusal_stops_the_run_files_nothing_and_leaves_every_filing_due(
     tmp_path: Path, sec: Sec
 ) -> None:
     FILINGS.append(filing(TSM, TSM_20F, "2026-04-16", "s-tsm"))
-    sec.answers[sec_edgar.filing_index_url(AAPL, Q3)] = sec_edgar.SecRefused(503, "index.json")
+    sec.answers[sec_edgar.filing_index_url(AAPL, Q3)] = sec_edgar.SecRefused(429, "index.json")
     result = run(tmp_path, instance_with(K_AAPL, K_TSM), [K_AAPL, K_TSM])
     assert result.success
 
@@ -490,6 +490,90 @@ def test_a_refusal_stops_the_run_files_nothing_and_leaves_every_filing_due(
     assert (s["filings"], s["not_held"], s["stamped"]) == (2, 2, 0)
     assert writes() == []
     assert marks(Q3) == {"s-a1": None, "s-a2": None}, "a refusal marks nothing as read"
+
+
+def server_error(url: str, status: int = 504, *, day: str | None = None) -> sec_edgar.SecRefused:
+    """SEC's own 5xx for one document, carrying its answer as `fetch` does."""
+    at = datetime.fromisoformat(f"{day}T12:00:00+00:00") if day else datetime.now(UTC)
+    page = b"<html><head><title>504 Gateway Time-out</title></head></html>"
+    return sec_edgar.SecRefused(
+        status, url, Document(url=url, body=page, content_type="text/html", fetched_at=at)
+    )
+
+
+def test_a_server_error_on_one_filing_is_kept_and_the_run_goes_on(tmp_path: Path, sec: Sec) -> None:
+    """CNINFO's rule, taken for SEC on 2026-12-06: one document's 5xx is SEC failing that document,
+    not refusing us, so the filings after it are still asked."""
+    FILINGS.append(filing(TSM, TSM_20F, "2026-04-16", "s-tsm"))
+    url = sec_edgar.filing_index_url(AAPL, Q3)
+    sec.answers[url] = server_error(url)
+    sec.filing(TSM, TSM_20F)
+    result = run(tmp_path, instance_with(K_AAPL, K_TSM), [K_AAPL, K_TSM])
+    assert result.success
+
+    m = meta(result, "raw_sec_instance")
+    assert (m["instance_server_error"], m["instance_answered"], m["instance_unasked"]) == (1, 1, 0)
+    assert outcomes(m) == m["named"] == 2
+    today = datetime.now(UTC).date().isoformat()
+    [error] = stored(tmp_path, K_AAPL)
+    assert (error["document"], error["outcome"], error["http_status"]) == (
+        f"server_error@{today}",
+        "server_error",
+        504,
+    )
+    assert error["accession"] == Q3 and b"504" in error["body"], "the answer is kept whole"
+    s = meta(result, "sec_segment")
+    assert (s["read"], s["not_held"], s["unreachable"]) == (1, 1, 0)
+    assert marks(Q3) == {"s-a1": None, "s-a2": None}, "one day's error leaves the filing due"
+    assert marks(TSM_20F) == {"s-tsm": 20}
+
+
+def test_three_server_errors_in_a_row_stop_the_run(tmp_path: Path, sec: Sec) -> None:
+    accessions = [f"0000320193-26-00003{n}" for n in range(4)]
+    FILINGS[:] = [filing(AAPL, a, f"2026-0{n + 1}-15", "s-a1") for n, a in enumerate(accessions)]
+    for accession in accessions:
+        url = sec_edgar.filing_index_url(AAPL, accession)
+        sec.answers[url] = server_error(url, 503)
+    result = run(tmp_path, instance_with(K_AAPL), [K_AAPL])
+    m = meta(result, "raw_sec_instance")
+    assert (m["instance_server_error"], m["instance_unasked"]) == (3, 1)
+    assert outcomes(m) == m["named"] == 4 and len(sec.calls) == 3
+
+
+def test_an_answer_between_server_errors_resets_the_count(tmp_path: Path, sec: Sec) -> None:
+    accessions = [f"0000320193-26-00003{n}" for n in range(5)]
+    FILINGS[:] = [filing(AAPL, a, f"2026-0{n + 1}-15", "s-a1") for n, a in enumerate(accessions)]
+    for n, accession in enumerate(accessions):
+        url = sec_edgar.filing_index_url(AAPL, accession)
+        if n == 2:
+            sec.no_instance(AAPL, accession)
+        else:
+            sec.answers[url] = server_error(url)
+    m = meta(run(tmp_path, instance_with(K_AAPL), [K_AAPL]), "raw_sec_instance")
+    assert (m["instance_server_error"], m["instance_absent"], m["instance_unasked"]) == (4, 1, 0)
+
+
+def test_a_filing_that_failed_on_three_separate_days_is_stamped_unreachable(
+    tmp_path: Path, sec: Sec
+) -> None:
+    """Stamped read with nothing written or retracted, so the check can pass and the next visit
+    no longer asks. Days, not attempts: three errors on one day mark nothing."""
+    url = sec_edgar.filing_index_url(AAPL, Q3)
+    instance = instance_with(K_AAPL)
+    for day in ("2026-12-04", "2026-12-04", "2026-12-05"):
+        sec.answers[url] = server_error(url, day=day)
+        s = meta(run(tmp_path, instance, [K_AAPL]), "sec_segment")
+        assert (s["unreachable"], s["not_held"]) == (0, 1), f"not dead after {day}"
+    assert marks(Q3) == {"s-a1": None, "s-a2": None}
+
+    sec.answers[url] = server_error(url, day="2026-12-06")
+    s = meta(run(tmp_path, instance, [K_AAPL]), "sec_segment")
+    assert (s["unreachable"], s["not_held"], s["read"]) == (1, 0, 0)
+    assert s["outcomes"] == s["filings"] == 1
+    assert marks(Q3) == {"s-a1": 20, "s-a2": 20}
+    assert writes("market.security_segment") == [], "nothing written, nothing retracted"
+    days = sorted(r["document"] for r in stored(tmp_path, K_AAPL))
+    assert days == [f"server_error@2026-12-0{d}" for d in (4, 5, 6)], "one row per day"
 
 
 def test_three_transport_failures_before_any_answer_stop_the_run(tmp_path: Path, sec: Sec) -> None:

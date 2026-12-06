@@ -128,6 +128,13 @@ def test_a_refusal_raises_and_is_never_an_absence(status: int) -> None:
     with _sec({"/a": status}, []), pytest.raises(sec_edgar.SecRefused) as raised:
         sec_edgar.fetch("https://data.sec.gov/a", provider="sec-data")
     assert raised.value.status == status
+    # THE ANSWER TRAVELS WITH THE REFUSAL, so a caller keeping a document's 5xx keeps it whole.
+    assert raised.value.document is not None and raised.value.document.body == b"<Error/>"
+    assert raised.value.server_error is (status >= 500)
+    # Bounded reads keep it too: the segment lane fetches instances with `max_bytes`.
+    with _sec({"/a": status}, []), pytest.raises(sec_edgar.SecRefused) as bounded:
+        sec_edgar.fetch("https://data.sec.gov/a", provider="sec-data", max_bytes=1_000)
+    assert bounded.value.document is not None and bounded.value.document.body == b"<Error/>"
 
 
 def test_a_request_with_no_status_is_transport() -> None:
