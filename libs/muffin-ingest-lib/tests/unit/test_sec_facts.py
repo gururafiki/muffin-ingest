@@ -693,3 +693,79 @@ def test_real_filers_computed_quarters_agree_with_the_ones_they_state() -> None:
     assert {f: (s["ytd_agrees"], s["ytd_disagrees"]) for f, s in agrees.items()} == {
         "AAPL": (8, 0), "COST": (2, 0), "VTOL": (22, 0),
     }  # fmt: skip
+
+
+# --- a successor's rows and its predecessor's (muffin-ingest#231) --------------------------------
+
+
+def _row(
+    end: str, period_type: str = "quarter", statement: str = "income", **kw: object
+) -> dict[str, Any]:
+    return {
+        "security_id": "s",
+        "statement": statement,
+        "period_ending": end,
+        "period_type": period_type,
+        "source_code": "sec-xbrl",
+        "data": "{}",
+        **kw,
+    }
+
+
+def _periods(*ends: tuple[str, fiscal.Label]) -> Calendar:
+    """A calendar holding a canonical period of each label ending on each date given."""
+    periods = [
+        Period(
+            1,
+            2000 + n,
+            label,
+            date.fromisoformat(end).replace(day=1),
+            date.fromisoformat(end),
+            True,
+            True,
+        )
+        for n, (end, label) in enumerate(ends)
+    ]
+    regime = fiscal.Regime(1, 12, 31, False, None, date(2000, 12, 31), None, "initial")
+    return Calendar([regime], periods)
+
+
+def test_a_predecessor_adds_rows_and_never_takes_one() -> None:
+    own = sec_facts.Normalised(rows=[_row("2019-03-31"), _row("2019-12-31", "annual")])
+    chained = sec_facts.Normalised(
+        rows=[
+            _row("2017-03-31"),  # before the succession, nothing beside it: kept
+            _row("2019-03-31", data='{"x": 1}'),  # the successor's own period: its row stands
+            _row("2018-12-29"),  # within 20 days of no own quarter: kept
+            _row("2019-04-05", statement="balance"),  # another statement: kept
+            _row("2018-06-30", "half"),  # another type: kept
+            _row("2019-06-30"),  # after the succession: never the chain's
+            _row("2016-09-30"),  # no period to label it: never written
+        ]
+    )
+    calendar = _periods(
+        ("2017-03-31", "Q1"), ("2018-12-31", "Q4"), ("2019-03-31", "Q1"),
+        ("2018-06-30", "H1"), ("2019-06-30", "Q2"),
+    )  # fmt: skip
+    out = sec_facts.with_earlier_rows(own, chained, before=date(2019, 5, 1), calendar=calendar)
+    assert out.rows[:2] == own.rows
+    assert [(r["statement"], r["period_ending"], r["period_type"]) for r in out.rows[2:]] == [
+        ("income", "2017-03-31", "quarter"),
+        ("income", "2018-12-29", "quarter"),
+        ("balance", "2019-04-05", "quarter"),
+        ("income", "2018-06-30", "half"),
+    ]
+    assert out.stats["chain_rows"] == 4
+    assert out.stats["chain_row_held_by_successor"] == 1
+    assert out.stats["chain_row_off_calendar"] == 1
+
+
+def test_one_quarter_under_two_dates_is_served_once() -> None:
+    """A 52/53-week predecessor dates a quarter days from the successor's month end."""
+    calendar = _periods(("2018-03-31", "Q1"), ("2018-03-10", "Q1"))
+    own = sec_facts.Normalised(rows=[_row("2018-03-31")])
+    near = sec_facts.Normalised(rows=[_row("2018-03-24"), _row("2018-04-20")])
+    far = sec_facts.Normalised(rows=[_row("2018-03-10")])
+    before = date(2019, 1, 1)
+    assert sec_facts.with_earlier_rows(own, near, before=before, calendar=calendar).rows == own.rows
+    assert len(sec_facts.with_earlier_rows(own, far, before=before, calendar=calendar).rows) == 2

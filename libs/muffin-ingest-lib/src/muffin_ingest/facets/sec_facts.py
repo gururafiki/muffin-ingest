@@ -62,6 +62,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any, Literal
 
+from muffin_ingest.facets import fiscal
 from muffin_ingest.facets.fiscal import Calendar, FactsUnreadable, Period
 from muffin_ingest.providers.documents import Document
 
@@ -419,6 +420,48 @@ def statement_rows(
     rows += _rows(computed, SOURCE_YTD, known_currencies, as_of, stats)
     stats["statements"] = len(rows)
     out.rows = [{"security_id": sid, **row} for sid in security_ids for row in rows]
+    return out
+
+
+#: Two rows of one statement and period type this close are one period: a successor's own quarter
+#: and its predecessor's, dated days apart when one calendar has 52/53-week years. Periods of one
+#: type are at least ~84 days apart (Costco's 12-week quarters), so nothing else is this close.
+SAME_PERIOD = timedelta(days=20)
+
+
+def with_earlier_rows(
+    own: Normalised, chained: Normalised, *, before: date, calendar: Calendar
+) -> Normalised:
+    """A successor's own statement rows, and the chained rows before its succession that it lacks.
+
+    `own` is what the successor's facts give on its own calendar, exactly what it wrote before it
+    had a predecessor, so a predecessor can add history and never take a row away: measured
+    2026-12-05, reading both companies' facts on one calendar retracted 57 statements in six
+    successors (`fiscal.preceded_by`). `chained` is every fact of the chain on the chained calendar.
+    A chained row is kept when it ends before `before` (the successor's own succession), the
+    successor states no row of that statement and period type within `SAME_PERIOD` of it, so one
+    quarter is never served twice under two dates, and `calendar` (the merged one written for the
+    successor) holds a period to label it by, so no row is written that nothing can name.
+    """
+    held: dict[tuple[str, str, str], list[date]] = {}
+    for row in own.rows:
+        held.setdefault((row["security_id"], row["statement"], row["period_type"]), []).append(
+            date.fromisoformat(row["period_ending"])
+        )
+    out = Normalised(rows=list(own.rows), stats=Counter(own.stats))
+    for row in chained.rows:
+        end = date.fromisoformat(row["period_ending"])
+        if end >= before:
+            continue
+        near = held.get((row["security_id"], row["statement"], row["period_type"]), ())
+        if any(abs(end - other) <= SAME_PERIOD for other in near):
+            out.stats["chain_row_held_by_successor"] += 1
+            continue
+        if not fiscal.labels_a_row(calendar, end, row["period_type"]):
+            out.stats["chain_row_off_calendar"] += 1
+            continue
+        out.rows.append(row)
+        out.stats["chain_rows"] += 1
     return out
 
 

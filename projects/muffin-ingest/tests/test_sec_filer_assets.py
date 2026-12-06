@@ -866,10 +866,15 @@ K_SUCC = cik_key(SUCC)
 CUTOFF = date(2025, 6, 1)
 
 
-def _successor_documents() -> tuple[bytes, bytes]:
+def _successor_documents(*, interim: bool = True) -> tuple[bytes, bytes]:
+    """`interim=False` drops the successor's 10-Qs, as a 20-F filer files none (Sohu)."""
     sub = json.loads((FIXTURES / "submissions_AAPL.trimmed.json").read_bytes())
     recent = sub["filings"]["recent"]
-    keep = [i for i, d in enumerate(recent["filingDate"]) if d >= CUTOFF.isoformat()]
+    keep = [
+        i
+        for i, d in enumerate(recent["filingDate"])
+        if d >= CUTOFF.isoformat() and (interim or recent["form"][i] != "10-Q")
+    ]
     sub["filings"]["recent"] = {k: [v[i] for i in keep] for k, v in recent.items()}
     sub["filings"]["files"] = []
     sub["cik"] = str(SUCC)
@@ -884,6 +889,22 @@ def _successor_documents() -> tuple[bytes, bytes]:
 def _without_pages(body: bytes) -> bytes:
     sub = json.loads(body)
     sub["filings"]["files"] = []
+    return json.dumps(sub).encode()
+
+
+def _with_10qs(body: bytes, *report_dates: str) -> bytes:
+    """`body` with a 10-Q filed for each report date given, before the succession: the trimmed
+    fixture holds AAPL's 10-K of 2024 and no 10-Q before it."""
+    sub = json.loads(body)
+    recent = sub["filings"]["recent"]
+    k = recent["form"].index("10-K")
+    for n, report in enumerate(report_dates):
+        for values in recent.values():
+            values.append(values[k])
+        recent["accessionNumber"][-1] = f"0000320193-25-90000{n}"
+        recent["form"][-1] = "10-Q"
+        recent["reportDate"][-1] = report
+        recent["filingDate"][-1] = (date.fromisoformat(report) + timedelta(days=35)).isoformat()
     return json.dumps(sub).encode()
 
 
@@ -912,12 +933,17 @@ def _rows_of(table: str) -> list[dict[str, Any]]:
     return out
 
 
-def _chain(sec: Sec, tmp_path: Path, *, adopted: bool) -> dg.ExecuteInProcessResult:
-    sub, facts = _successor_documents()
+def _chain(
+    sec: Sec, tmp_path: Path, *, adopted: bool, interim: bool = True, quarterly: bool = False
+) -> dg.ExecuteInProcessResult:
+    sub, facts = _successor_documents(interim=interim)
     sec.filer(SUCC, sub, None, facts)
     # AAPL's main document alone: the trimmed fixture's older page is Greif's, whose October year
     # would read into the merged calendar as a year-end change.
-    sec.filer(AAPL, _without_pages(AAPL_SUB), None, _scaled(AAPL_FACTS, 10))
+    predecessor = _without_pages(AAPL_SUB)
+    if quarterly:
+        predecessor = _with_10qs(predecessor, "2024-12-28", "2025-03-29")
+    sec.filer(AAPL, predecessor, None, _scaled(AAPL_FACTS, 10))
     FILERS[:] = [(SUCC, ["s-new"])]
     if adopted:
         ANSWERS["from market.sec_predecessor p where p.adopted"] = [(SUCC, AAPL, CUTOFF, 1)]
@@ -945,6 +971,25 @@ def test_an_adopted_predecessor_s_history_is_read_into_its_successor(
     assert {r["security_id"] for r in rows} == {"s-new"}, "only the successor's securities"
     m = meta(chained, "sec_filing")
     assert (m["chain_read"], m["filers_parsed"], m["filers_parsed_with_predecessors"]) == (1, 1, 1)
+
+
+@pytest.mark.parametrize("interim", [True, False])
+def test_a_predecessor_never_takes_a_statement_its_successor_writes_alone(
+    tmp_path: Path, sec: Sec, interim: bool
+) -> None:
+    """Measured 2026-12-05: Sohu's successor files 20-Fs, its predecessor filed 10-Qs, and read on
+    one calendar the 10-Qs made the successor a quarterly filer, so its half years and computed
+    quarters were retracted (57 statements in six successors). With no 10-Q of its own, this
+    successor computes its quarters alone, and the predecessor's 10-Qs would take them."""
+    alone = _chain(sec, tmp_path / "alone", adopted=False, interim=interim, quarterly=True)
+    assert alone.success, alone.get_step_failure_events()
+    own = {(r["statement"], str(r["period_ending"]), r["period_type"]) for r in _statement_rows()}
+    assert own
+    CALLS.clear()
+    chained = _chain(sec, tmp_path / "chained", adopted=True, interim=interim, quarterly=True)
+    assert chained.success, chained.get_step_failure_events()
+    keys = {(r["statement"], str(r["period_ending"]), r["period_type"]) for r in _statement_rows()}
+    assert own <= keys, sorted(own - keys)
 
 
 def test_the_successor_s_own_figures_win_where_both_state_a_period(

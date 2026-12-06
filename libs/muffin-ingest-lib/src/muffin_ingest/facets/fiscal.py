@@ -770,6 +770,150 @@ def _regime(
     )
 
 
+#: How far a statement's end may lie from the period that labels it, as
+#: `market.label_fiscal_periods` matches: ten days, or 25 for a quarter of a 52/53-week regime.
+LABEL_DAYS = 10
+LABEL_DAYS_52_53_QUARTER = 25
+#: The labels a statement row's period type can take.
+PERIOD_LABELS: Mapping[str, tuple[Label, ...]] = {
+    "annual": ("FY",),
+    "quarter": ("Q1", "Q2", "Q3", "Q4"),
+    "half": ("H1", "H2"),
+}
+
+
+def labels_a_row(calendar: Calendar, end: date, period_type: str) -> bool:
+    """Whether `label_fiscal_periods` would find a canonical period for a row ending `end`."""
+    labels = PERIOD_LABELS.get(period_type, ())
+    weeks = {r.regime for r in calendar.regimes if r.is_52_53_week}
+    for p in calendar.periods:
+        if p.is_canonical and p.fiscal_period in labels:
+            window = (
+                LABEL_DAYS_52_53_QUARTER
+                if period_type == "quarter" and p.regime in weeks
+                else LABEL_DAYS
+            )
+            if abs((p.period_end - end).days) <= window:
+                return True
+    return False
+
+
+def preceded_by(own: Calendar, chained: Calendar, *, before: date) -> Calendar:
+    """A successor's own calendar, with what `chained` adds before its succession on `before`.
+
+    `chained` is the calendar of the successor's and its adopted predecessors' reports together
+    (muffin-ingest#231). It cannot replace `own`, because the predecessor's reports change the
+    successor's own years, measured 2026-12-05 over the 52 adopted chains: Sohu's predecessor filed
+    10-Qs, so the successor's 20-F years lost the quarters and halves computed for a filer with no
+    10-Q; Paramount Skydance's first report, a stub, stopped being its first and became a
+    transition. 57 statements in six companies were retracted. So `own` is kept whole, and the
+    predecessor adds two things:
+
+      * ITS WHOLE YEARS BEFORE THE SUCCESSOR'S FIRST PERIOD BEGINS, in its own regimes, which come
+        first, renumbered, each closed at its last year taken. A year straddling that boundary is
+        not taken: its quarters would sit beside the successor's year under one label. A taken
+        period whose label a successor period also holds is superseded, as an older regime's
+        always is, and the successor's first regime becomes a `successor`.
+      * ITS QUARTERS AND HALVES IN THE SUCCESSOR'S YEARS, before the succession, where the
+        successor's calendar has no period of that label. Alphabet's first 10-Q was its third
+        quarter of 2015, so its own calendar holds no first or second quarter of 2015, and Google's
+        were not labelled (151 such rows in 25 chains, measured). One is added only to a successor
+        year that starts where the predecessor's year did, so it keeps its number.
+    """
+    if not own.regimes or not own.periods:
+        return chained
+    stats = Counter(own.stats)
+    boundary = min(p.period_start for p in own.periods)
+    whole = {
+        (p.regime, p.fiscal_year)
+        for p in chained.periods
+        if p.fiscal_period in ("FY", "T") and p.period_end < boundary
+    }
+    taken = [p for p in chained.periods if (p.regime, p.fiscal_year) in whole]
+    numbers = {r: n for n, r in enumerate(sorted({p.regime for p in taken}), start=1)}
+    regimes: list[Regime] = []
+    for regime in chained.regimes:
+        if regime.regime not in numbers:
+            continue
+        last = max(
+            p.period_end
+            for p in taken
+            if p.regime == regime.regime and p.fiscal_period in ("FY", "T")
+        )
+        regimes.append(
+            replace(
+                regime,
+                regime=numbers[regime.regime],
+                last_year_end=max(last, regime.first_year_end),
+            )
+        )
+    shift = len(regimes)
+    labels = {(p.fiscal_year, p.fiscal_period) for p in own.periods if p.is_canonical}
+    periods = [
+        replace(
+            p,
+            regime=numbers[p.regime],
+            is_canonical=p.is_canonical and (p.fiscal_year, p.fiscal_period) not in labels,
+        )
+        for p in taken
+    ]
+    stats["chain_years_taken"] = len(whole)
+    stats["chain_periods_superseded"] = sum(
+        a.is_canonical and not b.is_canonical for a, b in zip(taken, periods, strict=True)
+    )
+    regimes += [
+        replace(
+            r,
+            regime=r.regime + shift,
+            change_kind="successor" if r.regime == 1 and shift else r.change_kind,
+        )
+        for r in own.regimes
+    ]
+    periods += [replace(p, regime=p.regime + shift) for p in own.periods]
+
+    hosts = {
+        (p.regime, p.fiscal_year): p
+        for p in chained.periods
+        if p.is_canonical and p.fiscal_period == "FY"
+    }
+    years = [p for p in own.periods if p.is_canonical and p.fiscal_period == "FY"]
+    held = {(p.regime, p.fiscal_year, p.fiscal_period) for p in own.periods}
+    for c in chained.periods:
+        if not (
+            c.is_canonical
+            and c.fiscal_period[0] in ("Q", "H")
+            and boundary <= c.period_start
+            and c.period_end < before
+        ):
+            continue
+        host = hosts.get((c.regime, c.fiscal_year))
+        if host is None:
+            continue
+        year = next(
+            (
+                y
+                for y in years
+                if abs(y.period_start - host.period_start) <= SAME_END
+                and y.period_start - SAME_END <= c.period_start
+                and c.period_end <= y.period_end + SAME_END
+            ),
+            None,
+        )
+        if (
+            year is None
+            or (year.fiscal_year, c.fiscal_period) in labels
+            or (year.regime, year.fiscal_year, c.fiscal_period) in held
+        ):
+            continue
+        periods.append(
+            replace(c, regime=year.regime + shift, fiscal_year=year.fiscal_year, is_recast=False)
+        )
+        labels.add((year.fiscal_year, c.fiscal_period))
+        held.add((year.regime, year.fiscal_year, c.fiscal_period))
+        stats["chain_interim_periods_filled"] += 1
+    return Calendar(regimes, periods, stats)
+
+
 # --- without SEC ---------------------------------------------------------------------------------
 
 
