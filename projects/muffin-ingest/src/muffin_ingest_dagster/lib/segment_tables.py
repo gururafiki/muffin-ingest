@@ -36,6 +36,9 @@ from muffin_ingest.facets.segments import SegmentFact
 from muffin_ingest.writers import DbCursor, retract_unproduced, upsert
 
 TABLE = "market.security_segment"
+#: The key named by CONSTRAINT, not by its columns, so this writer survives the key gaining a
+#: column (`qualifiers`, 2026-12-06): a column list stops matching any index the moment it does.
+KEY_CONSTRAINT = "security_segment_pkey"
 
 #: The keys of `security_id`'s rows that a filing filed after `accession` holds, for the periods
 #: given. A row whose filing is not in `security_filing` (no date) never outranks this one.
@@ -103,6 +106,7 @@ def file_filing(
                 TABLE,
                 ours,
                 conflict=segments.SEGMENT_KEY,
+                constraint=KEY_CONSTRAINT,
                 update=segments.SEGMENT_UPDATE,
                 compare=segments.SEGMENT_COMPARE,
                 computed=["parent_key"],
