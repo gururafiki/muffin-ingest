@@ -516,6 +516,13 @@ def test_a_tagged_parent_beside_its_children_is_left_over_and_still_agrees() -> 
     assert fe.compare_business_split(tagged, [6e9, 4e9, 1e9]).verdict == "agree"
 
 
+def test_the_served_split_is_partition_one_the_only_one_a_page_shows() -> None:
+    """`security_segment_current` serves partition 1; a 連結財務諸表計上額 column placed alone in
+    partition 2 is no served line, and comparing it named 14 reports wrongly on 2026-12-06."""
+    assert "g.partition_id = 1" in fe.SERVED_BUSINESS_SPLIT
+    assert "partition_id > 0" not in fe.SERVED_BUSINESS_SPLIT
+
+
 def test_a_bank_served_as_total_income_is_another_measure_not_missing() -> None:
     tagged = {"Retail": 6e9, "Corporate": 4e9}
     assert fe.compare_business_split(tagged, [], total_income=True).verdict == "other"

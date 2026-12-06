@@ -53,10 +53,10 @@ def every_edinet_report_was_read(postgres: Postgres) -> dg.AssetCheckResult:
 ROTATION_DAYS = 7
 
 #: The share of compared reports the tags may dispute before the check fails. Measured 2026-12-06
-#: over all 2,633 filers' newest reports: 1,660 tag a business split; we serve it for 1,564, serve
-#: none for 70 (26 of them only the prior years: Daiwa House FY2026) and serve another for 26
-#: (several counting their table's 合計 as a segment). That is 5.8% disputed. A seventh compares
-#: about 240 reports, whose rate moves by about 1.5 points day to day, so 10% is a regression.
+#: over all 2,633 filers' newest reports: 1,660 tag a business split; we serve it for 1,578, serve
+#: none for 70 (26 of them only the prior years: Daiwa House FY2026) and serve another for 12.
+#: That is 4.9% disputed. A seventh compares about 240 reports, whose rate moves by about 1.5
+#: points day to day, so 10% is a regression.
 DISPUTED_TRIPWIRE = 0.10
 
 #: How many disputed reports the metadata names.
@@ -78,9 +78,9 @@ def tagged_business_splits_agree(
     note's HTML table (the tags carry no products or regions). The two agree to the million yen
     where both are right, so a report whose tags the served split does not match is a reader
     defect: Nissan's business lines read as regions (2026-12-04), Daiwa House's FY2026 table
-    placing nothing, a table's 合計 stored as a segment. It reads raw only and asks no provider.
+    placing nothing. It reads raw only and asks no provider.
 
-    A KNOWN BACKLOG GETS A TRIPWIRE, NOT ZERO TOLERANCE: 5.8% of reports are disputed today, so
+    A KNOWN BACKLOG GETS A TRIPWIRE, NOT ZERO TOLERANCE: 4.9% of reports are disputed today, so
     the check fails above `DISPUTED_TRIPWIRE` and names the disputed reports either way. A check
     that compared nothing fails too: it verified nothing, and must never read as passing.
 
