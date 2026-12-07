@@ -317,8 +317,16 @@ _SCALE = (("百万円", 1e6), ("千円", 1e3), ("円", 1.0), ("百万", 1e6), ("
 #: under each). Measured 2026-12-07 over each EDINET filer's newest held report: 201 tables in 71
 #: filers held figures and were dropped for no unit, every one of a sample stated it this way.
 _HEADER_UNIT = re.compile(r"[(（]\s*(百万円|千円|円)\s*[)）]")
-_UNIT_ROW = re.compile(r"^(?:\s*(百万円|千円|円)\s*)+$")
 _UNIT_FACTOR = {"百万円": 1e6, "千円": 1e3, "円": 1.0}
+
+
+def _units_only(text: str) -> list[str]:
+    """The unit words of a text that is nothing but unit words (「百万円  百万円」), else []. Split
+    rather than matched by a repeated group, which backtracks exponentially (CodeQL py/redos)."""
+    words = text.split()
+    return words if words and all(w in _UNIT_FACTOR for w in words) else []
+
+
 #: A unit line inside a cell: 「(単位：千円)」, which a filer often sets in a header cell.
 _UNIT_TEXT = re.compile(r"\(?\s*単位\s*[:：]\s*[^)）]*[)）]?")
 
@@ -498,10 +506,7 @@ def scale_of(texts: Iterable[str]) -> float | None:
     header: set[float] = set()
     for text in texts:
         if "単位" not in text and "金額" not in text:
-            units = _HEADER_UNIT.findall(text)
-            row = _UNIT_ROW.match(text)
-            if row is not None:
-                units = re.findall(r"百万円|千円|円", text)
+            units = _units_only(text) or _HEADER_UNIT.findall(text)
             header |= {_UNIT_FACTOR[u] for u in units}
             continue
         for word, factor in _SCALE:
@@ -720,7 +725,7 @@ def _column_names(
             text = rows[r][c]
             if not text or not member_name(text, spaced) or (parts and parts[-1] == text):
                 continue
-            if _UNIT_ROW.match(text):
+            if _units_only(text):
                 # A CELL THAT IS ONLY A UNIT names no column: Japan Tobacco and ANA set 「百万円」
                 # under each segment, and as the deepest part it named every column alike, so
                 # the names fell back to 「報告セグメントLCC事業百万円」.
