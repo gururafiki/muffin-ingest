@@ -528,9 +528,45 @@ class Line:
     adjustment: float = 0.0
 
 
+#: A printed table is bounded, as everything the app renders is: nothing a note legitimately
+#: states comes near these, and a pathological table must not become a megabyte row.
+MAX_PRINTED_ROWS = 300
+MAX_PRINTED_COLUMNS = 60
+MAX_PRINTED_CELL = 400
+MAX_HEADING_LINES = 3
+MAX_HEADING_LINE = 300
+
+
+@dataclass(frozen=True, slots=True)
+class NoteTable:
+    """A table of the note as the reader saw it, and what the reader did with it.
+
+    EVERY TABLE IS KEPT (the user, 2026-12-07): goodwill by segment, major customers, a text table
+    naming what each segment sells, a split the reader could not interpret. `rows` are the cells
+    before any number convention was applied, so `1.234,5` stays as printed. `outcome` is `read`
+    (its figures are facts) or why none were read: `no_kind`, `skipped_kind`, `no_unit`,
+    `no_anchor`, or `duplicate` (it restates a split another table stated first)."""
+
+    position: int
+    heading: str
+    rows: list[list[str]]
+    kind: str | None
+    outcome: str
+    scale: float | None
+
+
+def _printed(table: Table, position: int) -> tuple[int, str, list[list[str]]]:
+    lines = [t[:MAX_HEADING_LINE] for t in table.before[-MAX_HEADING_LINES:]]
+    rows = [
+        [c[:MAX_PRINTED_CELL] for c in row[:MAX_PRINTED_COLUMNS]]
+        for row in table.rows[:MAX_PRINTED_ROWS]
+    ]
+    return position, "\n".join(lines), rows
+
+
 @dataclass(slots=True)
 class NoteRead:
-    """What a note came to: the facts, and how many tables were skipped and why."""
+    """What a note came to: the facts, how many tables were skipped and why, and every table."""
 
     facts: list[SegmentFact] = field(default_factory=list)
     tables: int = 0
@@ -539,6 +575,7 @@ class NoteRead:
     no_anchor: int = 0
     no_unit: int = 0
     skipped_kind: int = 0
+    printed: list[NoteTable] = field(default_factory=list)
 
 
 def _role(label: str, vocabulary: NoteVocabulary) -> str | None:
@@ -910,7 +947,7 @@ def read_note(
     kind: str | None = None
     scale: float | None = default_scale
     placed: set[tuple[str, str, str, str]] = set()
-    later: list[tuple[Table, str, float | None, str | None]] = []
+    later: list[tuple[Table, str, float | None, str | None, int]] = []
 
     def attempt(
         table: Table, table_kind: str, scale: float | None, hint: str | None, *, by_tag: bool
@@ -960,6 +997,16 @@ def read_note(
 
     for table in tables(html, inline=vocabulary.spaced):
         out.tables += 1
+        seen = _printed(table, out.tables - 1)
+
+        def record(
+            outcome: str,
+            kind: str | None,
+            scale: float | None,
+            seen: tuple[int, str, list[list[str]]] = seen,
+        ) -> None:
+            out.printed.append(NoteTable(*seen, kind=kind, outcome=outcome, scale=scale))
+
         if detect_numbers:
             table = in_convention(table, convention_of(table))
         own = _kind(table.before, vocabulary)
@@ -986,12 +1033,15 @@ def read_note(
             table_kind = "geography"
         if table_kind is None:
             out.no_kind += 1
+            record("no_kind", None, scale)
             continue
         if table_kind == "skip" or table_kind not in axes:
             out.skipped_kind += 1
+            record("skipped_kind", table_kind, scale)
             continue
         if scale is None and not infer_scale:
             out.no_unit += 1
+            record("no_unit", table_kind, None)
             continue
         hint = next(
             (_role(t, vocabulary) for t in reversed(table.before)
@@ -1003,27 +1053,32 @@ def read_note(
             # A geography table whose every reading is of things that are not places: the kind
             # was not established, so nothing is guessed (`_read_table`).
             out.no_kind += 1
+            record("no_kind", None, scale)
             continue
+        stated = bool(facts)
         facts = keep(facts)
         if facts:
             out.read += 1
             out.facts += facts
+            record("read", table_kind, scale)
         else:
             out.no_anchor += 1
+            record("duplicate" if stated else "no_anchor", table_kind, scale)
             if vocabulary.spaced:
-                later.append((table, table_kind, scale, hint))
+                later.append((table, table_kind, scale, hint, len(out.printed) - 1))
     # A TOTAL FOUND BY ITS TAG NEVER DISPLACES A SPLIT READ OTHERWISE (`_total_by_tag`). Veidekke
     # states its revenue by country, then a cross-tab of its segments by country whose dates are
     # glued to the names: read in document order, the cross-tab came first and took the year's
     # geography from the clean split (2026-12-07). So a table is read by its tag only after every
     # table of the note has been read the ordinary way, and only into what they left unclaimed.
-    for table, table_kind, scale, hint in later:
+    for table, table_kind, scale, hint, at in later:
         facts, _ = attempt(table, table_kind, scale, hint, by_tag=True)
         facts = keep(facts)
         if facts:
             out.read += 1
             out.no_anchor -= 1
             out.facts += facts
+            out.printed[at] = replace(out.printed[at], outcome="read")
     return out
 
 

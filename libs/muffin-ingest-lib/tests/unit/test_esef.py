@@ -467,6 +467,26 @@ def test_a_split_read_by_its_tag_never_displaces_one_read_otherwise() -> None:
     assert {f.member_code for f in alone.facts if f.partition_id == 1} == {"x:France", "x:Europe"}
 
 
+def test_every_table_is_kept_as_printed_with_what_the_reader_did_with_it() -> None:
+    """The user's rule (2026-12-07): every table of the note is kept, read or not. Its cells are
+    the ones printed, before the number convention: `60,0` stays `60,0`. A table read only by its
+    tag is recorded as read."""
+    clients = _table([["", "Client A"], ["Chiffre d'affaires", "12,0"]], before="Clients")
+    split = _table([["", "Alpha", "Beta", "Total"],
+                    ["Chiffre d'affaires", "60,0", "40,0", "100,0"]])  # fmt: skip
+    tagged = _table([["", "France", "Europe", "Sub", "Acme"],
+                     ["Salgsinntekter", "60", "40", "100", "100"]],
+                    before="Information géographique")  # fmt: skip
+    read = _tagged(clients + split + tagged, _tag("Revenue", 100e6))
+    assert [(t.position, t.kind, t.outcome) for t in read.printed] == [
+        (0, "skip", "skipped_kind"),
+        (1, "business", "read"),
+        (2, "geography", "read"),
+    ]
+    assert read.printed[1].rows[1] == ["Chiffre d'affaires", "60,0", "40,0", "100,0"]
+    assert read.printed[0].heading == "Clients"
+
+
 def test_two_columns_of_one_name_under_two_groups_are_two_members() -> None:
     """Bakkafrost sets `Faroe Islands` and `Scotland` under both `Freshwater` and `Farming`.
     Named by their own cells alone, the second pair merged into the first and the split fell

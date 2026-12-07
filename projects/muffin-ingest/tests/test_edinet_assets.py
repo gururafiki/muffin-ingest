@@ -466,8 +466,18 @@ def test_a_filer_s_reports_are_fetched_newest_first_and_read_against_their_figur
     assert wrote["parser_version"] == 1 and wrote["no_note"] == 1
     assert wrote["rows"] > 0 and wrote["tables_read"] > 0
     assert all(not _unread(r) for r in FILING_ROWS.values())
-    inserted = sql_sent("insert into market.security_segment")
+    inserted = sql_sent("insert into market.security_segment ")
     assert inserted and any("edinet:" in str(v) for p in inserted for v in p)
+    # EVERY TABLE OF THE NOTE IS KEPT AS PRINTED (the user, 2026-12-07): each table of the read
+    # report, with what the reader did with it; nothing for the report EDINET no longer holds; and
+    # the report with no note withdraws whatever tables it had.
+    printed = sql_sent("insert into market.segment_note_table")
+    assert wrote["note_tables"] == wrote["tables"] > 0
+    values = [v for p in printed for v in p]
+    assert "S100YC2P" in values and "read" in values and "S100OLD1" not in values
+    withdrawn = sql_sent("delete from market.segment_note_table")
+    assert any("S100OTH1" in p for p in withdrawn)
+    assert not any("S100OLD1" in p for p in withdrawn)
 
 
 def test_a_second_visit_fetches_nothing_read(tmp_path: Path, provider: Edinet) -> None:

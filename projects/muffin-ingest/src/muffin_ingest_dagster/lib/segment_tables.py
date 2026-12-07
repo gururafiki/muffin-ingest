@@ -26,12 +26,14 @@ about an immutable document. The edge's first retraction ran on those too and re
 three hours.
 """
 
+import json
 from collections import Counter
 from collections.abc import Collection, Sequence
 from datetime import UTC, date, datetime
 from typing import Any
 
 from muffin_ingest.facets import segments
+from muffin_ingest.facets.segment_note import NoteTable
 from muffin_ingest.facets.segments import SegmentFact
 from muffin_ingest.writers import DbCursor, retract_unproduced, upsert
 
@@ -129,4 +131,70 @@ def file_filing(
         (datetime.now(UTC), parser_version, accession, list(security_ids)),
     )
     stats["stamped"] += len(security_ids)
+    return stats
+
+
+NOTE_TABLE = "market.segment_note_table"
+NOTE_TABLE_KEY = ("source_code", "accession_number", "position")
+NOTE_TABLE_UPDATE = (
+    "block", "heading", "rows", "kind", "outcome", "scale", "parser_version", "as_of",
+)  # fmt: skip
+#: What decides an update: the table itself and what the reader made of it. `as_of` is when, not
+#: what, so a re-read that finds the same tables rewrites none of them.
+NOTE_TABLE_COMPARE = NOTE_TABLE_UPDATE[:-1]
+
+
+def file_note_tables(
+    cur: DbCursor,
+    *,
+    accession: str,
+    source: str,
+    block: str | None,
+    tables: Sequence[NoteTable],
+    as_of: str,
+    parser_version: int,
+) -> Counter[str]:
+    """Every table of one filing's segment note, as printed (the user, 2026-12-07), in the
+    caller's transaction.
+
+    Per ACCESSION, not per security: a filing serves every listing of its filer, and
+    `security_filing` says which. Called only for a document that was read, as `file_filing`'s
+    retraction is: a table the filing no longer yields (a reader that now splits two tables) is
+    deleted, and a filing that now has no note withdraws all of its tables."""
+    rows: list[dict[str, Any]] = [
+        {
+            "source_code": source,
+            "accession_number": accession,
+            "position": t.position,
+            "block": block,
+            "heading": t.heading,
+            "rows": json.dumps(t.rows, ensure_ascii=False),
+            "kind": t.kind,
+            "outcome": t.outcome,
+            "scale": t.scale,
+            "parser_version": parser_version,
+            "as_of": as_of,
+        }
+        for t in tables
+    ]
+    stats: Counter[str] = Counter()
+    written = upsert(
+        cur,
+        NOTE_TABLE,
+        rows,
+        conflict=NOTE_TABLE_KEY,
+        update=NOTE_TABLE_UPDATE,
+        compare=NOTE_TABLE_COMPARE,
+    )
+    stats["note_tables"] += written.written
+    stats["note_tables_changed"] += 0 if written.changed is None else written.changed
+    retracted = retract_unproduced(
+        cur,
+        NOTE_TABLE,
+        rows,
+        scope={"source_code": source, "accession_number": accession},
+        key=["position"],
+        types={"position": "integer"},
+    )
+    stats["note_tables_retracted"] += retracted.retracted
     return stats
