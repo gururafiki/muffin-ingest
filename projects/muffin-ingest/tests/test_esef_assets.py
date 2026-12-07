@@ -155,7 +155,15 @@ def reader(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
             reconciled_to=44_052_000_000.0,
             partition_id=1,
         )
-        return esef.ReportRead("ifrs-full:x", sn.NoteRead(facts=[fact], tables=1, read=1))
+        printed = [
+            sn.NoteTable(0, "Segment information", [["", "Alpha"], ["Revenue", "1"]],
+                         "business", "read", 1e6),
+            sn.NoteTable(1, "Goodwill", [["", "Alpha"], ["Goodwill", "3"]], "skip",
+                         "skipped_kind", 1e6),
+        ]  # fmt: skip
+        return esef.ReportRead(
+            "ifrs-full:x", sn.NoteRead(facts=[fact], tables=2, read=1, printed=printed)
+        )
 
     monkeypatch.setattr(esef, "read_report", read)
     yield
@@ -335,7 +343,12 @@ def test_a_first_visit_lists_each_filer_and_reads_its_annual_reports(
     assert {acc for _, acc in FILING_ROWS} == {LO25, LO24, IN25, IN24_AGAIN}
     assert marked() == {LO25, LO24, IN25, IN24_AGAIN}
     assert len(READ) == 4
-    assert any(sql.startswith("insert into market.security_segment") for sql, _ in CALLS)
+    assert any(sql.startswith("insert into market.security_segment ") for sql, _ in CALLS)
+    # Every table of each report's note is kept as printed, the skipped one with the one read.
+    assert wrote["note_tables"] == 8
+    printed = [p for sql, p in CALLS if sql.startswith("insert into market.segment_note_table")]
+    values = [v for p in printed for v in p]
+    assert {LO25, LO24, IN25, IN24_AGAIN} <= set(values) and "skipped_kind" in values
 
 
 def test_a_second_visit_inside_the_floor_asks_nothing_and_fetches_nothing_read(

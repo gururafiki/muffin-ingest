@@ -292,6 +292,7 @@ def edinet_segment(
                     stats["not_zip"] += 1
                     continue
                 facts: list[segments.SegmentFact] | None = None
+                report: fe.ReportRead | None = None
                 outcome = {"absent": "no_instance"}.get(held.outcome, held.outcome)
                 try:
                     if held.outcome == "answered":
@@ -332,6 +333,20 @@ def edinet_segment(
                             known_currencies=known,
                             parser_version=vocabulary.parser_version,
                         )
+                        if report is not None:
+                            # EVERY TABLE OF THE NOTE, AS PRINTED (the user, 2026-12-07): the
+                            # tables read into facts and every one that was not.
+                            written.update(
+                                segment_tables.file_note_tables(
+                                    cur,
+                                    accession=filing.accession,
+                                    source=fe.SOURCE,
+                                    block=report.block,
+                                    tables=report.note.printed,
+                                    as_of=held.fetched_at,
+                                    parser_version=vocabulary.parser_version,
+                                )
+                            )
                     conn.commit()
                 except Exception as exc:  # one report must not take the run's others with it
                     conn.rollback()
@@ -359,6 +374,9 @@ def edinet_segment(
                 "changed",
                 "kept_by_newer",
                 "retracted",
+                "note_tables",
+                "note_tables_changed",
+                "note_tables_retracted",
                 "placed",
                 "unplaced",
                 "currency_unknown",

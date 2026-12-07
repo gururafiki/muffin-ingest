@@ -181,7 +181,58 @@ def test_a_table_with_no_unit_is_skipped_rather_than_guessed() -> None:
     assert (r.no_unit, r.facts) == (1, [])
 
 
-def test_a_line_matching_no_tagged_fact_is_not_a_split() -> None:
+@pytest.mark.parametrize(
+    ("texts", "expected"),
+    [
+        (["", " 資 源 (百万円) 化学品 (百万円) 計 (百万円)"], 1e6),
+        (["", " たばこ  加工食品  計", " 百万円  百万円  百万円"], 1e6),
+        (["", " 強力吸引 作業車 (千円) 高圧洗浄車 (千円)"], 1e3),
+        (["", " A (百万円) B (千円)"], None),
+        (["(単位:千円)", " A (百万円) B (百万円)"], 1e3),
+        (["(前連結会計年度:3,138百万円)であります。"], None),
+    ],
+)
+def test_a_unit_stated_in_the_header_is_the_table_s_unit(
+    texts: list[str], expected: float | None
+) -> None:
+    """Sumitomo Corporation sets 「(百万円)」 in each column's name and Japan Tobacco a row of
+    「百万円」 under its segments, with no 単位 line: 201 tables in 71 filers were dropped for no
+    unit (2026-12-07). A header stating two units states none, a 単位 line wins over a header,
+    and a figure in prose is no unit."""
+    assert sn.scale_of(texts) == expected
+
+
+def test_a_table_with_its_unit_in_the_header_is_read_and_its_names_lose_the_unit() -> None:
+    html = (
+        "<p>報告セグメント</p><table>"
+        "<tr><td></td><td>資源 (百万円)</td><td>化学品 (百万円)</td><td>計 (百万円)</td></tr>"
+        "<tr><td>売上高</td><td>6</td><td>4</td><td>10</td></tr></table>"
+    )
+    anchor = sn.Anchor("x:NetSales", 10e6, "2025-04-01", "2026-03-31", None, "JPY")
+    r = sn.read_note(html, [anchor], VOCABULARY, axis_prefix="edinet:", axes=AXES)
+    assert {f.member_code: (f.value, f.partition_id) for f in r.facts} == {
+        "edinet:資源": (6e6, 1),
+        "edinet:化学品": (4e6, 1),
+    }
+
+
+def test_a_row_of_units_under_the_names_names_no_column() -> None:
+    """Japan Tobacco and ANA set 「百万円」 under each segment, with no 単位 line. The row is the
+    table's unit, and no part of any member's name."""
+    html = (
+        "<p>報告セグメント</p><table>"
+        "<tr><td></td><td>報告セグメント</td><td>報告セグメント</td><td>報告セグメント</td></tr>"
+        "<tr><td></td><td>たばこ</td><td>加工食品</td><td>計</td></tr>"
+        "<tr><td></td><td>百万円</td><td>百万円</td><td>百万円</td></tr>"
+        "<tr><td>外部顧客への売上収益</td><td>6</td><td>4</td><td>10</td></tr></table>"
+    )
+    anchor = sn.Anchor("x:Revenue", 10e6, "2025-01-01", "2025-12-31", None, "JPY")
+    r = sn.read_note(html, [anchor], VOCABULARY, axis_prefix="edinet:", axes=AXES)
+    assert {f.member_code: (f.value, f.partition_id) for f in r.facts} == {
+        "edinet:たばこ": (6e6, 1),
+        "edinet:加工食品": (4e6, 1),
+    }
+
     """A table that merely adds up (a reconciliation, a customer table) matches no consolidated
     fact, and nothing is read from it."""
     html = (
