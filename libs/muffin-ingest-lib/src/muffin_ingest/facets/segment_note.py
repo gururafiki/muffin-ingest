@@ -312,6 +312,13 @@ _WITH_SUBSET = re.compile(r"^(?P<main>[^()\s]+)\s*\([\d,.]+\)$")
 #: An "of which" named inside a label: 「欧州 (うち:ドイツ)」 is the member 欧州.
 _OF_WHICH = re.compile(r"\(うち[^)]*\)")
 _SCALE = (("百万円", 1e6), ("千円", 1e3), ("円", 1.0), ("百万", 1e6), ("千", 1e3))
+#: A UNIT STATED IN THE HEADER rather than on a 単位 line: 「資源 (百万円)」 in each column's name
+#: (Sumitomo Corporation), or a row of units under the segment names (Japan Tobacco sets 「百万円」
+#: under each). Measured 2026-12-07 over each EDINET filer's newest held report: 201 tables in 71
+#: filers held figures and were dropped for no unit, every one of a sample stated it this way.
+_HEADER_UNIT = re.compile(r"[(（]\s*(百万円|千円|円)\s*[)）]")
+_UNIT_ROW = re.compile(r"^(?:\s*(百万円|千円|円)\s*)+$")
+_UNIT_FACTOR = {"百万円": 1e6, "千円": 1e3, "円": 1.0}
 #: A unit line inside a cell: 「(単位：千円)」, which a filer often sets in a header cell.
 _UNIT_TEXT = re.compile(r"\(?\s*単位\s*[:：]\s*[^)）]*[)）]?")
 
@@ -332,7 +339,7 @@ def member_name(label: str, spaced: bool = False) -> str:
     (Japanese labels carry no meaningful spaces, and a filer may space one label two ways across
     years: 「連結 財務諸表 計上額 (注)2」 is 「連結財務諸表計上額」). `spaced` keeps single spaces,
     for languages that need them."""
-    bare = _FOOTNOTE.sub("", _OF_WHICH.sub("", _UNIT_TEXT.sub("", label)))
+    bare = _FOOTNOTE.sub("", _OF_WHICH.sub("", _HEADER_UNIT.sub("", _UNIT_TEXT.sub("", label))))
     if spaced:
         bare = _REFERENCE.sub("", bare)
         return re.sub(r"\s+", " ", bare).strip(" ・:：")
@@ -484,15 +491,25 @@ _INFERRED_SCALES = (1e6, 1e3, 1.0, 1e9)
 
 
 def scale_of(texts: Iterable[str]) -> float | None:
-    """The table's unit from its `(単位：百万円)` line, or None when nothing states one."""
+    """The table's unit from its `(単位：百万円)` line, else from its header (`_HEADER_UNIT`), or
+    None when nothing states one. A header stating two units states none: each column would need
+    its own scale, and one guessed for all is a thousandfold error that looks ordinary."""
     found: float | None = None
+    header: set[float] = set()
     for text in texts:
         if "単位" not in text and "金額" not in text:
+            units = _HEADER_UNIT.findall(text)
+            row = _UNIT_ROW.match(text)
+            if row is not None:
+                units = re.findall(r"百万円|千円|円", text)
+            header |= {_UNIT_FACTOR[u] for u in units}
             continue
         for word, factor in _SCALE:
             if word in text:
                 found = factor
                 break
+    if found is None and len(header) == 1:
+        return header.pop()
     return found
 
 
@@ -665,6 +682,11 @@ def _column_names(
         for r in range(head):
             text = rows[r][c]
             if not text or not member_name(text, spaced) or (parts and parts[-1] == text):
+                continue
+            if _UNIT_ROW.match(text):
+                # A CELL THAT IS ONLY A UNIT names no column: Japan Tobacco and ANA set 「百万円」
+                # under each segment, and as the deepest part it named every column alike, so
+                # the names fell back to 「報告セグメントLCC事業百万円」.
                 continue
             parts.append(text)
             if spaced and not _caption(text):
@@ -888,6 +910,54 @@ def read_note(
     kind: str | None = None
     scale: float | None = default_scale
     placed: set[tuple[str, str, str, str]] = set()
+    later: list[tuple[Table, str, float | None, str | None]] = []
+
+    def attempt(
+        table: Table, table_kind: str, scale: float | None, hint: str | None, *, by_tag: bool
+    ) -> tuple[list[SegmentFact], bool]:
+        """The table's facts, and whether a geography reading was refused for no place."""
+        refused = False
+        if scale is not None:
+            facts, refused = _read_table(table, anchors, vocabulary, scale, table_kind, hint,
+                                         axis=axes[table_kind], prefix=axis_prefix,
+                                         by_tag=by_tag)  # fmt: skip
+            if fallback and not _learns(facts):
+                # A SPLIT THAT ADDS UP TO THE FILING'S OWN SEGMENT TOTAL, where no consolidated
+                # figure matches it: a bank's gross profit by business group (SMFG, Resona), or
+                # segment revenue stated apart from items outside the segments (Musashino Bank).
+                # Tried only for a table whose split is learned from nothing today, so a table
+                # that places revenue reads the same; and with the consolidated anchors still in,
+                # so Musashino's depreciation keeps the consolidated figure it matched.
+                again, refused_again = _read_table(
+                    table, [*anchors, *fallback], vocabulary, scale, table_kind, hint,
+                    axis=axes[table_kind], prefix=axis_prefix, by_tag=by_tag,
+                )  # fmt: skip
+                if _learns(again):
+                    facts, refused = again, refused_again
+            return facts, refused
+        for candidate in _INFERRED_SCALES:
+            facts, no_places = _read_table(
+                table, anchors, vocabulary, candidate, table_kind, hint,
+                axis=axes[table_kind], prefix=axis_prefix, by_tag=by_tag,
+            )  # fmt: skip
+            refused = refused or no_places
+            if any(f.partition_id for f in facts):
+                return facts, refused
+        return [], refused
+
+    def keep(facts: list[SegmentFact]) -> list[SegmentFact]:
+        """THE FIRST TABLE TO STATE A SPLIT KEEPS IT. LVMH restates its business lines in a
+        quarterly table whose `Total 2024` row is gross of intra-group sales; read as a second
+        split of the same year, every member would arrive twice with two values. Honda states its
+        revenue by the customer's region (日本, 米国, その他) and then by its subsidiaries' (日本,
+        北米, 欧州, アジア, その他の地域): both reconcile, and stored on one axis they were one
+        split summing to twice the company."""
+        kept = [f for f in facts if (f.axis, f.metric_code, f.period_type, f.period_ending)
+                not in placed]  # fmt: skip
+        placed.update((f.axis, f.metric_code, f.period_type, f.period_ending)
+                      for f in kept if f.partition_id)  # fmt: skip
+        return kept
+
     for table in tables(html, inline=vocabulary.spaced):
         out.tables += 1
         if detect_numbers:
@@ -928,55 +998,32 @@ def read_note(
              if _role(t, vocabulary) not in (None, *STRUCTURAL)),
             None,
         )  # fmt: skip
-        refused = False
-        if scale is not None:
-            facts, refused = _read_table(table, anchors, vocabulary, scale, table_kind, hint,
-                                         axis=axes[table_kind], prefix=axis_prefix)  # fmt: skip
-            if fallback and not _learns(facts):
-                # A SPLIT THAT ADDS UP TO THE FILING'S OWN SEGMENT TOTAL, where no consolidated
-                # figure matches it: a bank's gross profit by business group (SMFG, Resona), or
-                # segment revenue stated apart from items outside the segments (Musashino Bank).
-                # Tried only for a table whose split is learned from nothing today, so a table that
-                # places revenue reads the same; and with the consolidated anchors still in, so
-                # Musashino's depreciation keeps the consolidated figure it matched.
-                again, refused_again = _read_table(
-                    table, [*anchors, *fallback], vocabulary, scale, table_kind, hint,
-                    axis=axes[table_kind], prefix=axis_prefix,
-                )  # fmt: skip
-                if _learns(again):
-                    facts, refused = again, refused_again
-        else:
-            facts = []
-            for candidate in _INFERRED_SCALES:
-                facts, no_places = _read_table(
-                    table, anchors, vocabulary, candidate, table_kind, hint,
-                    axis=axes[table_kind], prefix=axis_prefix,
-                )  # fmt: skip
-                refused = refused or no_places
-                if any(f.partition_id for f in facts):
-                    break
-            else:
-                facts = []
+        facts, refused = attempt(table, table_kind, scale, hint, by_tag=False)
         if refused and not facts:
             # A geography table whose every reading is of things that are not places: the kind
             # was not established, so nothing is guessed (`_read_table`).
             out.no_kind += 1
             continue
-        # THE FIRST TABLE TO STATE A SPLIT KEEPS IT. LVMH restates its business lines in a
-        # quarterly table whose `Total 2024` row is gross of intra-group sales; read as a second
-        # split of the same year, every member would arrive twice with two values. Honda states
-        # its revenue by the customer's region (日本, 米国, その他) and then by its subsidiaries'
-        # (日本, 北米, 欧州, アジア, その他の地域): both reconcile, and stored on one axis they were
-        # one split summing to twice the company.
-        facts = [f for f in facts if (f.axis, f.metric_code, f.period_type, f.period_ending)
-                 not in placed]  # fmt: skip
+        facts = keep(facts)
         if facts:
             out.read += 1
             out.facts += facts
-            placed |= {(f.axis, f.metric_code, f.period_type, f.period_ending)
-                       for f in facts if f.partition_id}  # fmt: skip
         else:
             out.no_anchor += 1
+            if vocabulary.spaced:
+                later.append((table, table_kind, scale, hint))
+    # A TOTAL FOUND BY ITS TAG NEVER DISPLACES A SPLIT READ OTHERWISE (`_total_by_tag`). Veidekke
+    # states its revenue by country, then a cross-tab of its segments by country whose dates are
+    # glued to the names: read in document order, the cross-tab came first and took the year's
+    # geography from the clean split (2026-12-07). So a table is read by its tag only after every
+    # table of the note has been read the ordinary way, and only into what they left unclaimed.
+    for table, table_kind, scale, hint in later:
+        facts, _ = attempt(table, table_kind, scale, hint, by_tag=True)
+        facts = keep(facts)
+        if facts:
+            out.read += 1
+            out.no_anchor -= 1
+            out.facts += facts
     return out
 
 
@@ -1061,13 +1108,14 @@ def _read_table(
     axis: str,
     prefix: str,
     to_rounding: bool = False,
+    by_tag: bool = False,
 ) -> tuple[list[SegmentFact], bool]:
     """The table's split, and whether a geography table was refused because no reading of it is
-    of places."""
+    of places. `by_tag` lets a line take its total from a tagged figure (`_total_by_tag`)."""
     by_column, by_row = _lines(table, vocabulary)
     readings = [
         _read_lines(lines, anchors, vocabulary, scale, hint, axis=axis, prefix=prefix,
-                    to_rounding=to_rounding)
+                    to_rounding=to_rounding, by_tag=by_tag)
         for lines in (by_column, by_row)
     ]  # fmt: skip
     if vocabulary.members and kind == "geography":
@@ -1162,6 +1210,36 @@ def _total_by_value(line: Line, scale: float) -> Line | None:
     return Line(label=line.label, members=list(rest), total=value, adjustment=line.adjustment)
 
 
+def _total_by_tag(
+    line: Line, anchors: Sequence[Anchor], scale: float, vocabulary: NoteVocabulary
+) -> tuple[Line | None, list[Anchor]]:
+    """The line with its last member taken as its total, when that member is the largest of three
+    or more and equals a figure the filing tags under a concept naming a metric; with those tags.
+
+    A TOTAL BESIDE A SUBTOTAL fails `_total_by_value`: Orkla sets its segments, then a column
+    for the portfolio companies they make up, then Hydro Power, Orkla Eiendom, eliminations and
+    the group, headed only `Orkla`. Every column read as a member summed to three times the
+    company and matched nothing, so its whole segment note was dropped (2026-12-07). The group
+    column holds exactly the tagged revenue (68,598 m NOK for 2024). Taken as the total, the
+    members are partitioned against it (`assign_partitions`), which places the segments and leaves
+    the subtotal unplaced and kept. Measured the same day over each ESEF filer's newest held
+    report: 1,666 dropped tables in 515 filers held a cell equal to a tagged figure."""
+    if len(line.members) < 3:
+        return None, []
+    *rest, (_, value) = line.members
+    if not value or abs(value) < max(abs(v) for _, v in rest):
+        return None, []
+    tagged = [
+        a
+        for a in anchors
+        if a.value and _close(value * scale, a.value, scale * 2) and _metric("", [a], vocabulary)
+    ]
+    if not tagged:
+        return None, []
+    total = Line(label=line.label, members=list(rest), total=value, adjustment=line.adjustment)
+    return total, tagged
+
+
 @dataclass(slots=True)
 class _Match:
     line: Line
@@ -1180,6 +1258,7 @@ def _read_lines(
     axis: str,
     prefix: str,
     to_rounding: bool = False,
+    by_tag: bool = False,
 ) -> list[SegmentFact]:
     matched: list[_Match] = []
     for line in lines:
@@ -1193,14 +1272,17 @@ def _read_lines(
             # matching the filer's own negative tag, gave every segment a depreciation of zero.
             continue
         hits = _hits(line, anchors, scale)
+        tagged: list[Anchor] = []
         if not hits and vocabulary.spaced and line.total is None:
             # A TOTAL NO LABEL NAMES is the member equal to the sum of the others: Signify and MFE
             # head the column with the company's own name, Johnson Matthey's converted page
             # spaces `Total` as `To t a l`. Tried only when the line reconciles to nothing as it
             # stands, so a segment that happens to equal two others is never taken for it.
             found = _total_by_value(line, scale)
+            if found is None and by_tag:
+                found, tagged = _total_by_tag(line, anchors, scale, vocabulary)
             if found is not None:
-                line, hits = found, _hits(found, anchors, scale)
+                line, hits = found, tagged or _hits(found, anchors, scale)
         if not hits:
             continue
         member_sum = sum(v for _, v in line.members) * scale
@@ -1218,8 +1300,12 @@ def _read_lines(
         labelled = _metric(line.label, (), vocabulary)
         # A LINE NAMED BY NO LABEL OF ITS OWN must earn its metric by arithmetic: its members sum
         # to a fact whose concept names that metric. A total cell alone is any 計 in the table.
-        summed = [a for a in hits if _close(member_sum, a.value, sum_slack)]
+        summed = [a for a in hits if _close(member_sum, a.value, sum_slack)] or tagged
         metric = labelled or _metric(line.label, summed, vocabulary)
+        if tagged and metric != _metric("", tagged, vocabulary):
+            # A total found by its tag must be the tag of the line's own metric: a revenue line
+            # whose last column happens to equal the tagged other income is not other income.
+            continue
         if (
             metric is None
             and vocabulary.spaced

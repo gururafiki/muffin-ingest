@@ -387,6 +387,86 @@ def test_a_line_that_already_reconciles_keeps_every_member() -> None:
     assert {f.member_code for f in two.facts} == {"x:Alpha", "x:Beta"}
 
 
+#: A vocabulary that names two metrics by concept, so a total found by its tag can disagree with
+#: the line's own label.
+TAGGED = sn.NoteVocabulary(
+    headings=SPACED.headings,
+    labels=SPACED.labels,
+    concepts=(
+        ("revenue", r"^Revenue$"),
+        ("operating_income", r"^ProfitLossFromOperatingActivities$"),
+    ),
+    members=SPACED.members,
+    spaced=True,
+)
+
+
+def _tagged(html: str, *anchors: sn.Anchor) -> sn.NoteRead:
+    return sn.read_note(html, list(anchors), TAGGED, axis_prefix="x:", axes=AXES,
+                        detect_numbers=True, infer_scale=True)  # fmt: skip
+
+
+def _tag(concept: str, value: float) -> sn.Anchor:
+    return sn.Anchor(f"ifrs-full:{concept}", value, "2025-01-01", "2025-12-31", None, "EUR")
+
+
+def test_a_total_beside_a_subtotal_is_found_by_its_tag() -> None:
+    """Orkla sets its segments, a column for the portfolio companies they make up, Hydro Power,
+    and the group headed only `Orkla`, under a Norwegian label no rule names. Every column read
+    as a member came to twice the company or more, and its whole segment note was dropped. The
+    last column holds exactly the tagged revenue: taken as the total, the members are partitioned
+    against it, the segments are placed and the subtotal is kept unplaced."""
+    read = _tagged(_table([["", "Alpha", "Beta", "Portfolio", "Power", "Acme"],
+                           ["Salgsinntekter", "55", "40", "95", "5", "100"]]),
+                   _tag("Revenue", 100e6))  # fmt: skip
+    assert {f.member_code: f.partition_id for f in read.facts} == {
+        "x:Alpha": 1,
+        "x:Beta": 1,
+        "x:Power": 1,
+        "x:Portfolio": 0,
+    }
+    assert {f.metric_code for f in read.facts} == {"revenue"}
+    assert {f.reconciled_to for f in read.facts if f.partition_id} == {100e6}
+
+
+def test_a_total_found_by_its_tag_must_be_the_largest_member() -> None:
+    """A segment that happens to equal the tagged figure is no total while a larger one stands
+    beside it."""
+    read = _tagged(_table([["", "Alpha", "Beta", "Gamma"],
+                           ["Salgsinntekter", "150", "40", "100"]]),
+                   _tag("Revenue", 100e6))  # fmt: skip
+    assert read.facts == []
+
+
+def test_a_total_found_by_its_tag_must_be_the_tag_of_the_line_s_own_metric() -> None:
+    """A revenue line whose last column equals the tagged operating profit is not operating
+    profit, and is not revenue either: nothing is read from it. Its members add up to that
+    figure, so only the agreement of the label and the tag refuses them."""
+    read = _tagged(_table([["", "Alpha", "Beta", "Portfolio", "Acme"],
+                           ["Chiffre d'affaires", "60", "40", "100", "100"]]),
+                   _tag("ProfitLossFromOperatingActivities", 100e6))  # fmt: skip
+    assert read.facts == []
+
+
+def test_a_split_read_by_its_tag_never_displaces_one_read_otherwise() -> None:
+    """Veidekke states a cross-tab whose total is found only by its tag, then its revenue by
+    country. Read in document order the cross-tab took the year's geography first, and the clean
+    country split was dropped as a restatement. The tag is tried only after every table has been
+    read the ordinary way."""
+    cross = _table([["", "France", "Europe", "Sub", "Acme"],
+                    ["Salgsinntekter", "60", "40", "100", "100"]],
+                   before="Information géographique")  # fmt: skip
+    clean = _table([["", "France", "Europe", "Asie"],
+                    ["Chiffre d'affaires", "50", "30", "20"]],
+                   before="Information géographique")  # fmt: skip
+    read = _tagged(cross + clean, _tag("Revenue", 100e6))
+    placed = {f.member_code: f.value for f in read.facts if f.partition_id}
+    assert placed == {"x:France": 50e6, "x:Europe": 30e6, "x:Asie": 20e6}
+    # Alone, the cross-tab is read by its tag.
+    alone = _tagged(cross, _tag("Revenue", 100e6))
+    assert {f.member_code for f in alone.facts if f.partition_id == 1} == {"x:France", "x:Europe"}
+
+
 def test_two_columns_of_one_name_under_two_groups_are_two_members() -> None:
     """Bakkafrost sets `Faroe Islands` and `Scotland` under both `Freshwater` and `Farming`.
     Named by their own cells alone, the second pair merged into the first and the split fell
