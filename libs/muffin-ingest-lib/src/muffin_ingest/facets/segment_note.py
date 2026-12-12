@@ -546,6 +546,9 @@ class Line:
     #: The line names a member twice with two figures: periods set side by side (`2024 … 2023`),
     #: so `total`, the last total cell, may be another period's.
     periods: bool = False
+    #: Each adjustment column or row under its own name (調整額, 消去, `Eliminations`), kept as a
+    #: figure: `adjustment` is their sum, used only to offer a derived total.
+    adjustments: list[tuple[str, float]] = field(default_factory=list)
 
 
 #: A printed table is bounded, as everything the app renders is: nothing a note legitimately
@@ -830,6 +833,7 @@ def _lines(table: Table, vocabulary: NoteVocabulary) -> tuple[list[Line], list[L
     for i, (_, values) in enumerate(split_rows):
         label, _ = row_label(i)
         members: list[tuple[str, float]] = []
+        adjustments: list[tuple[str, float]] = []
         total: float | None = None
         adjustment = 0.0
         for c, value in values:
@@ -839,19 +843,21 @@ def _lines(table: Table, vocabulary: NoteVocabulary) -> tuple[list[Line], list[L
                 total = value  # the last one: 連結 after 合計 after 計
             elif role == "adjustment":
                 adjustment += value
+                adjustments.append((member_name(name, spaced), value))
             elif role is not None or not _member_text(name, spaced):
                 continue
             else:
                 members.append((_member_text(name, spaced), value))
         by_column.append(
             Line(label=label, members=_merged(members), total=total, adjustment=adjustment,
-                 periods=_side_by_side(members))
+                 periods=_side_by_side(members), adjustments=_merged(adjustments))
         )  # fmt: skip
 
     by_row: list[Line] = []
     numeric_columns = sorted({c for _, values in split_rows for c, _ in values})
     for c in numeric_columns:
         members = []
+        adjustments = []
         total = None
         adjustment = 0.0
         for i, (_, values) in enumerate(split_rows):
@@ -863,13 +869,15 @@ def _lines(table: Table, vocabulary: NoteVocabulary) -> tuple[list[Line], list[L
                 total = cell
             elif role == "adjustment":
                 adjustment += cell
+                adjustments.append((member_name(name, spaced), cell))
             elif role is not None or not _member_text(name, spaced):
                 continue
             else:
                 members.append((_member_text(name, spaced), cell))
         by_row.append(Line(label=headers[c] if c < len(headers) else "", members=_merged(members),
                            total=total, adjustment=adjustment,
-                           periods=_side_by_side(members)))  # fmt: skip
+                           periods=_side_by_side(members),
+                           adjustments=_merged(adjustments)))  # fmt: skip
     return by_column, by_row
 
 
@@ -1335,7 +1343,7 @@ def _total_by_value(line: Line, scale: float) -> Line | None:
         return None
     if not _close(value * scale, others * scale, scale * len(line.members)):
         return None
-    return Line(label=line.label, members=list(rest), total=value, adjustment=line.adjustment)
+    return replace(line, members=list(rest), total=value)
 
 
 def _total_by_tag(
@@ -1364,7 +1372,7 @@ def _total_by_tag(
     ]
     if not tagged:
         return None, []
-    total = Line(label=line.label, members=list(rest), total=value, adjustment=line.adjustment)
+    total = replace(line, members=list(rest), total=value)
     return total, tagged
 
 
@@ -1538,6 +1546,29 @@ def _read_lines(
                     parent_member=None,
                     reconciled_to=m.anchor.value if partitions[code] and not inherited else None,
                     partition_id=partitions[code],
+                )
+            )
+        # AN ADJUSTMENT IS A FIGURE THE FILING STATES, kept beside the split and never in it (the
+        # user, 2026-12-12): Japan Tobacco's 消去 of its intersegment revenue, an `Eliminations`
+        # column. The XBRL lanes keep the same facts as members at partition 0.
+        for name, value in m.line.adjustments:
+            code = f"{prefix}{name}"
+            if not name or code in partitions:
+                continue
+            facts.append(
+                SegmentFact(
+                    axis=axis,
+                    member_code=code,
+                    metric_code=m.metric,
+                    period_type=period_type,
+                    period_start=m.anchor.start or period_end,
+                    period_ending=period_end,
+                    value=value * scale,
+                    currency=m.anchor.currency,
+                    parent_axis=None,
+                    parent_member=None,
+                    reconciled_to=None,
+                    partition_id=0,
                 )
             )
     return facts

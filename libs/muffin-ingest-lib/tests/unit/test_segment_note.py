@@ -49,11 +49,19 @@ def read(name: str) -> sn.NoteRead:
     return sn.read_note(html, anchors, VOCABULARY, axis_prefix="edinet:", axes=AXES)
 
 
+def _adjustment(f: Any) -> bool:
+    """An adjustment column kept as a figure beside the split (消去, 調整額), not a member of it."""
+    return sn.role_of(f.member_code.removeprefix("edinet:"), VOCABULARY) == "adjustment"
+
+
 def split(r: sn.NoteRead, axis: str, metric: str, end: str) -> dict[str, tuple[float, int]]:
     return {
         f.member_code.removeprefix("edinet:"): (f.value, f.partition_id)
         for f in r.facts
-        if f.axis == axis and f.metric_code == metric and f.period_ending == end
+        if f.axis == axis
+        and f.metric_code == metric
+        and f.period_ending == end
+        and not _adjustment(f)
     }
 
 
@@ -82,13 +90,14 @@ def test_profit_and_assets_take_the_partition_revenue_learned() -> None:
     assets = [
         f for f in r.facts
         if f.metric_code == "total_assets" and f.period_ending == "2026-03-31"
+        and not _adjustment(f)
     ]  # fmt: skip
     assert {f.member_code: f.partition_id for f in assets} == {
         "edinet:自動車": 1, "edinet:金融": 1, "edinet:その他": 1,
     }  # fmt: skip
     assert {f.period_type for f in assets} == {"instant"}
     assert all(f.reconciled_to is None for f in assets)
-    revenue = [f for f in r.facts if f.metric_code == "revenue"]
+    revenue = [f for f in r.facts if f.metric_code == "revenue" and not _adjustment(f)]
     assert all(f.reconciled_to is not None for f in revenue)
 
 
@@ -279,7 +288,9 @@ def _revenue(value: float) -> sn.Anchor:
 
 def _members(r: sn.NoteRead, metric: str = "revenue") -> dict[str, float]:
     return {
-        f.member_code.removeprefix("edinet:"): f.value for f in r.facts if f.metric_code == metric
+        f.member_code.removeprefix("edinet:"): f.value
+        for f in r.facts
+        if f.metric_code == metric and not _adjustment(f)
     }
 
 
@@ -319,7 +330,8 @@ def test_a_revenue_by_contract_row_is_not_the_revenue_line() -> None:
     disaggregation, never the line: only 外部顧客への売上高 is read, and it is read by its label."""
     profit = sn.Anchor("jppfs_cor:OperatingIncome", 2e3, "2025-04-01", "2026-03-31", None, "JPY")
     r = _one(GROUPED, _revenue(10e3), profit)
-    assert {f.reconciled_to for f in r.facts if f.metric_code == "revenue"} == {10e3}
+    assert {f.reconciled_to for f in r.facts
+            if f.metric_code == "revenue" and not _adjustment(f)} == {10e3}  # fmt: skip
     assert {f.metric_code for f in r.facts} == {"revenue", "operating_income"}
 
 
@@ -603,7 +615,7 @@ def test_a_segment_table_under_honda_s_headings_has_its_kind() -> None:
     r = _one(HONDA, _revenue(1_000e6))
     by_axis = {
         axis: {f.member_code.removeprefix("edinet:"): f.value for f in r.facts
-               if f.axis == axis and f.metric_code == "revenue"}
+               if f.axis == axis and f.metric_code == "revenue" and not _adjustment(f)}
         for axis in AXES.values()
     }  # fmt: skip
     assert by_axis["edinet:報告セグメント"] == {"二輪事業": 300e6, "四輪事業": 700e6}
@@ -989,3 +1001,46 @@ def test_a_line_s_printed_total_names_its_figure_before_the_members_sum() -> Non
     )
     r = _one(spanned, taxes, depreciation)
     assert {(f.metric_code, f.period_ending) for f in r.facts} == {("depreciation", "2025-03-31")}
+
+
+# ── 2026-12-12: an adjustment column is a figure, kept beside the split ────────────────────────
+
+
+def test_an_adjustment_column_is_kept_as_a_figure_beside_the_split() -> None:
+    """Japan Tobacco's 消去 of its intersegment revenue (the user, 2026-12-12): kept at partition 0,
+    reconciled to nothing, never a member of the split it sits beside."""
+    html = (
+        "<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p><table>"
+        "<tr><td></td><td>たばこ</td><td>加工食品</td><td>消去</td><td>連結</td></tr>"
+        "<tr><td>外部収益</td><td>900</td><td>100</td><td>-</td><td>1,000</td></tr>"
+        "<tr><td>収益合計</td><td>903</td><td>101</td><td>△4</td><td>1,000</td></tr>"
+        "<tr><td>営業利益</td><td>300</td><td>20</td><td>△30</td><td>290</td></tr>"
+        "</table>"
+    )
+    profit = sn.Anchor("jppfs_cor:OperatingIncome", 290e6, "2025-04-01", "2026-03-31", None, "JPY")
+    r = _one(html, _revenue(1_000e6), profit)
+    kept = {(f.metric_code, f.value, f.partition_id, f.reconciled_to) for f in r.facts
+            if f.member_code == "edinet:消去"}  # fmt: skip
+    assert kept == {("revenue", 0.0, 0, None), ("operating_income", -30e6, 0, None)}
+    assert split(r, AXES["business"], "revenue", "2026-03-31") == {
+        "たばこ": (900e6, 1),
+        "加工食品": (100e6, 1),
+    }
+
+
+def test_an_adjustment_row_is_kept_as_a_figure_when_the_members_are_rows() -> None:
+    """Segments as rows, a metric per column: the 調整額 row is kept as a figure, unplaced."""
+    html = (
+        "<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p><table>"
+        "<tr><td></td><td>外部顧客への売上高</td><td>セグメント利益</td></tr>"
+        "<tr><td>日本</td><td>600</td><td>60</td></tr>"
+        "<tr><td>北米</td><td>400</td><td>50</td></tr>"
+        "<tr><td>調整額</td><td>-</td><td>△20</td></tr>"
+        "<tr><td>連結</td><td>1,000</td><td>90</td></tr>"
+        "</table>"
+    )
+    profit = sn.Anchor("jppfs_cor:OperatingIncome", 90e6, "2025-04-01", "2026-03-31", None, "JPY")
+    r = _one(html, _revenue(1_000e6), profit)
+    kept = {(f.metric_code, f.value, f.partition_id) for f in r.facts
+            if f.member_code == "edinet:調整額"}  # fmt: skip
+    assert ("operating_income", -20e6, 0) in kept

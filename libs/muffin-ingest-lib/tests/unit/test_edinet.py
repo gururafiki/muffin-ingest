@@ -37,11 +37,13 @@ import pytest
 import respx
 
 from muffin_ingest.facets import edinet as fe
+from muffin_ingest.facets import segment_note as sn
 from muffin_ingest.facets import segments
 from muffin_ingest.providers import edinet
 from tests.unit import edinet_rules
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "edinet"
+NOTE_RULES = edinet_rules.vocabulary().note
 
 
 def instance(name: str) -> str:
@@ -53,7 +55,10 @@ def split(r: fe.ReportRead, axis: str, end: str, metric: str = "revenue") -> dic
     return {
         f.member_code.removeprefix("edinet:"): f.value
         for f in r.note.facts
-        if f.axis == f"edinet:{axis}" and f.metric_code == metric and f.period_ending == end
+        if f.axis == f"edinet:{axis}"
+        and f.metric_code == metric
+        and f.period_ending == end
+        and sn.role_of(f.member_code.removeprefix("edinet:"), NOTE_RULES) != "adjustment"
     }
 
 
@@ -248,7 +253,12 @@ def test_makita_s_regions_as_segments_beside_its_regional_table() -> None:
     }
     assert sum(split(r, "製品及びサービス", "2026-03-31").values()) == 777_600e6
     # Profit does not reconcile (adjustments), so it takes revenue's split unreconciled.
-    profit = [f for f in r.note.facts if f.metric_code == "operating_income"]
+    profit = [
+        f
+        for f in r.note.facts
+        if f.metric_code == "operating_income"
+        and sn.role_of(f.member_code.removeprefix("edinet:"), NOTE_RULES) != "adjustment"
+    ]
     assert profit and all(f.partition_id == 1 and f.reconciled_to is None for f in profit)
 
 

@@ -339,7 +339,7 @@ def test_a_gross_row_reconciles_to_its_total_less_the_eliminations() -> None:
     page = gross_page(("甲业务", "乙业务", "丙业务"), ("6,000", "3,970", "40", "(10)", "10,000"))
     result = cn_note.read_page_lines([(0, page)], FY, rules.vocabulary())
     assert split(result, "revenue", FY) == {"甲业务": 6000, "乙业务": 3970, "丙业务": 40}
-    assert {f.reconciled_to for f in result.facts} == {10_010e6}
+    assert {f.reconciled_to for f in result.facts if f.partition_id} == {10_010e6}
 
 
 def test_a_split_must_add_up_to_the_note_s_own_rounding() -> None:

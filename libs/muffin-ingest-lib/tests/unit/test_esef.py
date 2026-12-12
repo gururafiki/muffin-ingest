@@ -247,11 +247,11 @@ def test_a_lower_case_row_continues_the_label_above() -> None:
 def test_a_derived_target_is_taken_only_when_the_members_add_up_to_it() -> None:
     gross = _read(_table([["", "Alpha", "Beta", "Éliminations", "Total"],
                           ["Chiffre d'affaires", "65", "40", "(5)", "100"]]))  # fmt: skip
-    assert {f.reconciled_to for f in gross.facts} == {105e6}
+    assert {f.reconciled_to for f in gross.facts if f.partition_id} == {105e6}
     # The same table with members that already reconcile keeps the tagged figure.
     net = _read(_table([["", "Alpha", "Beta", "Éliminations", "Total"],
                         ["Chiffre d'affaires", "60", "40", "-", "100"]]))  # fmt: skip
-    assert {f.reconciled_to for f in net.facts} == {100e6}
+    assert {f.reconciled_to for f in net.facts if f.partition_id} == {100e6}
 
 
 def test_a_kind_named_in_prose_is_local_to_its_table() -> None:
@@ -373,8 +373,8 @@ def test_a_member_equal_to_the_sum_of_the_others_is_the_total(total: str) -> Non
 def test_a_total_found_by_value_allows_for_the_eliminations() -> None:
     read = _read(_table([["", "Alpha", "Beta", "Éliminations", "Acme"],
                          ["Chiffre d'affaires", "65", "40", "(5)", "100"]]))  # fmt: skip
-    assert {f.member_code for f in read.facts} == {"x:Alpha", "x:Beta"}
-    assert {f.reconciled_to for f in read.facts} == {105e6}
+    assert {f.member_code for f in read.facts if f.partition_id} == {"x:Alpha", "x:Beta"}
+    assert {f.reconciled_to for f in read.facts if f.partition_id} == {105e6}
 
 
 def test_a_line_that_already_reconciles_keeps_every_member() -> None:
@@ -713,7 +713,7 @@ def test_a_name_opening_with_a_total_word_is_the_total() -> None:
     assert not read.facts
     sca = _read(_table([["", "Skog", "Massa", "Éliminations", "Summa koncernen"],
                         ["Chiffre d'affaires", "70", "50", "(20)", "100"]]))  # fmt: skip
-    assert {f.member_code for f in sca.facts} == {"x:Skog", "x:Massa"}
+    assert {f.member_code for f in sca.facts if f.partition_id} == {"x:Skog", "x:Massa"}
     assert sn._member_text("TotalEnergies", True) == "TotalEnergies"
 
 
