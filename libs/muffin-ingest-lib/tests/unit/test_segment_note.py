@@ -1155,6 +1155,102 @@ def test_a_piece_of_a_footnote_is_no_heading(fragment: str) -> None:
     assert sn._is_heading("3.主要な顧客ごとの情報")
 
 
+def _rows(*rows: tuple[str, ...]) -> str:
+    return "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>" for r in rows)
+
+
+SEKISUI_LEFT = _rows(
+    ("", "報告セグメント", "", ""),
+    ("", "戸建住宅", "賃貸住宅", "建築"),
+    ("売上高", "", "", ""),
+    ("(1)外部顧客への売上高", "300", "200", "100"),
+    ("(2)セグメント間の内部売上高又は振替高", "5", "-", "-"),
+)
+SEKISUI_RIGHT = _rows(
+    ("", "報告セグメント", "", "その他", "合計", "調整額", "連結財務諸表計上額"),
+    ("", "国際", "計", "", "", "", ""),
+    ("売上高", "", "", "", "", "", ""),
+    ("(1)外部顧客への売上高", "390", "990", "10", "1,000", "-", "1,000"),
+    ("(2)セグメント間の内部売上高又は振替高", "-", "5", "-", "5", "△5", "-"),
+)
+
+
+def test_a_table_split_by_a_page_break_is_one_table() -> None:
+    """Sekisui House's business table runs onto the next page: six segments in one HTML table,
+    国際事業, 計, その他, 合計, 調整額 and the consolidated column in the next, with nothing
+    between. Neither half adds up to the company; joined, the segments and その他 do."""
+    html = (
+        "<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p>"
+        f"<table>{SEKISUI_LEFT}</table><table>{SEKISUI_RIGHT}</table>"
+    )
+    r = _one(html, _revenue(1_000e6))
+    placed = {f.member_code.removeprefix("edinet:"): f.value for f in r.facts
+              if f.metric_code == "revenue" and f.partition_id}  # fmt: skip
+    assert placed == {"戸建住宅": 300e6, "賃貸住宅": 200e6, "建築": 100e6, "国際": 390e6,
+                      "その他": 10e6}  # fmt: skip
+    assert r.tables == 1
+    # Kept as printed, one table: the second half's label column is not repeated mid-row.
+    assert r.printed[0].rows[3] == ["(1)外部顧客への売上高", "300", "200", "100", "390", "990",
+                                    "10", "1,000", "-", "1,000"]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("between", "joined"),
+    [
+        ("", True),
+        ("<p>(単位:百万円)</p>", True),
+        # A period line opens the next year's table: Daiwa House's FY2025 right half is followed
+        # by FY2026's left half, rows alike.
+        ("<p>当連結会計年度(自 2025年4月1日 至 2026年3月31日)</p>", False),
+    ],
+)
+def test_only_a_unit_line_may_stand_between_a_table_and_its_continuation(
+    between: str, joined: bool
+) -> None:
+    html = (
+        "<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p>"
+        f"<table>{SEKISUI_LEFT}</table>{between}<table>{SEKISUI_RIGHT}</table>"
+    )
+    assert (_one(html, _revenue(1_000e6)).tables == 1) is joined
+
+
+def test_a_continuation_lines_up_by_label_and_has_a_header() -> None:
+    """Rows that do not line up are two tables, and so are halves with no header to name their
+    columns."""
+    other_rows = SEKISUI_RIGHT.replace("(2)セグメント間の内部売上高又は振替高", "セグメント利益")
+    html = (
+        "<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p>"
+        f"<table>{SEKISUI_LEFT}</table><table>{other_rows}</table>"
+    )
+    assert _one(html, _revenue(1_000e6)).tables == 2
+    headerless = (
+        "<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p>"
+        f"<table>{_rows(('外部顧客への売上高', '300', '200'))}</table>"
+        f"<table>{_rows(('外部顧客への売上高', '400', '100'))}</table>"
+    )
+    assert _one(headerless, _revenue(1_000e6)).tables == 2
+    # Unlabelled halves of different lengths stay two tables.
+    left = _rows(("日本", "北米"), ("600", "300"), ("500", "200"))
+    right = _rows(("その他", "合計"), ("100", "1,000"))
+    uneven = f"<p>地域ごとの情報</p><table>{left}</table><table>{right}</table>"
+    assert _one(uneven, _revenue(1_000e6)).tables == 2
+
+
+def test_a_geography_table_split_with_no_row_labels_is_one_table() -> None:
+    """E00183 sets seven regions in one table and その他 and 合計 in the next, figures only."""
+    left = _rows(("日本", "北米", "中国"), ("600", "200", "100"))
+    right = _rows(("その他", "合計"), ("100", "1,000"))
+    html = f"<p>地域ごとの情報</p><p>(単位:百万円)</p><table>{left}</table><table>{right}</table>"
+    r = _one(html, _revenue(1_000e6))
+    placed = {f.member_code.removeprefix("edinet:") for f in r.facts if f.partition_id}
+    assert placed == {"日本", "北米", "中国", "その他"}
+
+
+def test_a_footnote_mark_may_hold_spaces() -> None:
+    """Daiwa House heads its consolidated column 「連結 財務諸表 計上額 ( 注3 )」."""
+    assert sn.member_name("連結 財務諸表 計上額 ( 注3 )") == "連結財務諸表計上額"
+
+
 def test_a_member_with_no_figure_casts_no_vote() -> None:
     """E00250's own shape: segments across, revenue by kind down. Read down, the construction
     column names three kinds, one of them only by a dash, and equals a tagged figure (the
