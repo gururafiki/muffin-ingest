@@ -310,8 +310,12 @@ def tables(html: str, inline: bool = False) -> list[Table]:
 #: only `(注)3` left 「…計上額,4」, which is no total, so the column was stored as a member of
 #: its own split.
 _NOTES = r"\d+(?:\s*[、,・]\s*\d+)*"
+#: The brackets may hold spaces: Daiwa House heads its consolidated column 「連結 財務諸表 計上額
+#: ( 注3 )」, which unstripped was no total, and the column was placed alone as a member (14 reports
+#: the tagged-split check disputes, 2026-12-12).
 _FOOTNOTE = re.compile(
-    rf"(\(注\)\s*(?:{_NOTES})?|\(注\s*{_NOTES}\)|※\s*\d*|\(\*\d+\)|\*\d+|注\s*{_NOTES}$|\(\d\)$)"
+    rf"(\(\s*注\s*\)\s*(?:{_NOTES})?|\(\s*注\s*{_NOTES}\s*\)|※\s*\d*|\(\*\d+\)|\*\d+"
+    rf"|注\s*{_NOTES}$|\(\d\)$)"
 )
 #: A dash alone: hyphen-minus, full-width, em, horizontal bar, hyphen, minus sign, en dash.
 _NIL = frozenset({"-", "\uff0d", "\u2014", "\u2015", "\u2010", "\u2212", "\u2013"})
@@ -720,6 +724,93 @@ def _is_heading(text: str) -> bool:
     return not text.endswith("。") and not _NOTE_MARK.match(text) and not _FRAGMENT.search(text)
 
 
+def _header_height(rows: Sequence[Sequence[str]]) -> int:
+    """How many leading rows hold no figure: the header, a unit row and a section row (売上高)."""
+    head = 0
+    while head < len(rows) and not _is_number_row(rows[head]):
+        head += 1
+    return head
+
+
+def _row_labels(rows: Sequence[Sequence[str]]) -> list[str | None]:
+    """Each row's label, or None where it opens with a figure or nothing."""
+    labels: list[str | None] = []
+    for row in rows:
+        first = row[0].strip() if row else ""
+        labels.append(member_name(first) if first and number(first) is None else None)
+    return labels
+
+
+def _continues(first: Table, second: Table) -> bool:
+    """`second` is `first` carried past a page break: nothing but a unit line stands between them,
+    and their figure rows line up, by label, or by count where neither labels its rows."""
+    if any(text.strip() and not _UNIT_TEXT.fullmatch(clean(text)) for text in second.before):
+        return False
+    h1, h2 = _header_height(first.rows), _header_height(second.rows)
+    if not h1 or not h2:
+        return False
+    # A CONTINUATION ADDS COLUMNS: the names under which each half sets its figures are new in the
+    # second. Two whole tables, a year restated under the same names, share them (E04768).
+    names1 = {member_name(c) for c in first.rows[h1 - 1][1:]} - {""}
+    names2 = {member_name(c) for c in second.rows[h2 - 1]} - {""}
+    if names1 & names2:
+        return False
+    rows1, rows2 = first.rows[h1:], second.rows[h2:]
+    if not rows1 or len(rows1) != len(rows2):
+        return False
+    labels1, labels2 = _row_labels(rows1), _row_labels(rows2)
+    if all(label is None for label in labels2):
+        return all(label is None for label in labels1)
+    return labels1 == labels2
+
+
+def _join(first: Table, second: Table) -> Table:
+    """The two halves as one table: the second's columns appended to each row of the first, its
+    label column dropped where it repeats the first's, and the shorter header padded at the top."""
+    cut = (
+        0
+        if all(label is None for label in _row_labels(second.rows[_header_height(second.rows) :]))
+        else 1
+    )
+    h1, h2 = _header_height(first.rows), _header_height(second.rows)
+    height = max(h1, h2)
+    w1 = len(first.rows[0]) if first.rows else 0
+    w2 = len(second.rows[0]) if second.rows else 0
+
+    def padded(rows: list[list[str]], h: int, width: int) -> list[list[str]]:
+        return [[""] * width for _ in range(height - h)] + rows
+
+    def padded_flags(flags: list[list[bool]], h: int, width: int) -> list[list[bool]]:
+        return [[False] * width for _ in range(height - h)] + flags
+
+    rows1, rows2 = padded(first.rows, h1, w1), padded(second.rows, h2, w2)
+    rows = [a + b[cut:] for a, b in zip(rows1, rows2, strict=True)]
+
+    def joined(f1: list[list[bool]] | None, f2: list[list[bool]] | None) -> list[list[bool]] | None:
+        if f1 is None or f2 is None:
+            return None
+        a, b = padded_flags(f1, h1, w1), padded_flags(f2, h2, w2)
+        return [x + y[cut:] for x, y in zip(a, b, strict=True)]
+
+    return Table(rows=rows, before=first.before, copies=joined(first.copies, second.copies),
+                 spanned=joined(first.spanned, second.spanned))  # fmt: skip
+
+
+def _page_joined(found: list[Table]) -> list[Table]:
+    """TABLES SPLIT BY A PAGE BREAK, joined (EDINET). A filer's HTML carries one table per printed
+    page, so a table running onto the next page arrives as two with nothing between them: Sekisui
+    House sets six segments in one and 国際事業, 計, その他, 合計, 調整額 and the consolidated
+    column in the next. Neither half adds up to a tag, so the year was read from neither (the
+    tagged-split check's disputes, 2026-12-12)."""
+    out: list[Table] = []
+    for table in found:
+        if out and _continues(out[-1], table):
+            out[-1] = _join(out[-1], table)
+        else:
+            out.append(table)
+    return out
+
+
 def _is_number_row(row: Sequence[str]) -> bool:
     return any(number(c) is not None and c not in _NIL for c in row)
 
@@ -1076,7 +1167,8 @@ def read_note(
                       for f in kept if f.partition_id)  # fmt: skip
         return kept
 
-    for table in tables(html, inline=vocabulary.spaced):
+    found = tables(html, inline=vocabulary.spaced)
+    for table in found if vocabulary.spaced else _page_joined(found):
         out.tables += 1
         seen = _printed(table, out.tables - 1)
 
