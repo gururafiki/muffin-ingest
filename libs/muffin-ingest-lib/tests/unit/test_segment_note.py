@@ -891,6 +891,26 @@ def test_only_a_business_heading_in_the_header_names_the_segments() -> None:
     assert {f.axis for f in r.facts} == {AXES["geography"]}
 
 
+def test_a_product_table_set_under_its_segments_stays_a_product_table() -> None:
+    """E35967's shape: 「製品及びサービスごとの情報」 over a 報告セグメント group header, HRM事業
+    over クラウド and オンプレミス. Its product split is the point of the table."""
+    html = (
+        "<p>1 製品及びサービスごとの情報</p><p>(単位:百万円)</p><table>"
+        "<tr><td></td><td colspan='4'>報告セグメント</td><td rowspan='3'>合計</td></tr>"
+        "<tr><td></td><td colspan='3'>HRM事業</td><td rowspan='2'>不動産賃貸事業</td></tr>"
+        "<tr><td></td><td>クラウド</td><td>オンプレミス</td><td>計</td></tr>"
+        "<tr><td>外部顧客への売上高</td><td>600</td><td>300</td><td>900</td><td>100</td>"
+        "<td>1,000</td></tr>"
+        "</table>"
+    )
+    r = _one(html, _revenue(1_000e6))
+    assert {f.axis for f in r.facts} == {AXES["product"]}
+    assert {f.member_code.removeprefix("edinet:") for f in r.facts if f.partition_id} >= {
+        "クラウド",
+        "オンプレミス",
+    }
+
+
 def test_a_skip_carried_from_the_table_before_still_wins_over_the_segments_header() -> None:
     """A goodwill table by segment is headed by the segments, and its prior-year twin follows it
     under no heading of its own: both stay skipped, whatever they sum to."""
@@ -946,3 +966,20 @@ def test_a_cell_a_span_repeats_is_printed_blank() -> None:
     r = _one(html, _revenue(10e6))
     assert r.printed[0].rows[:2] == [["区分", "報告セグメント", "", ""], ["", "A", "B", "計"]]
     assert _members(r) == {"A": 6e6, "B": 4e6}
+
+
+def test_a_line_s_printed_total_names_its_figure_before_the_members_sum() -> None:
+    """Kansai Paint's FY2018 depreciation: members rounded to 9,999 beside a printed total of
+    10,000, the figure tagged for that year, and an unrelated fact of the next year of 9,999."""
+    html = (
+        "<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p><table>"
+        "<tr><td></td><td>日本</td><td>インド</td><td>合計</td></tr>"
+        "<tr><td>減価償却費</td><td>6,000</td><td>3,999</td><td>10,000</td></tr>"
+        "</table>"
+    )
+    next_year = ("2025-04-01", "2026-03-31", None, "JPY")
+    this_year = ("2024-04-01", "2025-03-31", None, "JPY")
+    taxes = sn.Anchor("jppfs_cor:IncomeTaxesCurrent", 9_999e6, *next_year)
+    depreciation = sn.Anchor("jpcrp_cor:DepreciationSegmentInformation", 10_000e6, *this_year)
+    r = _one(html, taxes, depreciation)
+    assert {(f.metric_code, f.period_ending) for f in r.facts} == {("depreciation", "2025-03-31")}

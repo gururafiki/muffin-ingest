@@ -1056,12 +1056,20 @@ def read_note(
             # revenue, then gives that revenue by region: the sentence names customers, a skipped
             # kind, and its table of places is geography whatever the prose said before it.
             table_kind = "geography"
-        if not vocabulary.spaced and table_kind != "skip" and _names_segments(table, vocabulary):
-            # A TABLE WHOSE OWN HEADER NAMES THE REPORTABLE SEGMENTS IS A SEGMENT TABLE, whatever
-            # kind a line before it named. Japan Tobacco defines its clusters above its FY2025 table
-            # (「Western Europe:西欧地域」), the line read as a geography heading, and the business
-            # table under it, headed 報告セグメント, was refused for naming no place (2026-12-07).
-            # A skip still wins: a goodwill table by segment is headed by the segments too.
+        if (
+            not vocabulary.spaced
+            and table_kind in (None, "geography")
+            and _names_segments(table, vocabulary)
+        ):
+            # A TABLE WHOSE OWN HEADER NAMES THE REPORTABLE SEGMENTS IS NO GEOGRAPHY TABLE. Japan
+            # Tobacco defines its clusters above its FY2025 table (「Western Europe:西欧地域」),
+            # the line read as a geography heading, and the business table under it, headed
+            # 報告セグメント, was refused for naming no place (2026-12-07). Kansai Paint's regional
+            # segments, headed so too, were filed as regions.
+            # A PRODUCT HEADING KEEPS ITS TABLE: a product split is set under its segments, a
+            # 報告セグメント group header over HRM事業 over クラウド and オンプレミス (the gate,
+            # 2026-12-12, cost three filers their product splits before this). A skip keeps its
+            # table too: a goodwill table by segment is headed by the segments.
             table_kind = "business"
         if table_kind is None:
             out.no_kind += 1
@@ -1423,7 +1431,20 @@ def _read_lines(
         metric = metric or (hint if not line.label and summed else None)
         if metric is None:
             continue
-        anchor = min(hits, key=lambda a: abs(member_sum - a.value))
+        # THE LINE'S OWN PRINTED TOTAL NAMES ITS FIGURE before the members' sum does. Kansai
+        # Paint's FY2018 depreciation sums to 13,173 百万円 beside a printed total of 13,176, the
+        # figure it tags for that year; the nearest tag to 13,173 was FY2019's current income tax,
+        # 13,172, so the year was filed as FY2019, displacing the FY2019 table (2026-12-12). Only
+        # a figure the members also reconcile to: segments stated before their eliminations add up
+        # to the derived figure, not to the printed total. A printed figure, truncated or rounded
+        # to the table's unit, is less than one unit from its tag.
+        printed = line.total * scale if line.total is not None else None
+        stated = [
+            a for a in hits
+            if printed is not None and abs(printed - a.value) < scale
+            and _close(member_sum, a.value, sum_slack)
+        ]  # fmt: skip
+        anchor = min(stated or hits, key=lambda a: abs(member_sum - a.value))
         matched.append(_Match(line, anchor, metric, _close(member_sum, anchor.value, sum_slack)))
     if not matched:
         return []
