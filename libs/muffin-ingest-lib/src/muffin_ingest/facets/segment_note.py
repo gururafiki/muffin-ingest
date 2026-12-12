@@ -122,6 +122,9 @@ class Table:
     #: Which cells are a `colspan` repeating the cell to their left, where the parser knows.
     #: Without it, equal neighbours are taken for a span.
     copies: list[list[bool]] | None = None
+    #: Which cells repeat another cell, by `colspan` or by `rowspan`. Only the printed table reads
+    #: it (`_printed`), so a reading never depends on it.
+    spanned: list[list[bool]] | None = None
 
 
 #: Elements that end a word: a block, a line break, a superscript (a footnote marker after a name).
@@ -215,10 +218,11 @@ class _Grids(HTMLParser):
         elif tag == "table":
             self._depth -= 1
             if self._depth == 0:
-                rows, copies = _expand_with_copies(self._raw)
+                rows, copies, spanned = _expand_with_copies(self._raw)
                 self.tables.append(
-                    Table(rows=rows, before=self._text, copies=copies if self.inline else None)
-                )
+                    Table(rows=rows, before=self._text, copies=copies if self.inline else None,
+                          spanned=spanned)
+                )  # fmt: skip
                 self._text = []
         if tag not in ("td", "th"):
             self._block(tag)
@@ -248,14 +252,17 @@ def _expand(raw: list[list[tuple[str, int, int]]]) -> list[list[str]]:
 
 def _expand_with_copies(
     raw: list[list[tuple[str, int, int]]],
-) -> tuple[list[list[str]], list[list[bool]]]:
-    """The grid, and which of its cells a `colspan` repeated from the cell to their left."""
+) -> tuple[list[list[str]], list[list[bool]], list[list[bool]]]:
+    """The grid; which of its cells a `colspan` repeated from the cell to their left; and which
+    repeat another cell by either span."""
     grid: list[list[str]] = []
     copies: list[list[bool]] = []
+    spanned: list[list[bool]] = []
     carried: dict[tuple[int, int], tuple[str, bool]] = {}
     for r, cells in enumerate(raw):
         row: list[str] = []
         copy: list[bool] = []
+        span: list[bool] = []
         c = 0
         queue = list(cells)
         while queue or (r, c) in carried:
@@ -263,21 +270,25 @@ def _expand_with_copies(
                 text, repeated = carried.pop((r, c))
                 row.append(text)
                 copy.append(repeated)
+                span.append(True)
                 c += 1
                 continue
             text, colspan, rowspan = queue.pop(0)
             for dc in range(colspan):
                 row.append(text)
                 copy.append(dc > 0)
+                span.append(dc > 0)
                 for dr in range(1, rowspan):
                     carried[(r + dr, c + dc)] = (text, dc > 0)
             c += colspan
         grid.append(row)
         copies.append(copy)
+        spanned.append(span)
     width = max((len(r) for r in grid), default=0)
     return (
         [r + [""] * (width - len(r)) for r in grid],
         [k + [False] * (width - len(k)) for k in copies],
+        [k + [False] * (width - len(k)) for k in spanned],
     )
 
 
@@ -491,6 +502,7 @@ def in_convention(table: Table, convention: str) -> Table:
         rows=[[one(c) for c in row] for row in table.rows],
         before=table.before,
         copies=table.copies,
+        spanned=table.spanned,
     )
 
 
@@ -561,11 +573,19 @@ class NoteTable:
 
 
 def _printed(table: Table, position: int) -> tuple[int, str, list[list[str]]]:
+    """The table as printed. A cell a span repeated is blank, as on the page: the expanded grid
+    repeats 「クラスター別」 over each of the seven columns Japan Tobacco spans it across."""
     lines = [t[:MAX_HEADING_LINE] for t in table.before[-MAX_HEADING_LINES:]]
+    spanned = table.spanned or []
+
+    def repeated(r: int, c: int) -> bool:
+        return r < len(spanned) and c < len(spanned[r]) and spanned[r][c]
+
     rows = [
-        [c[:MAX_PRINTED_CELL] for c in row[:MAX_PRINTED_COLUMNS]]
-        for row in table.rows[:MAX_PRINTED_ROWS]
-    ]
+        ["" if repeated(r, c) else cell[:MAX_PRINTED_CELL]
+         for c, cell in enumerate(row[:MAX_PRINTED_COLUMNS])]
+        for r, row in enumerate(table.rows[:MAX_PRINTED_ROWS])
+    ]  # fmt: skip
     return position, "\n".join(lines), rows
 
 
@@ -1036,6 +1056,13 @@ def read_note(
             # revenue, then gives that revenue by region: the sentence names customers, a skipped
             # kind, and its table of places is geography whatever the prose said before it.
             table_kind = "geography"
+        if not vocabulary.spaced and table_kind != "skip" and _names_segments(table, vocabulary):
+            # A TABLE WHOSE OWN HEADER NAMES THE REPORTABLE SEGMENTS IS A SEGMENT TABLE, whatever
+            # kind a line before it named. Japan Tobacco defines its clusters above its FY2025 table
+            # (「Western Europe:西欧地域」), the line read as a geography heading, and the business
+            # table under it, headed 報告セグメント, was refused for naming no place (2026-12-07).
+            # A skip still wins: a goodwill table by segment is headed by the segments too.
+            table_kind = "business"
         if table_kind is None:
             out.no_kind += 1
             record("no_kind", None, scale)
@@ -1085,6 +1112,23 @@ def read_note(
             out.facts += facts
             out.printed[at] = replace(out.printed[at], outcome="read")
     return out
+
+
+def _names_segments(table: Table, vocabulary: NoteVocabulary) -> bool:
+    """A header cell of the table is, whole, a heading that names the business segments
+    (「報告セグメント」), not merely a label holding it (「報告セグメント計」 is a total)."""
+    business = [h.pattern for h in vocabulary.headings if h.kind == "business"]
+    rows = table.rows
+    head = 0
+    while head < len(rows) and _is_header_row(rows[head], vocabulary.spaced):
+        head += 1
+    return any(
+        re.fullmatch(pattern, member_name(cell, vocabulary.spaced))
+        for row in rows[:head]
+        for cell in row
+        if cell.strip()
+        for pattern in business
+    )
 
 
 def role_of(label: str, vocabulary: NoteVocabulary) -> str | None:
@@ -1384,6 +1428,16 @@ def _read_lines(
     if not matched:
         return []
 
+    def non_positive(m: _Match) -> bool:
+        """A REVENUE SPLIT TOTALLING ZERO OR LESS IS NOT A SPLIT OF THE COMPANY, the rule SEC's
+        reader has kept since 2026-11-21 (`segments`). Quilter's FY2022 revenue,
+        investment returns on policyholder funds included, is a tagged -3,527 m, and its three
+        segments add up to it exactly: placed, it was served as a split of a negative company.
+        Its members are kept, unplaced, and teach no other line its split. Revenue and total income
+        only: segment profit legitimately reconciles to a loss. A placed split sums to its anchor,
+        so the anchor's sign is the split's."""
+        return m.metric in LEARNS_FROM and not m.anchor.value > 0
+
     # ONE LINE PER (metric, period): the one whose members reconcile, else the first. Toyota's 計
     # row (with intersegment sales) totals to the same 連結 figure as its external-revenue row.
     chosen: dict[tuple[str, str | None, str | None], _Match] = {}
@@ -1408,7 +1462,7 @@ def _read_lines(
     learned: dict[str | None, dict[str, int]] = {}
     for learned_from in LEARNS_FROM:
         for m in chosen.values():
-            if m.metric == learned_from:
+            if m.metric == learned_from and not non_positive(m):
                 learned.setdefault(m.anchor.end or m.anchor.instant, partitions_of(m))
 
     facts: list[SegmentFact] = []
@@ -1424,7 +1478,9 @@ def _read_lines(
             period_type = "instant"
         partitions = partitions_of(m)
         inherited = False
-        if not any(partitions.values()) and period_end in learned:
+        if non_positive(m):
+            partitions = dict.fromkeys(partitions, 0)
+        elif not any(partitions.values()) and period_end in learned:
             partitions = {code: learned[period_end].get(code, 0) for code in partitions}
             inherited = True
         for name, value in m.line.members:

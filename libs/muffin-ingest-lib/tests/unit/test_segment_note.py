@@ -15,6 +15,7 @@ from __future__ import annotations
 import collections
 import gzip
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -828,3 +829,120 @@ def test_the_fallback_reading_keeps_the_consolidated_anchors() -> None:
     assert _members(r) == {"A事業": 60e6, "B事業": 40e6}
     profit = [f for f in r.facts if f.metric_code == "operating_income"]
     assert profit and {f.reconciled_to for f in profit} == {12e6}
+
+
+# ── 2026-12-12: the header names the segments; spans print blank ───────────────────────────────
+
+
+#: Japan Tobacco's FY2025 shape (S100XSSA): its clusters are defined above the table, one of them
+#: 「Western Europe:西欧地域」, a short line that reads as a geography heading; the table under it
+#: is headed 報告セグメント.
+CLUSTERS = (
+    "<p>報告セグメントごとの売上収益及び利益に関する情報</p><p>(単位:百万円)</p><table>"
+    "<tr><td></td><td colspan='3'>報告セグメント</td></tr>"
+    "<tr><td></td><td>たばこ</td><td>加工食品</td><td>計</td></tr>"
+    "<tr><td>外部収益</td><td>900</td><td>100</td><td>1,000</td></tr>"
+    "</table>"
+    "<p>Asia:日本を含むアジア全域</p><p>Western Europe:西欧地域</p>"
+    "<p>(単位:百万円)</p><table>"
+    "<tr><td></td><td colspan='3'>報告セグメント</td></tr>"
+    "<tr><td></td><td>たばこ</td><td>加工食品</td><td>計</td></tr>"
+    "<tr><td>外部収益</td><td>1,100</td><td>100</td><td>1,200</td></tr>"
+    "</table>"
+)
+
+
+def _prior_revenue(value: float) -> sn.Anchor:
+    return sn.Anchor("jppfs_cor:NetSales", value, "2024-04-01", "2025-03-31", None, "JPY")
+
+
+def test_a_table_headed_by_its_reportable_segments_is_business() -> None:
+    r = _one(CLUSTERS, _prior_revenue(1_000e6), _revenue(1_200e6))
+    current = {f.member_code.removeprefix("edinet:"): (f.value, f.partition_id)
+               for f in r.facts if f.period_ending == "2026-03-31"}  # fmt: skip
+    assert current == {"たばこ": (1_100e6, 1), "加工食品": (100e6, 1)}
+    assert {f.axis for f in r.facts} == {AXES["business"]}
+    assert r.no_kind == 0
+
+
+def test_a_header_cell_holding_the_segments_word_is_not_the_segments_header() -> None:
+    """「報告セグメント計」 is the segments' total, which a region table may carry too: only a cell
+    that is, whole, a business heading names the segments."""
+    html = (
+        "<p>地域ごとの情報</p><p>(単位:百万円)</p><table>"
+        "<tr><td></td><td>製品A</td><td>製品B</td><td>報告セグメント計</td></tr>"
+        "<tr><td>売上高</td><td>600</td><td>400</td><td>1,000</td></tr>"
+        "</table>"
+    )
+    r = _one(html, _revenue(1_000e6))
+    assert (r.no_kind, r.facts) == (1, [])
+
+
+def test_only_a_business_heading_in_the_header_names_the_segments() -> None:
+    """A region table often names its corner cell 「地域」, a geography heading: it stays
+    geography."""
+    html = (
+        "<p>地域ごとの情報</p><p>(単位:百万円)</p><table>"
+        "<tr><td>地域</td><td>日本</td><td>北米</td><td>合計</td></tr>"
+        "<tr><td>売上高</td><td>600</td><td>400</td><td>1,000</td></tr>"
+        "</table>"
+    )
+    r = _one(html, _revenue(1_000e6))
+    assert {f.axis for f in r.facts} == {AXES["geography"]}
+
+
+def test_a_skip_carried_from_the_table_before_still_wins_over_the_segments_header() -> None:
+    """A goodwill table by segment is headed by the segments, and its prior-year twin follows it
+    under no heading of its own: both stay skipped, whatever they sum to."""
+    html = (
+        "<p>報告セグメントごとののれんの償却額及び未償却残高に関する情報</p><p>(単位:百万円)</p>"
+        "<table><tr><td></td><td colspan='3'>報告セグメント</td></tr>"
+        "<tr><td></td><td>A</td><td>B</td><td>計</td></tr>"
+        "<tr><td>当期末残高</td><td>6</td><td>4</td><td>10</td></tr></table>"
+        "<p>(単位:百万円)</p>"
+        "<table><tr><td></td><td colspan='3'>報告セグメント</td></tr>"
+        "<tr><td></td><td>A</td><td>B</td><td>計</td></tr>"
+        "<tr><td>当期末残高</td><td>6</td><td>4</td><td>10</td></tr></table>"
+    )
+    r = _one(html, _revenue(10e6))
+    assert (r.skipped_kind, r.facts) == (2, [])
+
+
+def test_a_line_longer_than_a_heading_is_prose_where_the_header_names_no_segments() -> None:
+    """Musashino's shape without its 報告セグメント header: a 70-character list of businesses
+    holding 地域 comes between two business tables. Read as a heading, it made the second table
+    geography, refused for naming no place."""
+    prose = (
+        "当行グループは、銀行業務を中心に、リース業務、信用保証業務、地域商社業務、"
+        + "ベンチャー投資業務等" * 4
+    )
+    assert len(prose) > 60 and "。" not in prose
+    html = (
+        "<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p><table>"
+        "<tr><td></td><td>銀行業</td><td>リース業</td><td>合計</td></tr>"
+        "<tr><td>外部顧客への売上高</td><td>600</td><td>400</td><td>1,000</td></tr>"
+        f"</table><p>{prose}</p><p>(単位:百万円)</p><table>"
+        "<tr><td></td><td>銀行業</td><td>リース業</td><td>合計</td></tr>"
+        "<tr><td>外部顧客への売上高</td><td>700</td><td>500</td><td>1,200</td></tr>"
+        "</table>"
+    )
+    anchors = (_prior_revenue(1_000e6), _revenue(1_200e6))
+    assert {f.axis for f in _one(html, *anchors).facts} == {AXES["business"]}
+    unbounded = replace(VOCABULARY, max_heading=0)
+    r = sn.read_note(html, list(anchors), unbounded, axis_prefix="edinet:", axes=AXES)
+    assert r.no_kind == 1
+
+
+def test_a_cell_a_span_repeats_is_printed_blank() -> None:
+    """The grid repeats a spanned cell so a value sits under its header; the table kept as printed
+    shows it once, as the page does."""
+    html = (
+        "<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p><table>"
+        "<tr><td rowspan='2'>区分</td><td colspan='3'>報告セグメント</td></tr>"
+        "<tr><td>A</td><td>B</td><td>計</td></tr>"
+        "<tr><td>外部顧客への売上高</td><td>6</td><td>4</td><td>10</td></tr>"
+        "</table>"
+    )
+    r = _one(html, _revenue(10e6))
+    assert r.printed[0].rows[:2] == [["区分", "報告セグメント", "", ""], ["", "A", "B", "計"]]
+    assert _members(r) == {"A": 6e6, "B": 4e6}

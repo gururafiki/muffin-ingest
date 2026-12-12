@@ -339,7 +339,10 @@ def test_a_line_longer_than_a_heading_is_prose_and_names_no_kind() -> None:
     )  # fmt: skip
     note = replace(unbounded.note, max_heading=0)
     r = fe.read_report(instance("musashino-S100YDFO"), replace(unbounded, note=note))
-    assert split(r, "報告セグメント", "2026-03-31") == {}
+    # Since 2026-12-12 a second rule keeps it business too: its header names 報告セグメント
+    # (`segment_note._names_segments`). The bound is proven on a table whose header does not, in
+    # `test_segment_note.py`.
+    assert split(r, "報告セグメント", "2026-03-31")
 
 
 def _context(cid: str, *members: tuple[str, str]) -> str:

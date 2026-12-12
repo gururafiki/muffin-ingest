@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import gzip
 from collections import defaultdict
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -836,3 +837,51 @@ def test_a_429_is_a_refusal_and_a_404_an_absence(monkeypatch: pytest.MonkeyPatch
 
 def test_the_cache_location_proxies_to_the_index() -> None:
     assert xbrl_org._base().endswith(("filings.xbrl.org", "/xbrl-org"))
+
+
+# ── 2026-12-12: a split of a company whose revenue is negative ──────────────────────────────────
+
+
+def test_a_revenue_split_of_a_negative_total_is_kept_and_not_placed() -> None:
+    """Quilter's FY2022 revenue is a tagged -3,527 m (investment returns on policyholder funds
+    included), and its three segments add up to it exactly. Placed, it was served as a split of a
+    negative company and failed market-verify on 2026-12-10. The members are kept, unplaced, with
+    no `reconciled_to`; operating profit, which may be a loss, still reconciles on its own."""
+    read = _tagged(_table([["", "Affluent", "Head Office", "High Net Worth", "Total"],
+                           ["Revenue", "(3,754)", "13", "214", "(3,527)"],
+                           ["Operating profit", "60", "(30)", "20", "50"]]),
+                   _tag("Revenue", -3_527e6),
+                   _tag("ProfitLossFromOperatingActivities", 50e6))  # fmt: skip
+    revenue = {f.member_code: (f.value, f.partition_id, f.reconciled_to)
+               for f in read.facts if f.metric_code == "revenue"}  # fmt: skip
+    assert revenue == {
+        "x:Affluent": (-3_754e6, 0, None),
+        "x:Head Office": (13e6, 0, None),
+        "x:High Net Worth": (214e6, 0, None),
+    }
+    profit = {f.member_code: f.partition_id for f in read.facts
+              if f.metric_code == "operating_income"}  # fmt: skip
+    assert profit == {"x:Affluent": 1, "x:Head Office": 1, "x:High Net Worth": 1}
+    assert [t.outcome for t in read.printed] == ["read"]
+
+
+def test_a_negative_revenue_split_teaches_no_other_line_its_split() -> None:
+    """Segment assets reconcile to nothing (corporate assets sit outside them) and take the split
+    revenue learned. A revenue split that is not placed has none to teach; a positive one does,
+    which is what makes the first assertion mean something."""
+    assets_label = sn.Label(r"(?i)^segment assets$", "total_assets")
+    vocabulary = replace(TAGGED, labels=(*TAGGED.labels, assets_label))
+
+    def assets(revenue: list[str], total: float) -> set[int]:
+        html = _table([["", "Affluent", "Head Office", "High Net Worth", "Total"],
+                       ["Revenue", *revenue],
+                       ["Segment assets", "500", "100", "300", "1,000"]])  # fmt: skip
+        read = sn.read_note(html, [_tag("Revenue", total), _tag("Assets", 1_000e6)], vocabulary,
+                            axis_prefix="x:", axes=AXES, detect_numbers=True,
+                            infer_scale=True)  # fmt: skip
+        return {f.partition_id for f in read.facts if f.metric_code == "total_assets"}
+
+    # ESEF infers the unit from the scale that places a split, so a table placing nothing yields
+    # no figures; it is still kept as printed.
+    assert 1 not in assets(["(3,754)", "13", "214", "(3,527)"], -3_527e6)
+    assert assets(["60", "20", "20", "100"], 100e6) == {1}
