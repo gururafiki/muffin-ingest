@@ -1426,6 +1426,9 @@ class _Match:
     anchor: Anchor
     metric: str
     reconciles: bool
+    #: Its members reconcile only to a figure the reader derived (a tag less the line's
+    #: adjustments), never to one the filing states.
+    derived: bool = False
 
 
 def _read_lines(
@@ -1568,7 +1571,10 @@ def _read_lines(
                 anchor = replace(anchor, start=None, end=None, instant=table_end)
             elif wanted not in STOCKS and span is not None:
                 anchor = replace(anchor, start=span[0], end=span[1], instant=None)
-        matched.append(_Match(line, anchor, wanted, _close(member_sum, anchor.value, sum_slack)))
+        derived = not any(a.value == anchor.value for a in anchors)
+        matched.append(
+            _Match(line, anchor, wanted, _close(member_sum, anchor.value, sum_slack), derived)
+        )
     if not matched:
         return [], []
 
@@ -1584,11 +1590,16 @@ def _read_lines(
 
     # ONE LINE PER (metric, period): the one whose members reconcile, else the first. Toyota's 計
     # row (with intersegment sales) totals to the same 連結 figure as its external-revenue row.
+    # A LINE THAT RECONCILES ON ITS OWN FIGURES before one that reconciles only through its
+    # adjustments: Mondi prints its segments' revenue before the intersegment elimination (2,251,
+    # 3,964, 1,317 and (116)) above its external revenue (2,229, 3,927, 1,260), both coming to the
+    # tagged €7,416 m, and the external split is the one served since the reader began (the gate,
+    # 2026-12-12).
     chosen: dict[tuple[str, str | None, str | None], _Match] = {}
     for m in matched:
         key = (m.metric, m.anchor.end or m.anchor.instant, m.anchor.start)
         prior = chosen.get(key)
-        if prior is None or (m.reconciles and not prior.reconciles):
+        if prior is None or (m.reconciles, not m.derived) > (prior.reconciles, not prior.derived):
             chosen[key] = m
 
     def partitions_of(m: _Match) -> dict[str, int]:
