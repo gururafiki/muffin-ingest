@@ -1044,3 +1044,53 @@ def test_an_adjustment_row_is_kept_as_a_figure_when_the_members_are_rows() -> No
     kept = {(f.metric_code, f.value, f.partition_id) for f in r.facts
             if f.member_code == "edinet:調整額"}  # fmt: skip
     assert ("operating_income", -20e6, 0) in kept
+
+
+#: A table whose revenue matches its tag and whose depreciation and assets match none.
+UNMATCHED = (
+    "<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p><table>"
+    "<tr><td></td><td>日本</td><td>北米</td><td>合計</td></tr>"
+    "<tr><td>外部顧客への売上高</td><td>600</td><td>400</td><td>1,000</td></tr>"
+    "<tr><td>減価償却費</td><td>30</td><td>20</td><td>50</td></tr>"
+    "<tr><td>セグメント資産</td><td>900</td><td>800</td><td>1,700</td></tr>"
+    "</table>"
+)
+
+
+def test_a_known_line_matching_no_tag_is_kept_dated_by_its_table() -> None:
+    """The user, 2026-12-12: a row whose metric the reader knows is a figure even when nothing the
+    filing tags matches it. A flow takes the table's period, a stock its end."""
+    r = _one(UNMATCHED, _revenue(1_000e6))
+    kept = {(f.member_code.removeprefix("edinet:"), f.metric_code, f.period_type, f.period_ending,
+             f.value, f.partition_id) for f in r.facts if f.metric_code != "revenue"}  # fmt: skip
+    assert kept == {
+        ("日本", "depreciation", "annual", "2026-03-31", 30e6, 0),
+        ("北米", "depreciation", "annual", "2026-03-31", 20e6, 0),
+        ("日本", "total_assets", "instant", "2026-03-31", 900e6, 0),
+        ("北米", "total_assets", "instant", "2026-03-31", 800e6, 0),
+    }
+    assert all(f.reconciled_to is None for f in r.facts if f.metric_code != "revenue")
+
+
+def test_a_table_of_two_periods_dates_no_unmatched_line() -> None:
+    """Revenue matched one year and profit another: the table names no single period, so the line
+    that matched nothing is not dated by a guess."""
+    html = UNMATCHED.replace(
+        "<tr><td>減価償却費</td>",
+        "<tr><td>営業利益</td><td>60</td><td>40</td><td>100</td></tr><tr><td>減価償却費</td>",
+    )
+    prior = sn.Anchor("jppfs_cor:OperatingIncome", 100e6, "2024-04-01", "2025-03-31", None, "JPY")
+    r = _one(html, _revenue(1_000e6), prior)
+    assert not [f for f in r.facts if f.metric_code in ("depreciation", "total_assets")]
+
+
+def test_an_unmatched_line_never_restates_a_metric_its_table_matched() -> None:
+    """Two depreciation lines, one matching the tag: the other is not a second depreciation."""
+    html = UNMATCHED.replace(
+        "<tr><td>減価償却費</td><td>30</td><td>20</td><td>50</td></tr>",
+        "<tr><td>減価償却費</td><td>30</td><td>20</td><td>50</td></tr>"
+        "<tr><td>減価償却費</td><td>3</td><td>2</td><td>5</td></tr>",
+    )
+    dep = sn.Anchor("jppfs_cor:Depreciation", 50e6, "2025-04-01", "2026-03-31", None, "JPY")
+    r = _one(html, _revenue(1_000e6), dep)
+    assert {f.value for f in r.facts if f.metric_code == "depreciation"} == {30e6, 20e6}

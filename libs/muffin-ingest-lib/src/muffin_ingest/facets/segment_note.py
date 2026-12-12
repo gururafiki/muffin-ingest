@@ -84,6 +84,8 @@ STRUCTURAL = frozenset({"total", "adjustment", "subtotal", "subset", "skip"})
 #: The metrics a split is learned from, in precedence order (`_read_lines`): revenue, and a bank's
 #: total income where its filing states no revenue split (the user's decision of 2026-11-27).
 LEARNS_FROM = ("revenue", "total_income")
+#: Metrics that are a balance at a date, not a flow over a period.
+STOCKS = frozenset({"total_assets", "long_lived_assets"})
 
 
 def _learns(facts: Sequence[SegmentFact]) -> bool:
@@ -1397,6 +1399,7 @@ def _read_lines(
     by_tag: bool = False,
 ) -> list[SegmentFact]:
     matched: list[_Match] = []
+    unmatched: list[tuple[Line, str]] = []
     for line in lines:
         if len(line.members) < 2:
             continue
@@ -1420,6 +1423,9 @@ def _read_lines(
             if found is not None:
                 line, hits = found, tagged or _hits(found, anchors, scale)
         if not hits:
+            labelled_only = _metric(line.label, (), vocabulary)
+            if labelled_only is not None:
+                unmatched.append((line, labelled_only))
             continue
         member_sum = sum(v for _, v in line.members) * scale
         sum_slack = scale * (len(line.members) + 1)
@@ -1551,27 +1557,73 @@ def _read_lines(
         # AN ADJUSTMENT IS A FIGURE THE FILING STATES, kept beside the split and never in it (the
         # user, 2026-12-12): Japan Tobacco's 消去 of its intersegment revenue, an `Eliminations`
         # column. The XBRL lanes keep the same facts as members at partition 0.
-        for name, value in m.line.adjustments:
-            code = f"{prefix}{name}"
-            if not name or code in partitions:
+        facts += _unplaced(
+            [(n, v) for n, v in m.line.adjustments if n and f"{prefix}{n}" not in partitions],
+            axis=axis, prefix=prefix, metric=m.metric, period_type=period_type,
+            start=m.anchor.start or period_end, end=period_end, scale=scale,
+            currency=m.anchor.currency,
+        )  # fmt: skip
+    # A LINE WHOSE METRIC THE READER KNOWS BUT THAT MATCHES NO TAGGED FIGURE is kept too, unplaced
+    # (the user, 2026-12-12), dated by the lines of its table that did match: a table states one
+    # period, so a stock is a balance at its end and a flow covers its one duration. A table
+    # whose lines matched several periods dates nothing, and its rows stay printed only.
+    ends = {m.anchor.end or m.anchor.instant for m in chosen.values()}
+    durations = {(m.anchor.start, m.anchor.end) for m in chosen.values() if m.anchor.start}
+    known = {(f.metric_code, f.period_type, f.period_ending) for f in facts}
+    currency = next(iter(chosen.values())).anchor.currency
+    if len(ends) == 1 and (end := next(iter(ends))) is not None:
+        for line, metric in unmatched:
+            if metric in STOCKS:
+                period_type, start = "instant", end
+            elif len(durations) == 1:
+                start = next(iter(durations))[0] or end
+                found_type = period_type_for(start, end)
+                if found_type is None:
+                    continue
+                period_type = found_type
+            else:
                 continue
-            facts.append(
-                SegmentFact(
-                    axis=axis,
-                    member_code=code,
-                    metric_code=m.metric,
-                    period_type=period_type,
-                    period_start=m.anchor.start or period_end,
-                    period_ending=period_end,
-                    value=value * scale,
-                    currency=m.anchor.currency,
-                    parent_axis=None,
-                    parent_member=None,
-                    reconciled_to=None,
-                    partition_id=0,
-                )
-            )
+            if (metric, period_type, end) in known:
+                continue
+            known.add((metric, period_type, end))
+            facts += _unplaced(
+                [*line.members, *((n, v) for n, v in line.adjustments if n)],
+                axis=axis, prefix=prefix, metric=metric, period_type=period_type, start=start,
+                end=end, scale=scale, currency=currency,
+            )  # fmt: skip
     return facts
+
+
+def _unplaced(
+    members: Sequence[tuple[str, float]],
+    *,
+    axis: str,
+    prefix: str,
+    metric: str,
+    period_type: str,
+    start: str,
+    end: str,
+    scale: float,
+    currency: str | None,
+) -> list[SegmentFact]:
+    """Figures kept beside a split, never in it: partition 0, reconciled to nothing."""
+    return [
+        SegmentFact(
+            axis=axis,
+            member_code=f"{prefix}{name}",
+            metric_code=metric,
+            period_type=period_type,
+            period_start=start,
+            period_ending=end,
+            value=value * scale,
+            currency=currency,
+            parent_axis=None,
+            parent_member=None,
+            reconciled_to=None,
+            partition_id=0,
+        )
+        for name, value in members
+    ]
 
 
 def anchors_of(
