@@ -71,7 +71,7 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
     ("label", r"減価償却費", "depreciation", 80),
     (
         "label",
-        r"有形固定資産(及び|および)無形固定資産の増加額|^資本的支出$",
+        r"有形固定資産((及び|および)無形固定資産)?の増加額|^資本的支出$",
         "capital_expenditure",
         75,
     ),

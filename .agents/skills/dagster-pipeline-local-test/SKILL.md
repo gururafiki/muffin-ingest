@@ -270,3 +270,35 @@ ssh muffin 'python3 /tmp/claude-gate/gate_compare.py /tmp/claude-gate/out --quie
 - **Leave the set on the node** until the change has rolled. Deleting it means fetching it again,
   and most of a CNINFO set misses the cache and goes to the provider.
 
+
+### The note readers (EDINET, ESEF): every held report, both sides at once
+
+The note readers read every report from raw, which already holds all of them (29,688 on
+2026-12-12), so the gate needs no document set: `scripts/note_gate.sh` runs the whole archive.
+
+```bash
+scripts/note_gate.sh nordic /tmp/patch.py esef      # name, optional rule patch, optional lanes
+ssh muffin 'cat /tmp/claude-gate/nordic/DONE'
+ssh muffin 'python3 /tmp/claude-gate/nordic/note_gate_classify.py /tmp/claude-gate/nordic esef'
+```
+
+- **The vocabulary is part of the change.** Rules live in `market.segment_note_rule`, so the
+  runner snapshots production's (`note_snapshot.py`, read-only, in the code location's network) for
+  the base. A branch that changes rows passes a patch script that writes the new side's vocabulary
+  from that snapshot, applying exactly the migration's change.
+- **Shards and time:** three containers a side, `n % 3` over the files, both sides at once, about
+  50 minutes for the whole archive and 10 for ESEF alone. Six containers fill the node's four
+  cores, so run nothing else heavy beside them.
+- **Read the classifier's LOST list and every example**, then `note_gate_diff.py` on each report it
+  names. Symlink `base.jsonl` and `new.jsonl` to `gate_base.jsonl` and `gate_new.jsonl` first. On
+  2026-12-12 the first Nordic gate lost Heineken's, Bilia's and NCC's splits and misdated AFRY's
+  EBIT, every unit test green. Each had its own cause, and each became a rule with a test.
+- **A year move is judged by the filer's other reports**: `note_gate_classify.py` counts the new
+  dates another report states with the same member, metric and value, against the old ones.
+- **Counts of splits gained and lost are not the verdict; the dating is.** A change of period type
+  (a flow once stored at an instant) reads as a fact gone and another added, so run
+  `note_gate_dating.py` too. It pairs them and judges each date the same way. On 2026-12-12 a gate
+  reading 1 gained and 1 lost hid 5,317 re-dated facts, 52 of them dated by a coincidence of value.
+- **One report through both sides:** run `note_gate.py`'s reader on a single file in the same kind
+  of container, or wrap a reader function to print a line's members, adjustments and hits. That
+  is how AFRY's tie between its EBIT and an unrelated contract-asset figure was seen.

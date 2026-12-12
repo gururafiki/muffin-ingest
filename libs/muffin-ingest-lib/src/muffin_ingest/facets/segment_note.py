@@ -611,10 +611,27 @@ class NoteRead:
     printed: list[NoteTable] = field(default_factory=list)
 
 
+#: A word broken across a line in a European label: `Elimi- neringer`, `Sous- total`. A dash
+#: spaced on both sides is a separator, not a break.
+_BROKEN = re.compile(r"(?<=\w)- (?=\w)")
+
+
+def _rejoined(name: str) -> str:
+    """A European label with its line breaks joined, to judge its ROLE only. `Elimine- ringar` is
+    an elimination and `Koncern- justeringar` a group adjustment, but a member keeps the name the
+    filing printed: `Asie- Pacifique` and `Non- controlling` keep a real hyphen that a join would
+    lose, and no rule can tell the two apart. A suspended compound (`Övriga Nord- och
+    Sydamerika`) rejoins into a word no pattern names, so it needs no exception."""
+    return _BROKEN.sub("", name)
+
+
 def _role(label: str, vocabulary: NoteVocabulary) -> str | None:
     """The label's role, judged on its normalised form: a pattern anchored at both ends must not
-    miss 「連結 財務諸表 計上額 (注)2」 for its spaces and footnote."""
+    miss 「連結 財務諸表 計上額 (注)2」 for its spaces and footnote. A European label is judged
+    rejoined (`_rejoined`)."""
     normal = member_name(label, vocabulary.spaced)
+    if vocabulary.spaced:
+        normal = _rejoined(normal)
     for entry in vocabulary.labels:
         if re.search(entry.pattern, normal):
             return entry.role
@@ -688,10 +705,21 @@ def _sentence(text: str, at: int) -> str:
 _NOTE_MARK = re.compile(r"^(\(注|注\s*\d|※|\*)")
 
 
+#: A piece of a sentence set around its figures: a footnote's amounts sit in elements of their
+#: own, so the sentence arrives in pieces. Daiwa House's 「、のれんの償却額等」 starts with a comma,
+#: and Taisei's 「には、セグメント間取引消去等△4,053百万円、のれんの償却額」 carries an amount.
+#: A heading does neither; read as headings, both named goodwill and skipped the current year's
+#: business table (2026-12-12, two of the reports the tagged-split check disputes). Nor does it
+#: open with a particle carrying the sentence on: E31640's 「には、のれんの償却額」 stands alone
+#: between its amounts, and it skipped that filer's FY2026 table (the gate, 2026-12-12).
+_FRAGMENT = re.compile(r"^(?:[、，,]|[ぁ-ゖ]{1,3}、)|\d\s*(?:百万円|千円|億円|円)")
+
+
 def _is_heading(text: str) -> bool:
-    """A heading is a line, not a sentence and not a footnote. Makita's note under its prior-year
-    table names 「のれん」 in a footnote, and read as a heading it skipped the current year's."""
-    return not text.endswith("。") and not _NOTE_MARK.match(text)
+    """A heading is a line, not a sentence, not a footnote and not a piece of one. Makita's note
+    under its prior-year table names 「のれん」 in a footnote, and read as a heading it skipped the
+    current year's."""
+    return not text.endswith("。") and not _NOTE_MARK.match(text) and not _FRAGMENT.search(text)
 
 
 def _is_number_row(row: Sequence[str]) -> bool:
@@ -837,22 +865,21 @@ def _lines(table: Table, vocabulary: NoteVocabulary) -> tuple[list[Line], list[L
         members: list[tuple[str, float]] = []
         adjustments: list[tuple[str, float]] = []
         total: float | None = None
-        adjustment = 0.0
         for c, value in values:
             name = headers[c] if c < len(headers) else ""
             role = header_roles[c] if c < len(header_roles) else None
             if role == "total" or _total_named(name, spaced):
                 total = value  # the last one: 連結 after 合計 after 計
             elif role == "adjustment":
-                adjustment += value
                 adjustments.append((member_name(name, spaced), value))
             elif role is not None or not _member_text(name, spaced):
                 continue
             else:
                 members.append((_member_text(name, spaced), value))
         by_column.append(
-            Line(label=label, members=_merged(members), total=total, adjustment=adjustment,
-                 periods=_side_by_side(members), adjustments=_merged(adjustments))
+            Line(label=label, members=_merged(members), total=total,
+                 adjustment=_adjustment(adjustments), periods=_side_by_side(members),
+                 adjustments=_merged(adjustments))
         )  # fmt: skip
 
     by_row: list[Line] = []
@@ -861,7 +888,6 @@ def _lines(table: Table, vocabulary: NoteVocabulary) -> tuple[list[Line], list[L
         members = []
         adjustments = []
         total = None
-        adjustment = 0.0
         for i, (_, values) in enumerate(split_rows):
             cell = dict(values).get(c)
             if cell is None:
@@ -870,14 +896,13 @@ def _lines(table: Table, vocabulary: NoteVocabulary) -> tuple[list[Line], list[L
             if role == "total" or _total_named(name, spaced):
                 total = cell
             elif role == "adjustment":
-                adjustment += cell
                 adjustments.append((member_name(name, spaced), cell))
             elif role is not None or not _member_text(name, spaced):
                 continue
             else:
                 members.append((_member_text(name, spaced), cell))
         by_row.append(Line(label=headers[c] if c < len(headers) else "", members=_merged(members),
-                           total=total, adjustment=adjustment,
+                           total=total, adjustment=_adjustment(adjustments),
                            periods=_side_by_side(members),
                            adjustments=_merged(adjustments)))  # fmt: skip
     return by_column, by_row
@@ -932,6 +957,13 @@ def _side_by_side(members: list[tuple[str, float]]) -> bool:
             return True
         seen.setdefault(name, value)
     return False
+
+
+def _adjustment(adjustments: list[tuple[str, float]]) -> float:
+    """A line's adjustments, one figure per name as its members are (`_merged`). AFRY prints two
+    years under each column group, so `Koncern gemensamt` comes twice: added up, the two years made
+    one figure, and the 2023 segments' operating income matched a 2022 tag through it."""
+    return sum(v for _, v in _merged(adjustments))
 
 
 def _merged(members: list[tuple[str, float]]) -> list[tuple[str, float]]:
@@ -1282,7 +1314,16 @@ def _read_table(
             return [], True
         pairs = places or pairs
     # The reading naming the most members; the first of equals, as columns are read first.
-    core, kept = max(pairs, key=lambda p: len({f.member_code for f in p[0]}), default=([], []))
+    #
+    # A MEMBER WITH NO FIGURE CASTS NO VOTE (2026-12-12). E00250 sets its segments across and its
+    # revenue by kind down: read down, the construction column names civil and building work and
+    # 「不動産賃貸」, whose cell there is a dash. That dash made three members to the segments' two,
+    # and the company was served as its construction column (which equals its tagged contract
+    # revenue) with real-estate leasing at 0, in place of its two segments. A dash still stands as
+    # a figure of the reading chosen; it only does not decide the choice.
+    core, kept = max(
+        pairs, key=lambda p: len({f.member_code for f in p[0] if f.value}), default=([], [])
+    )
     return [*core, *kept] if core else [], False
 
 
@@ -1385,6 +1426,9 @@ class _Match:
     anchor: Anchor
     metric: str
     reconciles: bool
+    #: Its members reconcile only to a figure the reader derived (a tag less the line's
+    #: adjustments), never to one the filing states.
+    derived: bool = False
 
 
 def _read_lines(
@@ -1403,6 +1447,8 @@ def _read_lines(
     is known but that matched nothing, all unplaced."""
     matched: list[_Match] = []
     unmatched: list[tuple[Line, str]] = []
+    # Each line's candidate figures, chosen between once the table's period is known.
+    pending: list[tuple[Line, str, list[Anchor], float, float]] = []
     for line in lines:
         if len(line.members) < 2:
             continue
@@ -1414,6 +1460,16 @@ def _read_lines(
             # matching the filer's own negative tag, gave every segment a depreciation of zero.
             continue
         hits = _hits(line, anchors, scale)
+        if vocabulary.spaced and line.adjustment:
+            # A LINE WHOSE MEMBERS AND ADJUSTMENTS TOGETHER ADD UP TO A TAG is matched by it, as it
+            # was while those columns were read as members: Heineken prints no total column, and
+            # its regions with `Head Office & Other/Eliminations` add up to its tagged revenue.
+            whole = (sum(v for _, v in line.members) + line.adjustment) * scale
+            slack = scale * (len(line.members) + len(line.adjustments) + 1)
+            hits += [
+                a for a in anchors
+                if a.value != 0 and a not in hits and _close(whole, a.value, slack)
+            ]  # fmt: skip
         tagged: list[Anchor] = []
         if not hits and vocabulary.spaced and line.total is None:
             # A TOTAL NO LABEL NAMES is the member equal to the sum of the others: Signify and MFE
@@ -1479,8 +1535,46 @@ def _read_lines(
             if printed is not None and abs(printed - a.value) < scale
             and _close(member_sum, a.value, sum_slack)
         ]  # fmt: skip
-        anchor = min(stated or hits, key=lambda a: abs(member_sum - a.value))
-        matched.append(_Match(line, anchor, metric, _close(member_sum, anchor.value, sum_slack)))
+        pending.append((line, metric, stated or hits, member_sum, sum_slack))
+
+    def own(a: Anchor, metric: str) -> bool:
+        return _metric("", [a], vocabulary) == metric
+
+    # A TABLE STATES ONE PERIOD, named by the lines whose figure carries their own metric's tag
+    # (revenue's NetSales). Every other figure a line adds up to is a coincidence of value: any
+    # untagged fact of the filing is an anchor, and E00130's FY2023 capex (¥70 m with its
+    # adjustment) equals both its raw materials at 2023-03-31 and its FY2022 non-operating
+    # expenses, while its FY2022 depreciation equals its FY2023 rents. Such a line takes the
+    # table's period, its value standing: its members do add up to it. A table whose own figures
+    # name several periods names none, and its lines keep what they matched.
+    named = [a for _, metric, pool, _, _ in pending for a in pool if own(a, metric)]
+    spans = {(a.start, a.end) for a in named if a.start is not None}
+    ends = {a.end or a.instant for a in named}
+    span = next(iter(spans)) if len(spans) == 1 else None
+    table_end = next(iter(ends)) if len(ends) == 1 else None
+
+    for line, wanted, pool, member_sum, sum_slack in pending:
+        # ITS OWN FIGURE FIRST, THEN A FLOW OVER A PERIOD AND A STOCK AT A DATE, then the
+        # nearest. AFRY's 2023 segments' EBIT adds up to 2,325 m SEK, its contract assets at
+        # 2022-12-31 to the krona, and its own figure (the tagged EBIT less `Koncern gemensamt`)
+        # was equally close.
+        anchor = min(
+            pool,
+            key=lambda a: (
+                not own(a, wanted),
+                (a.instant is not None) != (wanted in STOCKS),
+                abs(member_sum - a.value),
+            ),
+        )
+        if not own(anchor, wanted):
+            if wanted in STOCKS and table_end is not None:
+                anchor = replace(anchor, start=None, end=None, instant=table_end)
+            elif wanted not in STOCKS and span is not None:
+                anchor = replace(anchor, start=span[0], end=span[1], instant=None)
+        derived = not any(a.value == anchor.value for a in anchors)
+        matched.append(
+            _Match(line, anchor, wanted, _close(member_sum, anchor.value, sum_slack), derived)
+        )
     if not matched:
         return [], []
 
@@ -1496,11 +1590,16 @@ def _read_lines(
 
     # ONE LINE PER (metric, period): the one whose members reconcile, else the first. Toyota's 計
     # row (with intersegment sales) totals to the same 連結 figure as its external-revenue row.
+    # A LINE THAT RECONCILES ON ITS OWN FIGURES before one that reconciles only through its
+    # adjustments: Mondi prints its segments' revenue before the intersegment elimination (2,251,
+    # 3,964, 1,317 and (116)) above its external revenue (2,229, 3,927, 1,260), both coming to the
+    # tagged €7,416 m, and the external split is the one served since the reader began (the gate,
+    # 2026-12-12).
     chosen: dict[tuple[str, str | None, str | None], _Match] = {}
     for m in matched:
         key = (m.metric, m.anchor.end or m.anchor.instant, m.anchor.start)
         prior = chosen.get(key)
-        if prior is None or (m.reconciles and not prior.reconciles):
+        if prior is None or (m.reconciles, not m.derived) > (prior.reconciles, not prior.derived):
             chosen[key] = m
 
     def partitions_of(m: _Match) -> dict[str, int]:

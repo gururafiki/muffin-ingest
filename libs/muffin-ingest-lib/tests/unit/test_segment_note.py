@@ -1003,6 +1003,60 @@ def test_a_line_s_printed_total_names_its_figure_before_the_members_sum() -> Non
     assert {(f.metric_code, f.period_ending) for f in r.facts} == {("depreciation", "2025-03-31")}
 
 
+def _periods(r: sn.NoteRead, metric: str) -> set[tuple[str, str, str]]:
+    return {(f.period_type, f.period_start, f.period_ending) for f in r.facts
+            if f.metric_code == metric}  # fmt: skip
+
+
+#: E00130's shape: the year's revenue carries its own tag; depreciation, capex and assets match
+#: only facts of other periods that happen to equal them (rents, raw materials, non-operating
+#: expenses).
+COINCIDENCES = (
+    "<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p><table>"
+    "<tr><td></td><td>建設事業</td><td>砕石事業</td><td>計</td></tr>"
+    "<tr><td>外部顧客への売上高</td><td>600</td><td>400</td><td>1,000</td></tr>"
+    "<tr><td>減価償却費</td><td>25</td><td>66</td><td>91</td></tr>"
+    "<tr><td>有形固定資産及び無形固定資産の増加額</td><td>2</td><td>68</td><td>70</td></tr>"
+    "<tr><td>セグメント資産</td><td>500</td><td>300</td><td>800</td></tr>"
+    "</table>"
+)
+LAST_YEAR = ("2024-04-01", "2025-03-31", None, "JPY")
+RENTS = sn.Anchor("jppfs_cor:RentsSGA", 91e6, *LAST_YEAR)
+OTHER_EXPENSES = sn.Anchor("jppfs_cor:NonOperatingExpenses", 70e6, *LAST_YEAR)
+SUPPLIES = sn.Anchor("jppfs_cor:RawMaterialsAndSupplies", 70e6, None, None, "2026-03-31", "JPY")
+DEPOSITS = sn.Anchor("jppfs_cor:LeaseAndGuaranteeDeposits", 800e6, None, None, "2025-03-31", "JPY")
+
+
+def test_a_line_matching_only_coincidences_takes_its_table_s_period() -> None:
+    """Any untagged fact of a filing is an anchor, so a line with no tag of its own adds up to
+    whatever happens to equal it. E00130's FY2023 capex was dated FY2022 by its non-operating
+    expenses, and its FY2022 depreciation FY2023 by its rents (the gate, 2026-12-12). The table's
+    revenue names its year; the coincidences keep their value and take that year."""
+    r = _one(COINCIDENCES, _revenue(1_000e6), RENTS, OTHER_EXPENSES, SUPPLIES, DEPOSITS)
+    year = {("annual", "2025-04-01", "2026-03-31")}
+    assert _periods(r, "depreciation") == year
+    assert _periods(r, "capital_expenditure") == year
+    assert _periods(r, "total_assets") == {("instant", "2026-03-31", "2026-03-31")}
+    assert _members(r, "capital_expenditure") == {"建設事業": 2e6, "砕石事業": 68e6}
+
+
+def test_a_line_s_own_figure_is_its_anchor_before_a_nearer_coincidence() -> None:
+    """Revenue sums to ¥1,000 m beside its own tag of ¥1,000.4 m (the table rounds) and an untagged
+    figure of the same year of exactly ¥1,000 m: the split reconciles to its own figure."""
+    near = sn.Anchor("jppfs_cor:CostOfSales", 1_000e6, "2025-04-01", "2026-03-31", None, "JPY")
+    r = _one(COINCIDENCES, near, _revenue(1_000.4e6))
+    assert {f.reconciled_to for f in r.facts if f.metric_code == "revenue"} == {1_000.4e6}
+
+
+def test_a_table_with_no_figure_of_its_own_names_no_period() -> None:
+    """With no line matched by its own tag, a coincidence is all there is: a flow takes the
+    figure over a period, as before."""
+    r = _one(COINCIDENCES, RENTS, SUPPLIES, OTHER_EXPENSES)
+    assert _periods(r, "capital_expenditure") == {("annual", "2024-04-01", "2025-03-31")}
+    # The revenue line matched nothing: kept, unplaced, dated by the lines that did match.
+    assert {f.partition_id for f in r.facts if f.metric_code == "revenue"} == {0}
+
+
 # ── 2026-12-12: an adjustment column is a figure, kept beside the split ────────────────────────
 
 
@@ -1073,15 +1127,41 @@ def test_a_known_line_matching_no_tag_is_kept_dated_by_its_table() -> None:
 
 
 def test_a_table_of_two_periods_dates_no_unmatched_line() -> None:
-    """Revenue matched one year and profit another: the table names no single period, so the line
-    that matched nothing is not dated by a guess."""
+    """Revenue matched by its own tag in two years (a table stacking both): the table names no
+    single period, so the line that matched nothing is not dated by a guess."""
+    html = UNMATCHED.replace(
+        "<tr><td>減価償却費</td>",
+        "<tr><td>売上高</td><td>500</td><td>300</td><td>800</td></tr>"
+        "<tr><td>営業利益</td><td>60</td><td>40</td><td>100</td></tr><tr><td>減価償却費</td>",
+    )
+    prior = sn.Anchor("jppfs_cor:NetSales", 800e6, "2024-04-01", "2025-03-31", None, "JPY")
+    # A coincidence of a third year: a table naming two periods cannot say which it belongs to.
+    older = sn.Anchor("jppfs_cor:OperatingIncome", 100e6, "2023-04-01", "2024-03-31", None, "JPY")
+    deposits = sn.Anchor(
+        "jppfs_cor:LeaseAndGuaranteeDeposits", 1_700e6, None, None, "2024-03-31", "JPY"
+    )
+    r = _one(html, _revenue(1_000e6), prior, older, deposits)
+    assert _periods(r, "operating_income") == {("annual", "2023-04-01", "2024-03-31")}
+    assert _periods(r, "total_assets") == {("instant", "2024-03-31", "2024-03-31")}
+    assert _periods(r, "revenue") == {
+        ("annual", "2025-04-01", "2026-03-31"),
+        ("annual", "2024-04-01", "2025-03-31"),
+    }
+    assert not [f for f in r.facts if f.metric_code == "depreciation"]
+
+
+def test_a_profit_equal_to_last_year_s_tag_is_this_year_s_profit() -> None:
+    """A profit line adding up to last year's operating income, in a table whose revenue is this
+    year's: the vocabulary names no concept for profit, so the match is one of value only, and the
+    line takes its table's year (before 2026-12-12 it made the table read as two periods)."""
     html = UNMATCHED.replace(
         "<tr><td>減価償却費</td>",
         "<tr><td>営業利益</td><td>60</td><td>40</td><td>100</td></tr><tr><td>減価償却費</td>",
     )
     prior = sn.Anchor("jppfs_cor:OperatingIncome", 100e6, "2024-04-01", "2025-03-31", None, "JPY")
     r = _one(html, _revenue(1_000e6), prior)
-    assert not [f for f in r.facts if f.metric_code in ("depreciation", "total_assets")]
+    assert _periods(r, "operating_income") == {("annual", "2025-04-01", "2026-03-31")}
+    assert _periods(r, "depreciation") == {("annual", "2025-04-01", "2026-03-31")}
 
 
 def test_an_unmatched_line_never_restates_a_metric_its_table_matched() -> None:
@@ -1128,7 +1208,69 @@ def test_kept_figures_never_decide_which_way_a_table_is_read() -> None:
 
 
 @pytest.mark.parametrize(
-    "label", ["有形固定資産及び無形固定資産の増加額", "有形固定資産および無形固定資産の増加額"]
+    "fragment",
+    [
+        "、のれんの償却額等",
+        "には、セグメント間取引消去等△4,053百万円、のれんの償却額",
+        "には、のれんの償却額",
+    ],
+)
+def test_a_piece_of_a_footnote_is_no_heading(fragment: str) -> None:
+    """Daiwa House and Taisei set a footnote's amounts in elements of their own, so the sentence
+    under the prior year's table arrives in pieces. A piece naming goodwill must not skip the
+    current year's business table, which takes the kind of the table before it."""
+    table = (
+        "<table><tr><td></td><td>住宅</td><td>建設</td><td>連結財務諸表計上額</td></tr>"
+        "<tr><td>外部顧客への売上高</td><td>{a}</td><td>{b}</td><td>{t}</td></tr></table>"
+    )
+    html = (
+        "<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p><p>前連結会計年度</p>"
+        + table.format(a="600", b="300", t="900")
+        + "<p>(注) 1.調整額は以下のとおりです。</p>"
+        + f"<p>{fragment}</p><p>当連結会計年度</p>"
+        + table.format(a="700", b="300", t="1,000")
+    )
+    prior = sn.Anchor("jppfs_cor:NetSales", 900e6, "2024-04-01", "2025-03-31", None, "JPY")
+    current = sn.Anchor("jppfs_cor:NetSales", 1_000e6, "2025-04-01", "2026-03-31", None, "JPY")
+    r = _one(html, prior, current)
+    placed = {(f.member_code, f.period_ending) for f in r.facts
+              if f.metric_code == "revenue" and f.partition_id}  # fmt: skip
+    assert ("edinet:住宅", "2026-03-31") in placed
+    assert sn._is_heading("3.主要な顧客ごとの情報")
+
+
+def test_a_member_with_no_figure_casts_no_vote() -> None:
+    """E00250's own shape: segments across, revenue by kind down. Read down, the construction
+    column names three kinds, one of them only by a dash, and equals a tagged figure (the
+    company's contract revenue). The dash must not outvote the segments: the split is the two
+    segments, adding up to the company's revenue."""
+    rows = (
+        ("", "建設事業", "不動産事業", "計", "合計"),
+        ("売上高", "", "", "", ""),
+        ("土木工事", "600", "-", "600", "600"),
+        ("建築工事", "300", "-", "300", "300"),
+        ("不動産賃貸", "-", "100", "100", "100"),
+        ("外部顧客への売上高", "900", "100", "1,000", "1,000"),
+    )
+    body = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>" for r in rows)
+    html = f"<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p><table>{body}</table>"
+    contracts = sn.Anchor(
+        "jppfs_cor:NetSalesOfCompletedConstructionContracts", 900e6,
+        "2025-04-01", "2026-03-31", None, "JPY",
+    )  # fmt: skip
+    r = _one(html, _revenue(1_000e6), contracts)
+    placed = {f.member_code: f.value for f in r.facts
+              if f.metric_code == "revenue" and f.partition_id}  # fmt: skip
+    assert placed == {"edinet:建設事業": 900e6, "edinet:不動産事業": 100e6}
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "有形固定資産及び無形固定資産の増加額",
+        "有形固定資産および無形固定資産の増加額",
+        "有形固定資産の増加額",  # E05045: property, plant and equipment alone
+    ],
 )
 def test_capex_is_capex_whichever_way_and_is_spelt(label: str) -> None:
     """E00805 writes 「および」; the rule matched only 「及び」, so its capex read as assets."""

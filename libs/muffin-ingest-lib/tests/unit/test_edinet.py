@@ -445,14 +445,17 @@ def test_the_tagged_split_is_the_one_the_note_reader_serves() -> None:
     assert fe.compare_business_split(tagged, served(r, end)) == fe.SplitAgreement("agree", 5, 5, 0)
 
 
-def test_a_tagged_year_the_reader_did_not_place_is_missing() -> None:
-    """Daiwa House tags its FY2026 split; the reader places the FY2025 columns and not FY2026."""
+def test_daiwa_house_s_current_year_is_read_past_a_piece_of_its_footnote() -> None:
+    """Daiwa House tags its FY2026 split. The reader placed FY2025 and not FY2026: a piece of the
+    footnote under FY2025's table (「、のれんの償却額等」) read as a goodwill heading and skipped
+    FY2026's table, and the check called the year `missing`. Both years are placed now, and the
+    tagged split agrees with the one served."""
     x = instance("daiwahouse-S100YAZ5")
     end, tagged = fe.tagged_business_split(x)
     assert end == "2026-03-31" and len(tagged) == 7
     r = fe.read_report(x, edinet_rules.vocabulary())
-    assert served(r, "2025-03-31") and not served(r, end)
-    assert fe.compare_business_split(tagged, served(r, end)).verdict == "missing"
+    assert served(r, "2025-03-31") and served(r, end)
+    assert fe.compare_business_split(tagged, served(r, end)).verdict == "agree"
 
 
 def tagged_instance(*facts: tuple[str, str, str, float]) -> str:
