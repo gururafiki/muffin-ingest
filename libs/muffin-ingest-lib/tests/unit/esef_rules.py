@@ -183,6 +183,7 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
             "^summa segment",
             "^segmentit yhteensä",
             "^koncernen segment",
+            "^justerad total",
             "^(operating )?segments? totals?$",
         ),
         "subtotal",
@@ -262,6 +263,7 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
             "\\bkoncernposter\\b",
             "justering",
             "avstämning",
+            "jämförelse[\\s-]*störande",
             "^(unallocated|non-?allocated|ofördelade?|ej fördelade|corporate[ &/]+unallocated"
             "|others? \\(unallocated\\))",
             "^skillnad(er)? (i )?redovisningsprincip",

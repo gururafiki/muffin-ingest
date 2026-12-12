@@ -936,6 +936,11 @@ def test_a_line_of_two_periods_side_by_side_is_dated_by_its_members_not_its_last
         ("Yhteensä", "total"),
         ("Carlsberg Group, total", "total"),
         ("Segmentit yhteensä", "subtotal"),
+        # EQT: the segments' sum before its adjustments, and items affecting comparability, set
+        # beside a revenue-adjustment column and the IFRS figure (2026-12-12).
+        ("Justerad total", "subtotal"),
+        ("Jämförelse- störande poster", "adjustment"),
+        ("Jäm- förelse - störande poster", "adjustment"),
         ("Sous- total", "subtotal"),
         # Members: a suspended compound, a real hyphen, a place naming the group, a residual.
         ("Övriga Nord- och Sydamerika", None),
