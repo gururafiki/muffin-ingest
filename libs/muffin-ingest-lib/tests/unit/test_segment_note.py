@@ -1279,6 +1279,13 @@ def test_a_table_split_by_a_page_break_is_one_table() -> None:
         f"<table>{SEKISUI_LEFT}</table><p>(単位:百万円)</p><table>{SEKISUI_RIGHT}</table>"
     )
     assert _members(_one(between, _revenue(1_000e6)))["国際"] == 390e6
+    # E03134 sets the unit alone in the right half's first header row.
+    in_header = (
+        "<p>報告セグメントごとの売上高に関する情報</p>"
+        f"<table>{SEKISUI_LEFT}</table>"
+        f"<table>{_rows(('', '', '', '(単位:百万円)', '', '', ''))}{SEKISUI_RIGHT}</table>"
+    )
+    assert _members(_one(in_header, _revenue(1_000e6)))["国際"] == 390e6
     # Kept as printed, one table: the second half's label column is not repeated mid-row.
     assert r.printed[0].rows[3] == ["(1)外部顧客への売上高", "300", "200", "100", "390", "990",
                                     "10", "1,000", "-", "1,000"]  # fmt: skip

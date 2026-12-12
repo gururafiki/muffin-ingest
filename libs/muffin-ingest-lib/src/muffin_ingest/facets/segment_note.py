@@ -796,7 +796,16 @@ def _join(first: Table, second: Table) -> Table:
 
     # THE UNIT BETWEEN THE HALVES IS THE WHOLE TABLE'S: E04873 prints 「(単位:千円)」 above its
     # right half only, and dropping it left both years' tables with no unit (the gate, 2026-12-12).
-    return Table(rows=rows, before=[*first.before, *second.before],
+    # So is one in a header row of its own in either half: E03134 sets 「(単位:百万円)」 alone in
+    # the right half's first row, and joined to the left's segment names that row no longer read
+    # as a unit line.
+    units = [
+        cell
+        for row in [*first.rows[:h1], *second.rows[:h2]]
+        for cell in row
+        if _UNIT_TEXT.fullmatch(clean(cell)) and all(not clean(c) or c == cell for c in row)
+    ]
+    return Table(rows=rows, before=[*first.before, *second.before, *units],
                  copies=joined(first.copies, second.copies),
                  spanned=joined(first.spanned, second.spanned))  # fmt: skip
 
