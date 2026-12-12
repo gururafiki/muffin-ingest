@@ -1668,7 +1668,11 @@ def test_shenzhen_s_composition_table_is_read_group_by_group() -> None:
         ("cninfo:分地区", "境内", 8111418840.95, None, False),
         ("cninfo:分地区", "境外", 11193276049.60, None, False),
         ("cninfo:分地区", "其他业务收入", 145943271.36, None, False),
+        ("cninfo:分销售模式", "直销", 13015039304.28, None, False),
+        ("cninfo:分销售模式", "分销", 6435598857.63, None, False),
     ]
+    # The sales mode is no split the reader reads: its rows are kept as figures, under its label.
+    assert [r.name for r in rows if r.kept] == ["直销", "分销"]
     # The mandated reader reads none of it: without the composition reading, nothing changes.
     assert cn_pdf.parse_segment_page([*ZHONGHUAN, *AFTER_THE_GROUPS]) == []
 
@@ -1897,8 +1901,8 @@ def test_a_figure_set_one_digit_group_at_a_time_is_one_figure() -> None:
 def test_composition_headings_and_labels_as_reports_actually_set_them() -> None:
     """The heading's numbering incomplete (9900003921 `（ ） 营业收入构成`), the share label split
     `占营业收`/`入比重` (9900004142, page 23), and the sales-model group with a note after it
-    (9900002724: `分销售模式（统计数据仅包含机械制造业务）`), whose 直销/经销/OEM were read into
-    the geography."""
+    (9900002724: `分销售模式（统计数据仅包含机械制造业务）`), whose 直销/经销/OEM were once read
+    into the geography: they are kept under their own label, its note stripped."""
     items = [
         at("（", 57, 66, 523.5),
         at("） 营业收入构成", 70, 136, 523.5),
@@ -1923,7 +1927,9 @@ def test_composition_headings_and_labels_as_reports_actually_set_them() -> None:
         ("cninfo:营业收入构成", "营业收入合计", 2820493237.55),
         ("cninfo:分地区", "境内", 2805952645.98),
         ("cninfo:分地区", "境外", 14540591.57),
+        ("cninfo:分销售模式", "直销", 1634724265.57),
     ]
+    assert [r.name for r in rows if r.kept] == ["直销"]
 
 
 def test_a_radical_drawn_for_an_ideograph_is_read_as_the_ideograph() -> None:
@@ -1965,9 +1971,10 @@ def test_a_table_in_thousands_prints_whole_numbers_and_is_read_in_yuan() -> None
     assert cn_pdf.parse_segment_page(in_yuan, composition=True) == []
 
 
-def test_a_group_the_reader_does_not_know_is_skipped() -> None:
+def test_a_group_the_reader_does_not_know_is_kept_as_figures() -> None:
     """汉威科技 FY2025 (page 60) prints a second product split under `分行业应用` after `分产品`:
-    read into 分产品, the repeated `传感器` and `公用事业` merged into twice their value."""
+    read into 分产品, the repeated `传感器` and `公用事业` merged into twice their value. Its rows
+    are kept as figures under the group's own label, never in another group and never placed."""
 
     def row(name: str, amount: str, y: float) -> list[TextItem]:
         return [at(name, 57, 57 + 9 * len(name), y), at(amount, 160, 217, y)]
@@ -1991,9 +1998,57 @@ def test_a_group_the_reader_does_not_know_is_skipped() -> None:
     assert [(r.axis, r.name, r.revenue) for r in rows if not r.stated_total] == [
         ("cninfo:分产品", "传感器", 400.0),
         ("cninfo:分产品", "仪表", 600.0),
+        ("cninfo:分行业应用", "传感器", 400.0),
+        ("cninfo:分行业应用", "城市", 600.0),
         ("cninfo:分地区", "国内", 950.0),
         ("cninfo:分地区", "国外", 50.0),
     ]
+    assert {r.axis for r in rows if r.kept} == {"cninfo:分行业应用"}
+
+
+def test_a_group_label_printed_twice_on_its_line_is_the_group() -> None:
+    """9900003602's composition table draws each group's merged cell in two columns (`分行业
+    分行业`). Joined, the line named no group, every group was skipped and the report read
+    nothing."""
+
+    def row(name: str, amount: str, y: float) -> list[TextItem]:
+        return [at(name, 57, 57 + 9 * len(name), y), at(amount, 180, 237, y)]
+
+    items = [
+        at("（1） 营业收入构成", 57, 152, 800.0),
+        at("金额", 194, 212, 780.0),
+        at("占营业收入比重", 252, 315, 780.0),
+        *row("营业收入合计", "1,000.00", 760.0),
+        at("分行业", 57, 84, 740.0),
+        at("分行业", 154, 181, 740.0),
+        *row("数字能源", "660.00", 728.0),
+        *row("综合能源", "340.00", 716.0),
+    ]
+    rows = cn_pdf.parse_segment_page(items, composition=True)
+    assert [(r.axis, r.name, r.revenue, r.kept) for r in rows if not r.stated_total] == [
+        ("cninfo:分行业", "数字能源", 660.0, False),
+        ("cninfo:分行业", "综合能源", 340.0, False),
+    ]
+
+
+def test_a_kept_row_is_a_figure_in_no_split_and_no_target() -> None:
+    """A kept group's rows become facts in partition 0, reconciled to nothing, and never set the
+    target the read groups are partitioned against: here they add up to more than the company."""
+    rows = [
+        cn_pdf.CnSegmentRow("cninfo:分行业", "A", 600.0, None),
+        cn_pdf.CnSegmentRow("cninfo:分行业", "B", 400.0, None),
+        cn_pdf.CnSegmentRow("cninfo:分销售模式", "直销", 900.0, None, kept=True),
+        cn_pdf.CnSegmentRow("cninfo:分销售模式", "经销", 900.0, None, kept=True),
+    ]
+    facts = cn_pdf.facts_from_rows(rows, "2025-12-31")
+    revenue = {f.member_code: (f.partition_id, f.reconciled_to) for f in facts
+               if f.metric_code == "revenue"}  # fmt: skip
+    assert revenue == {
+        "cninfo:A": (1, 1000.0),
+        "cninfo:B": (1, 1000.0),
+        "cninfo:直销": (0, None),
+        "cninfo:经销": (0, None),
+    }
 
 
 def test_an_of_which_at_the_top_of_a_group_is_part_of_the_group() -> None:
