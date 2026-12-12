@@ -1359,6 +1359,32 @@ def test_a_geography_table_split_with_no_row_labels_is_one_table() -> None:
     assert placed == {"日本", "北米", "中国", "その他"}
 
 
+def test_two_whole_tables_with_a_blank_row_under_their_names_are_not_joined() -> None:
+    """Kubota sets a blank 売上高 row under its segment names in each year's table. Read from that
+    row, both tables named nothing, so they passed for two halves of one table and were joined."""
+
+    def year(label: str, a: str, b: str, t: str) -> str:
+        return _rows(
+            ("", label, "", ""),
+            ("", "機械", "水・環境", "連結"),
+            ("売上高", "", "", ""),
+            ("外部顧客への売上高", a, b, t),
+        )
+
+    html = (
+        "<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p>"
+        f"<table>{year('前年度', '600', '400', '1,000')}</table>"
+        f"<table>{year('当年度', '700', '500', '1,200')}</table>"
+    )
+    prior = sn.Anchor("jppfs_cor:NetSales", 1_000e6, "2024-04-01", "2025-03-31", None, "JPY")
+    r = _one(html, prior, _revenue(1_200e6))
+    assert r.tables == 2
+    assert _periods(r, "revenue") == {
+        ("annual", "2024-04-01", "2025-03-31"),
+        ("annual", "2025-04-01", "2026-03-31"),
+    }
+
+
 def test_a_footnote_mark_may_hold_spaces() -> None:
     """Daiwa House heads its consolidated column 「連結 財務諸表 計上額 ( 注3 )」."""
     assert sn.member_name("連結 財務諸表 計上額 ( 注3 )") == "連結財務諸表計上額"

@@ -743,6 +743,17 @@ def _row_labels(rows: Sequence[Sequence[str]]) -> list[str | None]:
     return labels
 
 
+def _header_names(rows: list[list[str]], height: int) -> set[str]:
+    """The names over a half's figures: its deepest header row that names any, past its label
+    column where its rows carry labels."""
+    start = 0 if all(label is None for label in _row_labels(rows[height:])) else 1
+    for row in reversed(rows[:height]):
+        names = {member_name(c) for c in row[start:]} - {""}
+        if names:
+            return names
+    return set()
+
+
 def _continues(first: Table, second: Table) -> bool:
     """`second` is `first` carried past a page break: nothing but a unit line stands between them,
     and their figure rows line up, by label, or by count where neither labels its rows."""
@@ -752,9 +763,11 @@ def _continues(first: Table, second: Table) -> bool:
     if not h1 or not h2:
         return False
     # A CONTINUATION ADDS COLUMNS: the names under which each half sets its figures are new in the
-    # second. Two whole tables, a year restated under the same names, share them (E04768).
-    names1 = {member_name(c) for c in first.rows[h1 - 1][1:]} - {""}
-    names2 = {member_name(c) for c in second.rows[h2 - 1]} - {""}
+    # second. Two whole tables, a year restated under the same names, share them (E04768). The names
+    # are the deepest header row that holds any: Kubota sets a blank 売上高 row under its segment
+    # names, and read from it both years' tables named nothing and were joined (the gate,
+    # 2026-12-12).
+    names1, names2 = _header_names(first.rows, h1), _header_names(second.rows, h2)
     if names1 & names2:
         return False
     rows1, rows2 = first.rows[h1:], second.rows[h2:]
