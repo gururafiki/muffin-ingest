@@ -705,10 +705,19 @@ def _sentence(text: str, at: int) -> str:
 _NOTE_MARK = re.compile(r"^(\(注|注\s*\d|※|\*)")
 
 
+#: A piece of a sentence set around its figures: a footnote's amounts sit in elements of their
+#: own, so the sentence arrives in pieces. Daiwa House's 「、のれんの償却額等」 starts with a comma,
+#: and Taisei's 「には、セグメント間取引消去等△4,053百万円、のれんの償却額」 carries an amount.
+#: A heading does neither; read as headings, both named goodwill and skipped the current year's
+#: business table (2026-12-12, two of the reports the tagged-split check disputes).
+_FRAGMENT = re.compile(r"^[、，,]|\d\s*(?:百万円|千円|億円|円)")
+
+
 def _is_heading(text: str) -> bool:
-    """A heading is a line, not a sentence and not a footnote. Makita's note under its prior-year
-    table names 「のれん」 in a footnote, and read as a heading it skipped the current year's."""
-    return not text.endswith("。") and not _NOTE_MARK.match(text)
+    """A heading is a line, not a sentence, not a footnote and not a piece of one. Makita's note
+    under its prior-year table names 「のれん」 in a footnote, and read as a heading it skipped the
+    current year's."""
+    return not text.endswith("。") and not _NOTE_MARK.match(text) and not _FRAGMENT.search(text)
 
 
 def _is_number_row(row: Sequence[str]) -> bool:
