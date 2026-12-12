@@ -1251,7 +1251,10 @@ def _read_table(
     """The table's split, and whether a geography table was refused because no reading of it is
     of places. `by_tag` lets a line take its total from a tagged figure (`_total_by_tag`)."""
     by_column, by_row = _lines(table, vocabulary)
-    readings = [
+    # A READING'S KEPT FIGURES NEVER VOTE (2026-12-12): the adjustments and unmatched lines kept
+    # beside a split outnumbered E00250's product lines and turned its table the other way. Which
+    # orientation, and whether it names places, is decided on the split's own lines.
+    pairs = [
         _read_lines(lines, anchors, vocabulary, scale, hint, axis=axis, prefix=prefix,
                     to_rounding=to_rounding, by_tag=by_tag)
         for lines in (by_column, by_row)
@@ -1273,16 +1276,14 @@ def _read_table(
         # takes the kind of the table before it, so a business table after a region table was
         # read as geography: Nissan's 自動車事業 and 販売金融事業, Dainichiseika's product groups
         # and Nagase's segments were served as regions.
-        places = [r for r in readings if r and _mostly_places(r, prefix, vocabulary)]
-        no_place = not any(_places(r, prefix, vocabulary) for r in readings)
-        if not places and any(readings) and no_place:
+        places = [p for p in pairs if p[0] and _mostly_places(p[0], prefix, vocabulary)]
+        no_place = not any(_places(core, prefix, vocabulary) for core, _ in pairs)
+        if not places and any(core for core, _ in pairs) and no_place:
             return [], True
-        readings = places or readings
-    best: list[SegmentFact] = []
-    for facts in readings:
-        if len({f.member_code for f in facts}) > len({f.member_code for f in best}):
-            best = facts
-    return best, False
+        pairs = places or pairs
+    # The reading naming the most members; the first of equals, as columns are read first.
+    core, kept = max(pairs, key=lambda p: len({f.member_code for f in p[0]}), default=([], []))
+    return [*core, *kept] if core else [], False
 
 
 def _places(facts: Sequence[SegmentFact], prefix: str, vocabulary: NoteVocabulary) -> int:
@@ -1397,7 +1398,9 @@ def _read_lines(
     prefix: str,
     to_rounding: bool = False,
     by_tag: bool = False,
-) -> list[SegmentFact]:
+) -> tuple[list[SegmentFact], list[SegmentFact]]:
+    """The split's facts, and the figures kept beside it: adjustment columns and lines whose metric
+    is known but that matched nothing, all unplaced."""
     matched: list[_Match] = []
     unmatched: list[tuple[Line, str]] = []
     for line in lines:
@@ -1479,7 +1482,7 @@ def _read_lines(
         anchor = min(stated or hits, key=lambda a: abs(member_sum - a.value))
         matched.append(_Match(line, anchor, metric, _close(member_sum, anchor.value, sum_slack)))
     if not matched:
-        return []
+        return [], []
 
     def non_positive(m: _Match) -> bool:
         """A REVENUE SPLIT TOTALLING ZERO OR LESS IS NOT A SPLIT OF THE COMPANY, the rule SEC's
@@ -1519,6 +1522,7 @@ def _read_lines(
                 learned.setdefault(m.anchor.end or m.anchor.instant, partitions_of(m))
 
     facts: list[SegmentFact] = []
+    kept: list[SegmentFact] = []
     for m in chosen.values():
         period_end = m.anchor.end or m.anchor.instant
         if period_end is None:
@@ -1557,7 +1561,7 @@ def _read_lines(
         # AN ADJUSTMENT IS A FIGURE THE FILING STATES, kept beside the split and never in it (the
         # user, 2026-12-12): Japan Tobacco's 消去 of its intersegment revenue, an `Eliminations`
         # column. The XBRL lanes keep the same facts as members at partition 0.
-        facts += _unplaced(
+        kept += _unplaced(
             [(n, v) for n, v in m.line.adjustments if n and f"{prefix}{n}" not in partitions],
             axis=axis, prefix=prefix, metric=m.metric, period_type=period_type,
             start=m.anchor.start or period_end, end=period_end, scale=scale,
@@ -1586,12 +1590,12 @@ def _read_lines(
             if (metric, period_type, end) in known:
                 continue
             known.add((metric, period_type, end))
-            facts += _unplaced(
+            kept += _unplaced(
                 [*line.members, *((n, v) for n, v in line.adjustments if n)],
                 axis=axis, prefix=prefix, metric=metric, period_type=period_type, start=start,
                 end=end, scale=scale, currency=currency,
             )  # fmt: skip
-    return facts
+    return facts, kept
 
 
 def _unplaced(

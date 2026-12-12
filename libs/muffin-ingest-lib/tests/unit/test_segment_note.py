@@ -1094,3 +1094,34 @@ def test_an_unmatched_line_never_restates_a_metric_its_table_matched() -> None:
     dep = sn.Anchor("jppfs_cor:Depreciation", 50e6, "2025-04-01", "2026-03-31", None, "JPY")
     r = _one(html, _revenue(1_000e6), dep)
     assert {f.value for f in r.facts if f.metric_code == "depreciation"} == {30e6, 20e6}
+
+
+def test_kept_figures_never_decide_which_way_a_table_is_read() -> None:
+    """E00250's shape: product lines as rows under segments across. Adding an adjustment column of
+    dashes adds a kept figure to one reading; it must not change which reading is the split (it
+    turned E00250's table in the gate, 2026-12-12)."""
+    rows = (
+        ("", "建設事業", "不動産事業", "計", "調整額", "合計"),
+        ("売上高", "", "", "", "", ""),
+        ("土木工事", "600", "-", "600", "-", "600"),
+        ("建築工事", "300", "-", "300", "-", "300"),
+        ("不動産賃貸", "-", "100", "100", "-", "100"),
+        ("外部顧客への売上高", "900", "100", "1,000", "-", "1,000"),
+    )
+
+    def table(with_adjustment: bool) -> str:
+        cells = [[c for i, c in enumerate(r) if with_adjustment or i != 4] for r in rows]
+        body = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>" for r in cells)
+        heading = "<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p>"
+        return f"{heading}<table>{body}</table>"
+
+    construction = sn.Anchor(
+        "jppfs_cor:NetSalesOfCompletedConstructionContracts", 900e6,
+        "2025-04-01", "2026-03-31", None, "JPY",
+    )  # fmt: skip
+
+    def placed(html: str) -> set[str]:
+        r = _one(html, _revenue(1_000e6), construction)
+        return {f.member_code for f in r.facts if f.metric_code == "revenue" and f.partition_id}
+
+    assert placed(table(True)) == placed(table(False))
