@@ -611,10 +611,27 @@ class NoteRead:
     printed: list[NoteTable] = field(default_factory=list)
 
 
+#: A word broken across a line in a European label: `Elimi- neringer`, `Sous- total`. A dash
+#: spaced on both sides is a separator, not a break.
+_BROKEN = re.compile(r"(?<=\w)- (?=\w)")
+
+
+def _rejoined(name: str) -> str:
+    """A European label with its line breaks joined, to judge its ROLE only. `Elimine- ringar` is
+    an elimination and `Koncern- justeringar` a group adjustment, but a member keeps the name the
+    filing printed: `Asie- Pacifique` and `Non- controlling` keep a real hyphen that a join would
+    lose, and no rule can tell the two apart. A suspended compound (`Övriga Nord- och
+    Sydamerika`) rejoins into a word no pattern names, so it needs no exception."""
+    return _BROKEN.sub("", name)
+
+
 def _role(label: str, vocabulary: NoteVocabulary) -> str | None:
     """The label's role, judged on its normalised form: a pattern anchored at both ends must not
-    miss 「連結 財務諸表 計上額 (注)2」 for its spaces and footnote."""
+    miss 「連結 財務諸表 計上額 (注)2」 for its spaces and footnote. A European label is judged
+    rejoined (`_rejoined`)."""
     normal = member_name(label, vocabulary.spaced)
+    if vocabulary.spaced:
+        normal = _rejoined(normal)
     for entry in vocabulary.labels:
         if re.search(entry.pattern, normal):
             return entry.role
@@ -1282,7 +1299,16 @@ def _read_table(
             return [], True
         pairs = places or pairs
     # The reading naming the most members; the first of equals, as columns are read first.
-    core, kept = max(pairs, key=lambda p: len({f.member_code for f in p[0]}), default=([], []))
+    #
+    # A MEMBER WITH NO FIGURE CASTS NO VOTE (2026-12-12). E00250 sets its segments across and its
+    # revenue by kind down: read down, the construction column names civil and building work and
+    # 「不動産賃貸」, whose cell there is a dash. That dash made three members to the segments' two,
+    # and the company was served as its construction column (which equals its tagged contract
+    # revenue) with real-estate leasing at 0, in place of its two segments. A dash still stands as
+    # a figure of the reading chosen; it only does not decide the choice.
+    core, kept = max(
+        pairs, key=lambda p: len({f.member_code for f in p[0] if f.value}), default=([], [])
+    )
     return [*core, *kept] if core else [], False
 
 

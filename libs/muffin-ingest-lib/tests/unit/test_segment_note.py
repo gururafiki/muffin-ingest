@@ -1127,6 +1127,31 @@ def test_kept_figures_never_decide_which_way_a_table_is_read() -> None:
     assert placed(table(True)) == placed(table(False))
 
 
+def test_a_member_with_no_figure_casts_no_vote() -> None:
+    """E00250's own shape: segments across, revenue by kind down. Read down, the construction
+    column names three kinds, one of them only by a dash, and equals a tagged figure (the
+    company's contract revenue). The dash must not outvote the segments: the split is the two
+    segments, adding up to the company's revenue."""
+    rows = (
+        ("", "建設事業", "不動産事業", "計", "合計"),
+        ("売上高", "", "", "", ""),
+        ("土木工事", "600", "-", "600", "600"),
+        ("建築工事", "300", "-", "300", "300"),
+        ("不動産賃貸", "-", "100", "100", "100"),
+        ("外部顧客への売上高", "900", "100", "1,000", "1,000"),
+    )
+    body = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>" for r in rows)
+    html = f"<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p><table>{body}</table>"
+    contracts = sn.Anchor(
+        "jppfs_cor:NetSalesOfCompletedConstructionContracts", 900e6,
+        "2025-04-01", "2026-03-31", None, "JPY",
+    )  # fmt: skip
+    r = _one(html, _revenue(1_000e6), contracts)
+    placed = {f.member_code: f.value for f in r.facts
+              if f.metric_code == "revenue" and f.partition_id}  # fmt: skip
+    assert placed == {"edinet:建設事業": 900e6, "edinet:不動産事業": 100e6}
+
+
 @pytest.mark.parametrize(
     "label", ["有形固定資産及び無形固定資産の増加額", "有形固定資産および無形固定資産の増加額"]
 )

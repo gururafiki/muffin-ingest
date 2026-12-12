@@ -171,9 +171,11 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
             "(?i)",
             "^total (des |de los )?(divisions|secteurs|segments|segmentos|activités)",
             "^total (reporting|reportable|operating) segments?",
-            "^sous-total",
-            "^subtotal",
+            "^sous-?total",
+            "^sub ?total",
             "^summa segment",
+            "^segmentit yhteensä",
+            "^(operating )?segments? totals?$",
         ),
         "subtotal",
         115,
@@ -206,6 +208,9 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
                 "summa",
                 "total consolidado",
                 "consolidado",
+                "koncernen totalt",
+                "yhteensä",
+                "(.+ )?group,? total",
             ),
         ),
         "total",
@@ -233,6 +238,30 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
         ),
         "adjustment",
         105,
+    ),
+    (
+        # NORDIC GROUP ITEMS, RECONCILIATIONS AND ANY ELIMINATION, measured over every held ESEF
+        # report on 2026-12-12: read as segments, they put `Koncern- justeringar`, AQ Group's
+        # elimination column and Skanska's accounting-principle difference inside the split. A label
+        # is judged on its rejoined form too (`Elimine- ringar`, `segment_note._rejoined`).
+        "label",
+        _any(
+            "(?i)",
+            "\\b[ée]limin",
+            "^(koncern|konsern|konserni)[\\s/\u2013-]*(gemensam|gemen|justering|funktion|poster"
+            "|kost|intern|eliminering|övrig|hallinto|toimin)",
+            "\\bkoncern[\\s-]*gemen",
+            "\\bkoncernposter\\b",
+            "justering",
+            "avstämning",
+            "^(unallocated|non-?allocated|ofördelade?|ej fördelade|corporate[ &/]+unallocated"
+            "|others? \\(unallocated\\))",
+            "^skillnad(er)? (i )?redovisningsprincip",
+            "^omklassificering\\b",
+            "^omräkning\\b",
+        ),
+        "adjustment",
+        104,
     ),
     (
         "label",

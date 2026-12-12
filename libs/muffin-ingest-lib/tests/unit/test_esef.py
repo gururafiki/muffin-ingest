@@ -899,3 +899,65 @@ def test_a_line_of_two_periods_side_by_side_is_dated_by_its_members_not_its_last
                    sn.Anchor("ifrs-full:Revenue", 10_002e6, *fy2023))  # fmt: skip
     assert {f.period_ending for f in read.facts} == {"2024-12-29"}
     assert {f.member_code: f.value for f in read.facts} == {"x:UK": 6_000e6, "x:Europe": 4_000e6}
+
+
+# ── Nordic totals, group items and eliminations (measured 2026-12-12) ──────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("label", "role"),
+    [
+        # A line break inside a word, judged rejoined: these sat inside splits as segments.
+        ("Elimi- neringer", "adjustment"),
+        ("Elimine- ringar", "adjustment"),
+        ("Koncern- justeringar", "adjustment"),
+        ("Koncern\u2013 gemensamt", "adjustment"),
+        ("Koncern \u2013 övrigt", "adjustment"),
+        ("Intäkts- juste- ringar", "adjustment"),
+        ("Övriga koncern- gemensam verksamhet", "adjustment"),
+        ("Koncernelimineringar", "adjustment"),
+        ("Koncern- gemensamt", "adjustment"),
+        ("ELIMINATI- ONS AND RECONCILI -ATIONS 2)", "adjustment"),
+        ("Skillnad redovisnings- principer", "adjustment"),
+        # Any elimination, in any of the reports' languages.
+        ("Eliminoinnit", "adjustment"),
+        ("Øvrige aktiviteter og elimineringer", "adjustment"),
+        ("Koncernintern försäljning, eliminering", "adjustment"),
+        ("Unallocated items", "adjustment"),
+        ("Moderbolaget och koncernposter", "adjustment"),
+        # Totals and subtotals read as one-member splits (Embracer, Kalmar, Terveystalo).
+        ("Koncernen totalt", "total"),
+        ("Yhteensä", "total"),
+        ("Carlsberg Group, total", "total"),
+        ("Segmentit yhteensä", "subtotal"),
+        ("Sous- total", "subtotal"),
+        # Members: a suspended compound, a real hyphen, a place naming the group, a residual.
+        ("Övriga Nord- och Sydamerika", None),
+        ("Asie- Pacifique", None),
+        ("Sverige (koncernens hemland)", None),
+        ("Other countries and unallocated", None),
+        ("Preliminary", None),
+    ],
+)
+def test_a_nordic_label_takes_its_role_and_a_broken_word_is_judged_whole(
+    label: str, role: str | None
+) -> None:
+    assert sn.role_of(label, VOCABULARY.note) == role
+
+
+def test_a_nordic_table_splits_into_its_segments_and_keeps_the_group_items_beside_them() -> None:
+    """Shaped like the Swedish notes that served `Koncern- gemensamt` and `Elimine- ringar` as
+    segments, and `Koncernen totalt` as a one-member split. The segments now add up to the total
+    less the group items, and each group item is kept as a figure beside the split under the name
+    the filing printed."""
+    html = _table([["", "Bygg", "Fastighet", "Koncern- gemensamt", "Elimine- ringar",
+                    "Koncernen totalt"],
+                   ["Nettoomsättning", "70", "40", "5", "(15)", "100"]],
+                  before="Rörelsesegment")  # fmt: skip
+    read = sn.read_note(html, ANCHORS, VOCABULARY.note, axis_prefix="x:", axes=AXES,
+                        detect_numbers=True, infer_scale=True)  # fmt: skip
+    placed = {f.member_code: f.value for f in read.facts if f.partition_id}
+    assert placed == {"x:Bygg": 70e6, "x:Fastighet": 40e6}
+    assert {f.reconciled_to for f in read.facts if f.partition_id} == {110e6}
+    kept = {f.member_code: f.value for f in read.facts if not f.partition_id}
+    assert kept == {"x:Koncern- gemensamt": 5e6, "x:Elimine- ringar": -15e6}
