@@ -295,6 +295,10 @@ ssh muffin 'python3 /tmp/claude-gate/nordic/note_gate_classify.py /tmp/claude-ga
   EBIT, every unit test green. Each had its own cause, and each became a rule with a test.
 - **A year move is judged by the filer's other reports**: `note_gate_classify.py` counts the new
   dates another report states with the same member, metric and value, against the old ones.
+- **Counts of splits gained and lost are not the verdict; the dating is.** A change of period type
+  (a flow once stored at an instant) reads as a fact gone and another added, so run
+  `note_gate_dating.py` too. It pairs them and judges each date the same way. On 2026-12-12 a gate
+  reading 1 gained and 1 lost hid 5,317 re-dated facts, 52 of them dated by a coincidence of value.
 - **One report through both sides:** run `note_gate.py`'s reader on a single file in the same kind
   of container, or wrap a reader function to print a line's members, adjustments and hits. That
   is how AFRY's tie between its EBIT and an unrelated contract-asset figure was seen.
