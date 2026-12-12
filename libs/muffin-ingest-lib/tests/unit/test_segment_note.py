@@ -1279,11 +1279,27 @@ def test_a_table_split_by_a_page_break_is_one_table() -> None:
         f"<table>{SEKISUI_LEFT}</table><p>(単位:百万円)</p><table>{SEKISUI_RIGHT}</table>"
     )
     assert _members(_one(between, _revenue(1_000e6)))["国際"] == 390e6
-    # E03134 sets the unit alone in the right half's first header row.
+    # E03134 sets the unit alone in the right half's first header row. The left half's header is
+    # deeper, so joined the unit sits beside the left's names, past the rows read for a unit.
+    right = _rows(
+        ("", "", "", "(単位:百万円)", "", "", ""),
+        ("", "国際", "計", "その他", "合計", "調整額", "連結財務諸表計上額"),
+        ("売上高", "", "", "", "", "", ""),
+        ("(1)外部顧客への売上高", "390", "990", "10", "1,000", "-", "1,000"),
+        ("(2)セグメント間の内部売上高又は振替高", "-", "5", "-", "5", "△5", "-"),
+    )
+    left = _rows(
+        ("", "", "", ""),
+        ("", "報告セグメント", "", ""),
+        ("", "グループ", "", ""),
+        ("", "住宅", "", ""),
+        ("", "戸建住宅", "賃貸住宅", "建築"),
+        ("売上高", "", "", ""),
+        ("(1)外部顧客への売上高", "300", "200", "100"),
+        ("(2)セグメント間の内部売上高又は振替高", "5", "-", "-"),
+    )
     in_header = (
-        "<p>報告セグメントごとの売上高に関する情報</p>"
-        f"<table>{SEKISUI_LEFT}</table>"
-        f"<table>{_rows(('', '', '', '(単位:百万円)', '', '', ''))}{SEKISUI_RIGHT}</table>"
+        f"<p>報告セグメントごとの売上高に関する情報</p><table>{left}</table><table>{right}</table>"
     )
     assert _members(_one(in_header, _revenue(1_000e6)))["国際"] == 390e6
     # Kept as printed, one table: the second half's label column is not repeated mid-row.
