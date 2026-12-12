@@ -19,6 +19,13 @@ def _any(flags: str, *alternatives: str) -> str:
     return flags + "|".join(alternatives)
 
 
+def _unless_elimination(flags: str, *alternatives: str) -> str:
+    """`_any`, but never for a label naming an elimination: `Inter-segment eliminations` is an
+    elimination column to keep as a figure, not an intersegment revenue row to skip. Anchored at
+    the start, so a later alternative (`intra-groupe`) cannot match past `Éliminations`."""
+    return flags + "^(?!.*\\b[ée]limin).*?(?:" + "|".join(alternatives) + ")"
+
+
 def _group(before: str, after: str, *alternatives: str) -> str:
     """One alternative that is itself a group: `before(a|b|c)after`."""
     return f"{before}({'|'.join(alternatives)}){after}"
@@ -122,7 +129,7 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
     ("concept", "^(Revenue|RevenueFromContractsWithCustomers)$", "revenue", 100),
     (
         "label",
-        _any(
+        _unless_elimination(
             "(?i)",
             _group(
                 "^",

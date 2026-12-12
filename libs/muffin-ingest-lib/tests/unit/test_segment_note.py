@@ -1153,7 +1153,12 @@ def test_a_member_with_no_figure_casts_no_vote() -> None:
 
 
 @pytest.mark.parametrize(
-    "label", ["有形固定資産及び無形固定資産の増加額", "有形固定資産および無形固定資産の増加額"]
+    "label",
+    [
+        "有形固定資産及び無形固定資産の増加額",
+        "有形固定資産および無形固定資産の増加額",
+        "有形固定資産の増加額",  # E05045: property, plant and equipment alone
+    ],
 )
 def test_capex_is_capex_whichever_way_and_is_spelt(label: str) -> None:
     """E00805 writes 「および」; the rule matched only 「及び」, so its capex read as assets."""

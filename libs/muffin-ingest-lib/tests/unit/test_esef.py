@@ -924,6 +924,12 @@ def test_a_line_of_two_periods_side_by_side_is_dated_by_its_members_not_its_last
         ("Øvrige aktiviteter og elimineringer", "adjustment"),
         ("Koncernintern försäljning, eliminering", "adjustment"),
         ("Unallocated items", "adjustment"),
+        # An elimination column is no intersegment revenue row: kept as a figure, never skipped.
+        ("Inter-segment eliminations", "adjustment"),
+        ("Inter- segment eliminations", "adjustment"),
+        ("Éliminations intra-groupe", "adjustment"),
+        ("Inter-segment revenue", "skip"),
+        ("Intäkter mellan segment", "skip"),
         ("Moderbolaget och koncernposter", "adjustment"),
         # Totals and subtotals read as one-member splits (Embracer, Kalmar, Terveystalo).
         ("Koncernen totalt", "total"),
