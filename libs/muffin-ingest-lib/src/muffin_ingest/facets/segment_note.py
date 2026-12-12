@@ -1442,6 +1442,8 @@ def _read_lines(
     is known but that matched nothing, all unplaced."""
     matched: list[_Match] = []
     unmatched: list[tuple[Line, str]] = []
+    # Each line's candidate figures, chosen between once the table's period is known.
+    pending: list[tuple[Line, str, list[Anchor], float, float]] = []
     for line in lines:
         if len(line.members) < 2:
             continue
@@ -1528,14 +1530,43 @@ def _read_lines(
             if printed is not None and abs(printed - a.value) < scale
             and _close(member_sum, a.value, sum_slack)
         ]  # fmt: skip
-        # A FLOW TAKES A FIGURE OVER A PERIOD, A STOCK ONE AT A DATE, before any other figure it
-        # happens to equal. AFRY's 2023 segments' EBIT adds up to 2,325 m SEK, its contract assets
-        # at 2022-12-31 to the krona: the split was filed as that date's operating income while
-        # its own figure, the tagged EBIT less `Koncern gemensamt`, was equally close.
-        pool = stated or hits
-        fitting = [a for a in pool if (a.instant is not None) == (metric in STOCKS)]
-        anchor = min(fitting or pool, key=lambda a: abs(member_sum - a.value))
-        matched.append(_Match(line, anchor, metric, _close(member_sum, anchor.value, sum_slack)))
+        pending.append((line, metric, stated or hits, member_sum, sum_slack))
+
+    def own(a: Anchor, metric: str) -> bool:
+        return _metric("", [a], vocabulary) == metric
+
+    # A TABLE STATES ONE PERIOD, named by the lines whose figure carries their own metric's tag
+    # (revenue's NetSales). Every other figure a line adds up to is a coincidence of value: any
+    # untagged fact of the filing is an anchor, and E00130's FY2023 capex (¥70 m with its
+    # adjustment) equals both its raw materials at 2023-03-31 and its FY2022 non-operating
+    # expenses, while its FY2022 depreciation equals its FY2023 rents. Such a line takes the
+    # table's period, its value standing: its members do add up to it. A table whose own figures
+    # name several periods names none, and its lines keep what they matched.
+    named = [a for _, metric, pool, _, _ in pending for a in pool if own(a, metric)]
+    spans = {(a.start, a.end) for a in named if a.start is not None}
+    ends = {a.end or a.instant for a in named}
+    span = next(iter(spans)) if len(spans) == 1 else None
+    table_end = next(iter(ends)) if len(ends) == 1 else None
+
+    for line, wanted, pool, member_sum, sum_slack in pending:
+        # ITS OWN FIGURE FIRST, THEN A FLOW OVER A PERIOD AND A STOCK AT A DATE, then the
+        # nearest. AFRY's 2023 segments' EBIT adds up to 2,325 m SEK, its contract assets at
+        # 2022-12-31 to the krona, and its own figure (the tagged EBIT less `Koncern gemensamt`)
+        # was equally close.
+        anchor = min(
+            pool,
+            key=lambda a: (
+                not own(a, wanted),
+                (a.instant is not None) != (wanted in STOCKS),
+                abs(member_sum - a.value),
+            ),
+        )
+        if not own(anchor, wanted):
+            if wanted in STOCKS and table_end is not None:
+                anchor = replace(anchor, start=None, end=None, instant=table_end)
+            elif wanted not in STOCKS and span is not None:
+                anchor = replace(anchor, start=span[0], end=span[1], instant=None)
+        matched.append(_Match(line, anchor, wanted, _close(member_sum, anchor.value, sum_slack)))
     if not matched:
         return [], []
 
