@@ -84,6 +84,8 @@ STRUCTURAL = frozenset({"total", "adjustment", "subtotal", "subset", "skip"})
 #: The metrics a split is learned from, in precedence order (`_read_lines`): revenue, and a bank's
 #: total income where its filing states no revenue split (the user's decision of 2026-11-27).
 LEARNS_FROM = ("revenue", "total_income")
+#: Metrics that are a balance at a date, not a flow over a period.
+STOCKS = frozenset({"total_assets", "long_lived_assets"})
 
 
 def _learns(facts: Sequence[SegmentFact]) -> bool:
@@ -122,6 +124,9 @@ class Table:
     #: Which cells are a `colspan` repeating the cell to their left, where the parser knows.
     #: Without it, equal neighbours are taken for a span.
     copies: list[list[bool]] | None = None
+    #: Which cells repeat another cell, by `colspan` or by `rowspan`. Only the printed table reads
+    #: it (`_printed`), so a reading never depends on it.
+    spanned: list[list[bool]] | None = None
 
 
 #: Elements that end a word: a block, a line break, a superscript (a footnote marker after a name).
@@ -215,10 +220,11 @@ class _Grids(HTMLParser):
         elif tag == "table":
             self._depth -= 1
             if self._depth == 0:
-                rows, copies = _expand_with_copies(self._raw)
+                rows, copies, spanned = _expand_with_copies(self._raw)
                 self.tables.append(
-                    Table(rows=rows, before=self._text, copies=copies if self.inline else None)
-                )
+                    Table(rows=rows, before=self._text, copies=copies if self.inline else None,
+                          spanned=spanned)
+                )  # fmt: skip
                 self._text = []
         if tag not in ("td", "th"):
             self._block(tag)
@@ -248,14 +254,17 @@ def _expand(raw: list[list[tuple[str, int, int]]]) -> list[list[str]]:
 
 def _expand_with_copies(
     raw: list[list[tuple[str, int, int]]],
-) -> tuple[list[list[str]], list[list[bool]]]:
-    """The grid, and which of its cells a `colspan` repeated from the cell to their left."""
+) -> tuple[list[list[str]], list[list[bool]], list[list[bool]]]:
+    """The grid; which of its cells a `colspan` repeated from the cell to their left; and which
+    repeat another cell by either span."""
     grid: list[list[str]] = []
     copies: list[list[bool]] = []
+    spanned: list[list[bool]] = []
     carried: dict[tuple[int, int], tuple[str, bool]] = {}
     for r, cells in enumerate(raw):
         row: list[str] = []
         copy: list[bool] = []
+        span: list[bool] = []
         c = 0
         queue = list(cells)
         while queue or (r, c) in carried:
@@ -263,21 +272,25 @@ def _expand_with_copies(
                 text, repeated = carried.pop((r, c))
                 row.append(text)
                 copy.append(repeated)
+                span.append(True)
                 c += 1
                 continue
             text, colspan, rowspan = queue.pop(0)
             for dc in range(colspan):
                 row.append(text)
                 copy.append(dc > 0)
+                span.append(dc > 0)
                 for dr in range(1, rowspan):
                     carried[(r + dr, c + dc)] = (text, dc > 0)
             c += colspan
         grid.append(row)
         copies.append(copy)
+        spanned.append(span)
     width = max((len(r) for r in grid), default=0)
     return (
         [r + [""] * (width - len(r)) for r in grid],
         [k + [False] * (width - len(k)) for k in copies],
+        [k + [False] * (width - len(k)) for k in spanned],
     )
 
 
@@ -491,6 +504,7 @@ def in_convention(table: Table, convention: str) -> Table:
         rows=[[one(c) for c in row] for row in table.rows],
         before=table.before,
         copies=table.copies,
+        spanned=table.spanned,
     )
 
 
@@ -531,6 +545,12 @@ class Line:
     #: The line's eliminations (an `adjustment` column or row), when it states any: segments are
     #: often disclosed before them, so they add up to the total LESS the eliminations.
     adjustment: float = 0.0
+    #: The line names a member twice with two figures: periods set side by side (`2024 … 2023`),
+    #: so `total`, the last total cell, may be another period's.
+    periods: bool = False
+    #: Each adjustment column or row under its own name (調整額, 消去, `Eliminations`), kept as a
+    #: figure: `adjustment` is their sum, used only to offer a derived total.
+    adjustments: list[tuple[str, float]] = field(default_factory=list)
 
 
 #: A printed table is bounded, as everything the app renders is: nothing a note legitimately
@@ -561,11 +581,19 @@ class NoteTable:
 
 
 def _printed(table: Table, position: int) -> tuple[int, str, list[list[str]]]:
+    """The table as printed. A cell a span repeated is blank, as on the page: the expanded grid
+    repeats 「クラスター別」 over each of the seven columns Japan Tobacco spans it across."""
     lines = [t[:MAX_HEADING_LINE] for t in table.before[-MAX_HEADING_LINES:]]
+    spanned = table.spanned or []
+
+    def repeated(r: int, c: int) -> bool:
+        return r < len(spanned) and c < len(spanned[r]) and spanned[r][c]
+
     rows = [
-        [c[:MAX_PRINTED_CELL] for c in row[:MAX_PRINTED_COLUMNS]]
-        for row in table.rows[:MAX_PRINTED_ROWS]
-    ]
+        ["" if repeated(r, c) else cell[:MAX_PRINTED_CELL]
+         for c, cell in enumerate(row[:MAX_PRINTED_COLUMNS])]
+        for r, row in enumerate(table.rows[:MAX_PRINTED_ROWS])
+    ]  # fmt: skip
     return position, "\n".join(lines), rows
 
 
@@ -807,6 +835,7 @@ def _lines(table: Table, vocabulary: NoteVocabulary) -> tuple[list[Line], list[L
     for i, (_, values) in enumerate(split_rows):
         label, _ = row_label(i)
         members: list[tuple[str, float]] = []
+        adjustments: list[tuple[str, float]] = []
         total: float | None = None
         adjustment = 0.0
         for c, value in values:
@@ -816,18 +845,21 @@ def _lines(table: Table, vocabulary: NoteVocabulary) -> tuple[list[Line], list[L
                 total = value  # the last one: 連結 after 合計 after 計
             elif role == "adjustment":
                 adjustment += value
+                adjustments.append((member_name(name, spaced), value))
             elif role is not None or not _member_text(name, spaced):
                 continue
             else:
                 members.append((_member_text(name, spaced), value))
         by_column.append(
-            Line(label=label, members=_merged(members), total=total, adjustment=adjustment)
-        )
+            Line(label=label, members=_merged(members), total=total, adjustment=adjustment,
+                 periods=_side_by_side(members), adjustments=_merged(adjustments))
+        )  # fmt: skip
 
     by_row: list[Line] = []
     numeric_columns = sorted({c for _, values in split_rows for c, _ in values})
     for c in numeric_columns:
         members = []
+        adjustments = []
         total = None
         adjustment = 0.0
         for i, (_, values) in enumerate(split_rows):
@@ -839,12 +871,15 @@ def _lines(table: Table, vocabulary: NoteVocabulary) -> tuple[list[Line], list[L
                 total = cell
             elif role == "adjustment":
                 adjustment += cell
+                adjustments.append((member_name(name, spaced), cell))
             elif role is not None or not _member_text(name, spaced):
                 continue
             else:
                 members.append((_member_text(name, spaced), cell))
         by_row.append(Line(label=headers[c] if c < len(headers) else "", members=_merged(members),
-                           total=total, adjustment=adjustment))  # fmt: skip
+                           total=total, adjustment=adjustment,
+                           periods=_side_by_side(members),
+                           adjustments=_merged(adjustments)))  # fmt: skip
     return by_column, by_row
 
 
@@ -886,6 +921,17 @@ def _names(labels: Sequence[Sequence[str]], spaced: bool = False) -> list[str]:
         else name
         for parts, name in zip(labels, deepest, strict=True)
     ]
+
+
+def _side_by_side(members: list[tuple[str, float]]) -> bool:
+    """A member named twice with two different figures: two periods' blocks in one line. A span
+    repeats a name with the same figure, which is one member."""
+    seen: dict[str, float] = {}
+    for name, value in members:
+        if name in seen and seen[name] != value:
+            return True
+        seen.setdefault(name, value)
+    return False
 
 
 def _merged(members: list[tuple[str, float]]) -> list[tuple[str, float]]:
@@ -1036,6 +1082,21 @@ def read_note(
             # revenue, then gives that revenue by region: the sentence names customers, a skipped
             # kind, and its table of places is geography whatever the prose said before it.
             table_kind = "geography"
+        if (
+            not vocabulary.spaced
+            and table_kind in (None, "geography")
+            and _names_segments(table, vocabulary)
+        ):
+            # A TABLE WHOSE OWN HEADER NAMES THE REPORTABLE SEGMENTS IS NO GEOGRAPHY TABLE. Japan
+            # Tobacco defines its clusters above its FY2025 table (「Western Europe:西欧地域」),
+            # the line read as a geography heading, and the business table under it, headed
+            # 報告セグメント, was refused for naming no place (2026-12-07). Kansai Paint's regional
+            # segments, headed so too, were filed as regions.
+            # A PRODUCT HEADING KEEPS ITS TABLE: a product split is set under its segments, a
+            # 報告セグメント group header over HRM事業 over クラウド and オンプレミス (the gate,
+            # 2026-12-12, cost three filers their product splits before this). A skip keeps its
+            # table too: a goodwill table by segment is headed by the segments.
+            table_kind = "business"
         if table_kind is None:
             out.no_kind += 1
             record("no_kind", None, scale)
@@ -1085,6 +1146,23 @@ def read_note(
             out.facts += facts
             out.printed[at] = replace(out.printed[at], outcome="read")
     return out
+
+
+def _names_segments(table: Table, vocabulary: NoteVocabulary) -> bool:
+    """A header cell of the table is, whole, a heading that names the business segments
+    (「報告セグメント」), not merely a label holding it (「報告セグメント計」 is a total)."""
+    business = [h.pattern for h in vocabulary.headings if h.kind == "business"]
+    rows = table.rows
+    head = 0
+    while head < len(rows) and _is_header_row(rows[head], vocabulary.spaced):
+        head += 1
+    return any(
+        re.fullmatch(pattern, member_name(cell, vocabulary.spaced))
+        for row in rows[:head]
+        for cell in row
+        if cell.strip()
+        for pattern in business
+    )
 
 
 def role_of(label: str, vocabulary: NoteVocabulary) -> str | None:
@@ -1173,7 +1251,10 @@ def _read_table(
     """The table's split, and whether a geography table was refused because no reading of it is
     of places. `by_tag` lets a line take its total from a tagged figure (`_total_by_tag`)."""
     by_column, by_row = _lines(table, vocabulary)
-    readings = [
+    # A READING'S KEPT FIGURES NEVER VOTE (2026-12-12): the adjustments and unmatched lines kept
+    # beside a split outnumbered E00250's product lines and turned its table the other way. Which
+    # orientation, and whether it names places, is decided on the split's own lines.
+    pairs = [
         _read_lines(lines, anchors, vocabulary, scale, hint, axis=axis, prefix=prefix,
                     to_rounding=to_rounding, by_tag=by_tag)
         for lines in (by_column, by_row)
@@ -1195,16 +1276,14 @@ def _read_table(
         # takes the kind of the table before it, so a business table after a region table was
         # read as geography: Nissan's 自動車事業 and 販売金融事業, Dainichiseika's product groups
         # and Nagase's segments were served as regions.
-        places = [r for r in readings if r and _mostly_places(r, prefix, vocabulary)]
-        no_place = not any(_places(r, prefix, vocabulary) for r in readings)
-        if not places and any(readings) and no_place:
+        places = [p for p in pairs if p[0] and _mostly_places(p[0], prefix, vocabulary)]
+        no_place = not any(_places(core, prefix, vocabulary) for core, _ in pairs)
+        if not places and any(core for core, _ in pairs) and no_place:
             return [], True
-        readings = places or readings
-    best: list[SegmentFact] = []
-    for facts in readings:
-        if len({f.member_code for f in facts}) > len({f.member_code for f in best}):
-            best = facts
-    return best, False
+        pairs = places or pairs
+    # The reading naming the most members; the first of equals, as columns are read first.
+    core, kept = max(pairs, key=lambda p: len({f.member_code for f in p[0]}), default=([], []))
+    return [*core, *kept] if core else [], False
 
 
 def _places(facts: Sequence[SegmentFact], prefix: str, vocabulary: NoteVocabulary) -> int:
@@ -1267,7 +1346,7 @@ def _total_by_value(line: Line, scale: float) -> Line | None:
         return None
     if not _close(value * scale, others * scale, scale * len(line.members)):
         return None
-    return Line(label=line.label, members=list(rest), total=value, adjustment=line.adjustment)
+    return replace(line, members=list(rest), total=value)
 
 
 def _total_by_tag(
@@ -1296,7 +1375,7 @@ def _total_by_tag(
     ]
     if not tagged:
         return None, []
-    total = Line(label=line.label, members=list(rest), total=value, adjustment=line.adjustment)
+    total = replace(line, members=list(rest), total=value)
     return total, tagged
 
 
@@ -1319,8 +1398,11 @@ def _read_lines(
     prefix: str,
     to_rounding: bool = False,
     by_tag: bool = False,
-) -> list[SegmentFact]:
+) -> tuple[list[SegmentFact], list[SegmentFact]]:
+    """The split's facts, and the figures kept beside it: adjustment columns and lines whose metric
+    is known but that matched nothing, all unplaced."""
     matched: list[_Match] = []
+    unmatched: list[tuple[Line, str]] = []
     for line in lines:
         if len(line.members) < 2:
             continue
@@ -1344,6 +1426,9 @@ def _read_lines(
             if found is not None:
                 line, hits = found, tagged or _hits(found, anchors, scale)
         if not hits:
+            labelled_only = _metric(line.label, (), vocabulary)
+            if labelled_only is not None:
+                unmatched.append((line, labelled_only))
             continue
         member_sum = sum(v for _, v in line.members) * scale
         sum_slack = scale * (len(line.members) + 1)
@@ -1379,10 +1464,35 @@ def _read_lines(
         metric = metric or (hint if not line.label and summed else None)
         if metric is None:
             continue
-        anchor = min(hits, key=lambda a: abs(member_sum - a.value))
+        # THE LINE'S OWN PRINTED TOTAL NAMES ITS FIGURE before the members' sum does. Kansai
+        # Paint's FY2018 depreciation sums to 13,173 百万円 beside a printed total of 13,176, the
+        # figure it tags for that year; the nearest tag to 13,173 was FY2019's current income tax,
+        # 13,172, so the year was filed as FY2019, displacing the FY2019 table (2026-12-12). Only
+        # a figure the members also reconcile to: segments stated before their eliminations add up
+        # to the derived figure, not to the printed total. A printed figure, truncated or rounded
+        # to the table's unit, is less than one unit from its tag. NOT IN A LINE OF SEVERAL PERIODS:
+        # a UK filer sets 2024 and 2023 side by side, its last total is 2023's 3,989.5, and the
+        # 2024 split (3,988.3, tagged so) was dated 2023 by it (the gate, 2026-12-12).
+        printed = line.total * scale if line.total is not None and not line.periods else None
+        stated = [
+            a for a in hits
+            if printed is not None and abs(printed - a.value) < scale
+            and _close(member_sum, a.value, sum_slack)
+        ]  # fmt: skip
+        anchor = min(stated or hits, key=lambda a: abs(member_sum - a.value))
         matched.append(_Match(line, anchor, metric, _close(member_sum, anchor.value, sum_slack)))
     if not matched:
-        return []
+        return [], []
+
+    def non_positive(m: _Match) -> bool:
+        """A REVENUE SPLIT TOTALLING ZERO OR LESS IS NOT A SPLIT OF THE COMPANY, the rule SEC's
+        reader has kept since 2026-11-21 (`segments`). Quilter's FY2022 revenue,
+        investment returns on policyholder funds included, is a tagged -3,527 m, and its three
+        segments add up to it exactly: placed, it was served as a split of a negative company.
+        Its members are kept, unplaced, and teach no other line its split. Revenue and total income
+        only: segment profit legitimately reconciles to a loss. A placed split sums to its anchor,
+        so the anchor's sign is the split's."""
+        return m.metric in LEARNS_FROM and not m.anchor.value > 0
 
     # ONE LINE PER (metric, period): the one whose members reconcile, else the first. Toyota's 計
     # row (with intersegment sales) totals to the same 連結 figure as its external-revenue row.
@@ -1408,10 +1518,11 @@ def _read_lines(
     learned: dict[str | None, dict[str, int]] = {}
     for learned_from in LEARNS_FROM:
         for m in chosen.values():
-            if m.metric == learned_from:
+            if m.metric == learned_from and not non_positive(m):
                 learned.setdefault(m.anchor.end or m.anchor.instant, partitions_of(m))
 
     facts: list[SegmentFact] = []
+    kept: list[SegmentFact] = []
     for m in chosen.values():
         period_end = m.anchor.end or m.anchor.instant
         if period_end is None:
@@ -1424,7 +1535,9 @@ def _read_lines(
             period_type = "instant"
         partitions = partitions_of(m)
         inherited = False
-        if not any(partitions.values()) and period_end in learned:
+        if non_positive(m):
+            partitions = dict.fromkeys(partitions, 0)
+        elif not any(partitions.values()) and period_end in learned:
             partitions = {code: learned[period_end].get(code, 0) for code in partitions}
             inherited = True
         for name, value in m.line.members:
@@ -1445,7 +1558,76 @@ def _read_lines(
                     partition_id=partitions[code],
                 )
             )
-    return facts
+        # AN ADJUSTMENT IS A FIGURE THE FILING STATES, kept beside the split and never in it (the
+        # user, 2026-12-12): Japan Tobacco's 消去 of its intersegment revenue, an `Eliminations`
+        # column. The XBRL lanes keep the same facts as members at partition 0.
+        kept += _unplaced(
+            [(n, v) for n, v in m.line.adjustments if n and f"{prefix}{n}" not in partitions],
+            axis=axis, prefix=prefix, metric=m.metric, period_type=period_type,
+            start=m.anchor.start or period_end, end=period_end, scale=scale,
+            currency=m.anchor.currency,
+        )  # fmt: skip
+    # A LINE WHOSE METRIC THE READER KNOWS BUT THAT MATCHES NO TAGGED FIGURE is kept too, unplaced
+    # (the user, 2026-12-12), dated by the lines of its table that did match: a table states one
+    # period, so a stock is a balance at its end and a flow covers its one duration. A table
+    # whose lines matched several periods dates nothing, and its rows stay printed only.
+    ends = {m.anchor.end or m.anchor.instant for m in chosen.values()}
+    durations = {(m.anchor.start, m.anchor.end) for m in chosen.values() if m.anchor.start}
+    known = {(f.metric_code, f.period_type, f.period_ending) for f in facts}
+    currency = next(iter(chosen.values())).anchor.currency
+    if len(ends) == 1 and (end := next(iter(ends))) is not None:
+        for line, metric in unmatched:
+            if metric in STOCKS:
+                period_type, start = "instant", end
+            elif len(durations) == 1:
+                start = next(iter(durations))[0] or end
+                found_type = period_type_for(start, end)
+                if found_type is None:
+                    continue
+                period_type = found_type
+            else:
+                continue
+            if (metric, period_type, end) in known:
+                continue
+            known.add((metric, period_type, end))
+            kept += _unplaced(
+                [*line.members, *((n, v) for n, v in line.adjustments if n)],
+                axis=axis, prefix=prefix, metric=metric, period_type=period_type, start=start,
+                end=end, scale=scale, currency=currency,
+            )  # fmt: skip
+    return facts, kept
+
+
+def _unplaced(
+    members: Sequence[tuple[str, float]],
+    *,
+    axis: str,
+    prefix: str,
+    metric: str,
+    period_type: str,
+    start: str,
+    end: str,
+    scale: float,
+    currency: str | None,
+) -> list[SegmentFact]:
+    """Figures kept beside a split, never in it: partition 0, reconciled to nothing."""
+    return [
+        SegmentFact(
+            axis=axis,
+            member_code=f"{prefix}{name}",
+            metric_code=metric,
+            period_type=period_type,
+            period_start=start,
+            period_ending=end,
+            value=value * scale,
+            currency=currency,
+            parent_axis=None,
+            parent_member=None,
+            reconciled_to=None,
+            partition_id=0,
+        )
+        for name, value in members
+    ]
 
 
 def anchors_of(

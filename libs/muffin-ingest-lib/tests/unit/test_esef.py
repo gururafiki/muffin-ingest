@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import gzip
 from collections import defaultdict
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -246,11 +247,11 @@ def test_a_lower_case_row_continues_the_label_above() -> None:
 def test_a_derived_target_is_taken_only_when_the_members_add_up_to_it() -> None:
     gross = _read(_table([["", "Alpha", "Beta", "Éliminations", "Total"],
                           ["Chiffre d'affaires", "65", "40", "(5)", "100"]]))  # fmt: skip
-    assert {f.reconciled_to for f in gross.facts} == {105e6}
+    assert {f.reconciled_to for f in gross.facts if f.partition_id} == {105e6}
     # The same table with members that already reconcile keeps the tagged figure.
     net = _read(_table([["", "Alpha", "Beta", "Éliminations", "Total"],
                         ["Chiffre d'affaires", "60", "40", "-", "100"]]))  # fmt: skip
-    assert {f.reconciled_to for f in net.facts} == {100e6}
+    assert {f.reconciled_to for f in net.facts if f.partition_id} == {100e6}
 
 
 def test_a_kind_named_in_prose_is_local_to_its_table() -> None:
@@ -372,8 +373,8 @@ def test_a_member_equal_to_the_sum_of_the_others_is_the_total(total: str) -> Non
 def test_a_total_found_by_value_allows_for_the_eliminations() -> None:
     read = _read(_table([["", "Alpha", "Beta", "Éliminations", "Acme"],
                          ["Chiffre d'affaires", "65", "40", "(5)", "100"]]))  # fmt: skip
-    assert {f.member_code for f in read.facts} == {"x:Alpha", "x:Beta"}
-    assert {f.reconciled_to for f in read.facts} == {105e6}
+    assert {f.member_code for f in read.facts if f.partition_id} == {"x:Alpha", "x:Beta"}
+    assert {f.reconciled_to for f in read.facts if f.partition_id} == {105e6}
 
 
 def test_a_line_that_already_reconciles_keeps_every_member() -> None:
@@ -712,7 +713,7 @@ def test_a_name_opening_with_a_total_word_is_the_total() -> None:
     assert not read.facts
     sca = _read(_table([["", "Skog", "Massa", "Éliminations", "Summa koncernen"],
                         ["Chiffre d'affaires", "70", "50", "(20)", "100"]]))  # fmt: skip
-    assert {f.member_code for f in sca.facts} == {"x:Skog", "x:Massa"}
+    assert {f.member_code for f in sca.facts if f.partition_id} == {"x:Skog", "x:Massa"}
     assert sn._member_text("TotalEnergies", True) == "TotalEnergies"
 
 
@@ -836,3 +837,65 @@ def test_a_429_is_a_refusal_and_a_404_an_absence(monkeypatch: pytest.MonkeyPatch
 
 def test_the_cache_location_proxies_to_the_index() -> None:
     assert xbrl_org._base().endswith(("filings.xbrl.org", "/xbrl-org"))
+
+
+# ── 2026-12-12: a split of a company whose revenue is negative ──────────────────────────────────
+
+
+def test_a_revenue_split_of_a_negative_total_is_kept_and_not_placed() -> None:
+    """Quilter's FY2022 revenue is a tagged -3,527 m (investment returns on policyholder funds
+    included), and its three segments add up to it exactly. Placed, it was served as a split of a
+    negative company and failed market-verify on 2026-12-10. The members are kept, unplaced, with
+    no `reconciled_to`; operating profit, which may be a loss, still reconciles on its own."""
+    read = _tagged(_table([["", "Affluent", "Head Office", "High Net Worth", "Total"],
+                           ["Revenue", "(3,754)", "13", "214", "(3,527)"],
+                           ["Operating profit", "60", "(30)", "20", "50"]]),
+                   _tag("Revenue", -3_527e6),
+                   _tag("ProfitLossFromOperatingActivities", 50e6))  # fmt: skip
+    revenue = {f.member_code: (f.value, f.partition_id, f.reconciled_to)
+               for f in read.facts if f.metric_code == "revenue"}  # fmt: skip
+    assert revenue == {
+        "x:Affluent": (-3_754e6, 0, None),
+        "x:Head Office": (13e6, 0, None),
+        "x:High Net Worth": (214e6, 0, None),
+    }
+    profit = {f.member_code: f.partition_id for f in read.facts
+              if f.metric_code == "operating_income"}  # fmt: skip
+    assert profit == {"x:Affluent": 1, "x:Head Office": 1, "x:High Net Worth": 1}
+    assert [t.outcome for t in read.printed] == ["read"]
+
+
+def test_a_negative_revenue_split_teaches_no_other_line_its_split() -> None:
+    """Segment assets reconcile to nothing (corporate assets sit outside them) and take the split
+    revenue learned. A revenue split that is not placed has none to teach; a positive one does,
+    which is what makes the first assertion mean something."""
+    assets_label = sn.Label(r"(?i)^segment assets$", "total_assets")
+    vocabulary = replace(TAGGED, labels=(*TAGGED.labels, assets_label))
+
+    def assets(revenue: list[str], total: float) -> set[int]:
+        html = _table([["", "Affluent", "Head Office", "High Net Worth", "Total"],
+                       ["Revenue", *revenue],
+                       ["Segment assets", "500", "100", "300", "1,000"]])  # fmt: skip
+        read = sn.read_note(html, [_tag("Revenue", total), _tag("Assets", 1_000e6)], vocabulary,
+                            axis_prefix="x:", axes=AXES, detect_numbers=True,
+                            infer_scale=True)  # fmt: skip
+        return {f.partition_id for f in read.facts if f.metric_code == "total_assets"}
+
+    # ESEF infers the unit from the scale that places a split, so a table placing nothing yields
+    # no figures; it is still kept as printed.
+    assert 1 not in assets(["(3,754)", "13", "214", "(3,527)"], -3_527e6)
+    assert assets(["60", "20", "20", "100"], 100e6) == {1}
+
+
+def test_a_line_of_two_periods_side_by_side_is_dated_by_its_members_not_its_last_total() -> None:
+    """A UK filer sets 2024 and 2023 in one row, each block with its Total: the line's last total is
+    2023's, close to 2024's tag. The members (the first block) add up to 2024's tag exactly."""
+    fy2024 = ("2024-01-01", "2024-12-29", None, "GBP")
+    fy2023 = ("2023-01-02", "2023-12-31", None, "GBP")
+    read = _tagged(_table([["", "UK", "Europe", "Total", "UK", "Europe", "Total"],
+                           ["Revenue", "6,000.0", "4,000.0", "10,000.0", "6,001.0", "4,001.0",
+                            "10,002.0"]]),
+                   sn.Anchor("ifrs-full:Revenue", 10_000e6, *fy2024),
+                   sn.Anchor("ifrs-full:Revenue", 10_002e6, *fy2023))  # fmt: skip
+    assert {f.period_ending for f in read.facts} == {"2024-12-29"}
+    assert {f.member_code: f.value for f in read.facts} == {"x:UK": 6_000e6, "x:Europe": 4_000e6}

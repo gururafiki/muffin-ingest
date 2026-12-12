@@ -37,11 +37,13 @@ import pytest
 import respx
 
 from muffin_ingest.facets import edinet as fe
+from muffin_ingest.facets import segment_note as sn
 from muffin_ingest.facets import segments
 from muffin_ingest.providers import edinet
 from tests.unit import edinet_rules
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "edinet"
+NOTE_RULES = edinet_rules.vocabulary().note
 
 
 def instance(name: str) -> str:
@@ -53,7 +55,10 @@ def split(r: fe.ReportRead, axis: str, end: str, metric: str = "revenue") -> dic
     return {
         f.member_code.removeprefix("edinet:"): f.value
         for f in r.note.facts
-        if f.axis == f"edinet:{axis}" and f.metric_code == metric and f.period_ending == end
+        if f.axis == f"edinet:{axis}"
+        and f.metric_code == metric
+        and f.period_ending == end
+        and sn.role_of(f.member_code.removeprefix("edinet:"), NOTE_RULES) != "adjustment"
     }
 
 
@@ -248,7 +253,12 @@ def test_makita_s_regions_as_segments_beside_its_regional_table() -> None:
     }
     assert sum(split(r, "製品及びサービス", "2026-03-31").values()) == 777_600e6
     # Profit does not reconcile (adjustments), so it takes revenue's split unreconciled.
-    profit = [f for f in r.note.facts if f.metric_code == "operating_income"]
+    profit = [
+        f
+        for f in r.note.facts
+        if f.metric_code == "operating_income"
+        and sn.role_of(f.member_code.removeprefix("edinet:"), NOTE_RULES) != "adjustment"
+    ]
     assert profit and all(f.partition_id == 1 and f.reconciled_to is None for f in profit)
 
 
@@ -339,7 +349,10 @@ def test_a_line_longer_than_a_heading_is_prose_and_names_no_kind() -> None:
     )  # fmt: skip
     note = replace(unbounded.note, max_heading=0)
     r = fe.read_report(instance("musashino-S100YDFO"), replace(unbounded, note=note))
-    assert split(r, "報告セグメント", "2026-03-31") == {}
+    # Since 2026-12-12 a second rule keeps it business too: its header names 報告セグメント
+    # (`segment_note._names_segments`). The bound is proven on a table whose header does not, in
+    # `test_segment_note.py`.
+    assert split(r, "報告セグメント", "2026-03-31")
 
 
 def _context(cid: str, *members: tuple[str, str]) -> str:

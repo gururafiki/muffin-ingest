@@ -15,6 +15,7 @@ from __future__ import annotations
 import collections
 import gzip
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -48,11 +49,19 @@ def read(name: str) -> sn.NoteRead:
     return sn.read_note(html, anchors, VOCABULARY, axis_prefix="edinet:", axes=AXES)
 
 
+def _adjustment(f: Any) -> bool:
+    """An adjustment column kept as a figure beside the split (消去, 調整額), not a member of it."""
+    return sn.role_of(f.member_code.removeprefix("edinet:"), VOCABULARY) == "adjustment"
+
+
 def split(r: sn.NoteRead, axis: str, metric: str, end: str) -> dict[str, tuple[float, int]]:
     return {
         f.member_code.removeprefix("edinet:"): (f.value, f.partition_id)
         for f in r.facts
-        if f.axis == axis and f.metric_code == metric and f.period_ending == end
+        if f.axis == axis
+        and f.metric_code == metric
+        and f.period_ending == end
+        and not _adjustment(f)
     }
 
 
@@ -81,13 +90,14 @@ def test_profit_and_assets_take_the_partition_revenue_learned() -> None:
     assets = [
         f for f in r.facts
         if f.metric_code == "total_assets" and f.period_ending == "2026-03-31"
+        and not _adjustment(f)
     ]  # fmt: skip
     assert {f.member_code: f.partition_id for f in assets} == {
         "edinet:自動車": 1, "edinet:金融": 1, "edinet:その他": 1,
     }  # fmt: skip
     assert {f.period_type for f in assets} == {"instant"}
     assert all(f.reconciled_to is None for f in assets)
-    revenue = [f for f in r.facts if f.metric_code == "revenue"]
+    revenue = [f for f in r.facts if f.metric_code == "revenue" and not _adjustment(f)]
     assert all(f.reconciled_to is not None for f in revenue)
 
 
@@ -278,7 +288,9 @@ def _revenue(value: float) -> sn.Anchor:
 
 def _members(r: sn.NoteRead, metric: str = "revenue") -> dict[str, float]:
     return {
-        f.member_code.removeprefix("edinet:"): f.value for f in r.facts if f.metric_code == metric
+        f.member_code.removeprefix("edinet:"): f.value
+        for f in r.facts
+        if f.metric_code == metric and not _adjustment(f)
     }
 
 
@@ -318,7 +330,8 @@ def test_a_revenue_by_contract_row_is_not_the_revenue_line() -> None:
     disaggregation, never the line: only 外部顧客への売上高 is read, and it is read by its label."""
     profit = sn.Anchor("jppfs_cor:OperatingIncome", 2e3, "2025-04-01", "2026-03-31", None, "JPY")
     r = _one(GROUPED, _revenue(10e3), profit)
-    assert {f.reconciled_to for f in r.facts if f.metric_code == "revenue"} == {10e3}
+    assert {f.reconciled_to for f in r.facts
+            if f.metric_code == "revenue" and not _adjustment(f)} == {10e3}  # fmt: skip
     assert {f.metric_code for f in r.facts} == {"revenue", "operating_income"}
 
 
@@ -602,7 +615,7 @@ def test_a_segment_table_under_honda_s_headings_has_its_kind() -> None:
     r = _one(HONDA, _revenue(1_000e6))
     by_axis = {
         axis: {f.member_code.removeprefix("edinet:"): f.value for f in r.facts
-               if f.axis == axis and f.metric_code == "revenue"}
+               if f.axis == axis and f.metric_code == "revenue" and not _adjustment(f)}
         for axis in AXES.values()
     }  # fmt: skip
     assert by_axis["edinet:報告セグメント"] == {"二輪事業": 300e6, "四輪事業": 700e6}
@@ -828,3 +841,295 @@ def test_the_fallback_reading_keeps_the_consolidated_anchors() -> None:
     assert _members(r) == {"A事業": 60e6, "B事業": 40e6}
     profit = [f for f in r.facts if f.metric_code == "operating_income"]
     assert profit and {f.reconciled_to for f in profit} == {12e6}
+
+
+# ── 2026-12-12: the header names the segments; spans print blank ───────────────────────────────
+
+
+#: Japan Tobacco's FY2025 shape (S100XSSA): its clusters are defined above the table, one of them
+#: 「Western Europe:西欧地域」, a short line that reads as a geography heading; the table under it
+#: is headed 報告セグメント.
+CLUSTERS = (
+    "<p>報告セグメントごとの売上収益及び利益に関する情報</p><p>(単位:百万円)</p><table>"
+    "<tr><td></td><td colspan='3'>報告セグメント</td></tr>"
+    "<tr><td></td><td>たばこ</td><td>加工食品</td><td>計</td></tr>"
+    "<tr><td>外部収益</td><td>900</td><td>100</td><td>1,000</td></tr>"
+    "</table>"
+    "<p>Asia:日本を含むアジア全域</p><p>Western Europe:西欧地域</p>"
+    "<p>(単位:百万円)</p><table>"
+    "<tr><td></td><td colspan='3'>報告セグメント</td></tr>"
+    "<tr><td></td><td>たばこ</td><td>加工食品</td><td>計</td></tr>"
+    "<tr><td>外部収益</td><td>1,100</td><td>100</td><td>1,200</td></tr>"
+    "</table>"
+)
+
+
+def _prior_revenue(value: float) -> sn.Anchor:
+    return sn.Anchor("jppfs_cor:NetSales", value, "2024-04-01", "2025-03-31", None, "JPY")
+
+
+def test_a_table_headed_by_its_reportable_segments_is_business() -> None:
+    r = _one(CLUSTERS, _prior_revenue(1_000e6), _revenue(1_200e6))
+    current = {f.member_code.removeprefix("edinet:"): (f.value, f.partition_id)
+               for f in r.facts if f.period_ending == "2026-03-31"}  # fmt: skip
+    assert current == {"たばこ": (1_100e6, 1), "加工食品": (100e6, 1)}
+    assert {f.axis for f in r.facts} == {AXES["business"]}
+    assert r.no_kind == 0
+
+
+def test_a_header_cell_holding_the_segments_word_is_not_the_segments_header() -> None:
+    """「報告セグメント計」 is the segments' total, which a region table may carry too: only a cell
+    that is, whole, a business heading names the segments."""
+    html = (
+        "<p>地域ごとの情報</p><p>(単位:百万円)</p><table>"
+        "<tr><td></td><td>製品A</td><td>製品B</td><td>報告セグメント計</td></tr>"
+        "<tr><td>売上高</td><td>600</td><td>400</td><td>1,000</td></tr>"
+        "</table>"
+    )
+    r = _one(html, _revenue(1_000e6))
+    assert (r.no_kind, r.facts) == (1, [])
+
+
+def test_only_a_business_heading_in_the_header_names_the_segments() -> None:
+    """A region table often names its corner cell 「地域」, a geography heading: it stays
+    geography."""
+    html = (
+        "<p>地域ごとの情報</p><p>(単位:百万円)</p><table>"
+        "<tr><td>地域</td><td>日本</td><td>北米</td><td>合計</td></tr>"
+        "<tr><td>売上高</td><td>600</td><td>400</td><td>1,000</td></tr>"
+        "</table>"
+    )
+    r = _one(html, _revenue(1_000e6))
+    assert {f.axis for f in r.facts} == {AXES["geography"]}
+
+
+def test_a_product_table_set_under_its_segments_stays_a_product_table() -> None:
+    """E35967's shape: 「製品及びサービスごとの情報」 over a 報告セグメント group header, HRM事業
+    over クラウド and オンプレミス. Its product split is the point of the table."""
+    html = (
+        "<p>1 製品及びサービスごとの情報</p><p>(単位:百万円)</p><table>"
+        "<tr><td></td><td colspan='4'>報告セグメント</td><td rowspan='3'>合計</td></tr>"
+        "<tr><td></td><td colspan='3'>HRM事業</td><td rowspan='2'>不動産賃貸事業</td></tr>"
+        "<tr><td></td><td>クラウド</td><td>オンプレミス</td><td>計</td></tr>"
+        "<tr><td>外部顧客への売上高</td><td>600</td><td>300</td><td>900</td><td>100</td>"
+        "<td>1,000</td></tr>"
+        "</table>"
+    )
+    r = _one(html, _revenue(1_000e6))
+    assert {f.axis for f in r.facts} == {AXES["product"]}
+    assert {f.member_code.removeprefix("edinet:") for f in r.facts if f.partition_id} >= {
+        "クラウド",
+        "オンプレミス",
+    }
+
+
+def test_a_skip_carried_from_the_table_before_still_wins_over_the_segments_header() -> None:
+    """A goodwill table by segment is headed by the segments, and its prior-year twin follows it
+    under no heading of its own: both stay skipped, whatever they sum to."""
+    html = (
+        "<p>報告セグメントごとののれんの償却額及び未償却残高に関する情報</p><p>(単位:百万円)</p>"
+        "<table><tr><td></td><td colspan='3'>報告セグメント</td></tr>"
+        "<tr><td></td><td>A</td><td>B</td><td>計</td></tr>"
+        "<tr><td>当期末残高</td><td>6</td><td>4</td><td>10</td></tr></table>"
+        "<p>(単位:百万円)</p>"
+        "<table><tr><td></td><td colspan='3'>報告セグメント</td></tr>"
+        "<tr><td></td><td>A</td><td>B</td><td>計</td></tr>"
+        "<tr><td>当期末残高</td><td>6</td><td>4</td><td>10</td></tr></table>"
+    )
+    r = _one(html, _revenue(10e6))
+    assert (r.skipped_kind, r.facts) == (2, [])
+
+
+def test_a_line_longer_than_a_heading_is_prose_where_the_header_names_no_segments() -> None:
+    """Musashino's shape without its 報告セグメント header: a 70-character list of businesses
+    holding 地域 comes between two business tables. Read as a heading, it made the second table
+    geography, refused for naming no place."""
+    prose = (
+        "当行グループは、銀行業務を中心に、リース業務、信用保証業務、地域商社業務、"
+        + "ベンチャー投資業務等" * 4
+    )
+    assert len(prose) > 60 and "。" not in prose
+    html = (
+        "<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p><table>"
+        "<tr><td></td><td>銀行業</td><td>リース業</td><td>合計</td></tr>"
+        "<tr><td>外部顧客への売上高</td><td>600</td><td>400</td><td>1,000</td></tr>"
+        f"</table><p>{prose}</p><p>(単位:百万円)</p><table>"
+        "<tr><td></td><td>銀行業</td><td>リース業</td><td>合計</td></tr>"
+        "<tr><td>外部顧客への売上高</td><td>700</td><td>500</td><td>1,200</td></tr>"
+        "</table>"
+    )
+    anchors = (_prior_revenue(1_000e6), _revenue(1_200e6))
+    assert {f.axis for f in _one(html, *anchors).facts} == {AXES["business"]}
+    unbounded = replace(VOCABULARY, max_heading=0)
+    r = sn.read_note(html, list(anchors), unbounded, axis_prefix="edinet:", axes=AXES)
+    assert r.no_kind == 1
+
+
+def test_a_cell_a_span_repeats_is_printed_blank() -> None:
+    """The grid repeats a spanned cell so a value sits under its header; the table kept as printed
+    shows it once, as the page does."""
+    html = (
+        "<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p><table>"
+        "<tr><td rowspan='2'>区分</td><td colspan='3'>報告セグメント</td></tr>"
+        "<tr><td>A</td><td>B</td><td>計</td></tr>"
+        "<tr><td>外部顧客への売上高</td><td>6</td><td>4</td><td>10</td></tr>"
+        "</table>"
+    )
+    r = _one(html, _revenue(10e6))
+    assert r.printed[0].rows[:2] == [["区分", "報告セグメント", "", ""], ["", "A", "B", "計"]]
+    assert _members(r) == {"A": 6e6, "B": 4e6}
+
+
+def test_a_line_s_printed_total_names_its_figure_before_the_members_sum() -> None:
+    """Kansai Paint's FY2018 depreciation: members rounded to 9,999 beside a printed total of
+    10,000, the figure tagged for that year, and an unrelated fact of the next year of 9,999."""
+    html = (
+        "<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p><table>"
+        "<tr><td></td><td>日本</td><td>インド</td><td>合計</td></tr>"
+        "<tr><td>減価償却費</td><td>6,000</td><td>3,999</td><td>10,000</td></tr>"
+        "</table>"
+    )
+    next_year = ("2025-04-01", "2026-03-31", None, "JPY")
+    this_year = ("2024-04-01", "2025-03-31", None, "JPY")
+    taxes = sn.Anchor("jppfs_cor:IncomeTaxesCurrent", 9_999e6, *next_year)
+    depreciation = sn.Anchor("jpcrp_cor:DepreciationSegmentInformation", 10_000e6, *this_year)
+    r = _one(html, taxes, depreciation)
+    assert {(f.metric_code, f.period_ending) for f in r.facts} == {("depreciation", "2025-03-31")}
+    # A span repeats a name with the same figure: one member, and still one period.
+    spanned = html.replace("<td>日本</td>", "<td colspan='2'>日本</td>").replace(
+        "<td>6,000</td>", "<td colspan='2'>6,000</td>"
+    )
+    r = _one(spanned, taxes, depreciation)
+    assert {(f.metric_code, f.period_ending) for f in r.facts} == {("depreciation", "2025-03-31")}
+
+
+# ── 2026-12-12: an adjustment column is a figure, kept beside the split ────────────────────────
+
+
+def test_an_adjustment_column_is_kept_as_a_figure_beside_the_split() -> None:
+    """Japan Tobacco's 消去 of its intersegment revenue (the user, 2026-12-12): kept at partition 0,
+    reconciled to nothing, never a member of the split it sits beside."""
+    html = (
+        "<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p><table>"
+        "<tr><td></td><td>たばこ</td><td>加工食品</td><td>消去</td><td>連結</td></tr>"
+        "<tr><td>外部収益</td><td>900</td><td>100</td><td>-</td><td>1,000</td></tr>"
+        "<tr><td>収益合計</td><td>903</td><td>101</td><td>△4</td><td>1,000</td></tr>"
+        "<tr><td>営業利益</td><td>300</td><td>20</td><td>△30</td><td>290</td></tr>"
+        "</table>"
+    )
+    profit = sn.Anchor("jppfs_cor:OperatingIncome", 290e6, "2025-04-01", "2026-03-31", None, "JPY")
+    r = _one(html, _revenue(1_000e6), profit)
+    kept = {(f.metric_code, f.value, f.partition_id, f.reconciled_to) for f in r.facts
+            if f.member_code == "edinet:消去"}  # fmt: skip
+    assert kept == {("revenue", 0.0, 0, None), ("operating_income", -30e6, 0, None)}
+    assert split(r, AXES["business"], "revenue", "2026-03-31") == {
+        "たばこ": (900e6, 1),
+        "加工食品": (100e6, 1),
+    }
+
+
+def test_an_adjustment_row_is_kept_as_a_figure_when_the_members_are_rows() -> None:
+    """Segments as rows, a metric per column: the 調整額 row is kept as a figure, unplaced."""
+    html = (
+        "<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p><table>"
+        "<tr><td></td><td>外部顧客への売上高</td><td>セグメント利益</td></tr>"
+        "<tr><td>日本</td><td>600</td><td>60</td></tr>"
+        "<tr><td>北米</td><td>400</td><td>50</td></tr>"
+        "<tr><td>調整額</td><td>-</td><td>△20</td></tr>"
+        "<tr><td>連結</td><td>1,000</td><td>90</td></tr>"
+        "</table>"
+    )
+    profit = sn.Anchor("jppfs_cor:OperatingIncome", 90e6, "2025-04-01", "2026-03-31", None, "JPY")
+    r = _one(html, _revenue(1_000e6), profit)
+    kept = {(f.metric_code, f.value, f.partition_id) for f in r.facts
+            if f.member_code == "edinet:調整額"}  # fmt: skip
+    assert ("operating_income", -20e6, 0) in kept
+
+
+#: A table whose revenue matches its tag and whose depreciation and assets match none.
+UNMATCHED = (
+    "<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p><table>"
+    "<tr><td></td><td>日本</td><td>北米</td><td>合計</td></tr>"
+    "<tr><td>外部顧客への売上高</td><td>600</td><td>400</td><td>1,000</td></tr>"
+    "<tr><td>減価償却費</td><td>30</td><td>20</td><td>50</td></tr>"
+    "<tr><td>セグメント資産</td><td>900</td><td>800</td><td>1,700</td></tr>"
+    "</table>"
+)
+
+
+def test_a_known_line_matching_no_tag_is_kept_dated_by_its_table() -> None:
+    """The user, 2026-12-12: a row whose metric the reader knows is a figure even when nothing the
+    filing tags matches it. A flow takes the table's period, a stock its end."""
+    r = _one(UNMATCHED, _revenue(1_000e6))
+    kept = {(f.member_code.removeprefix("edinet:"), f.metric_code, f.period_type, f.period_ending,
+             f.value, f.partition_id) for f in r.facts if f.metric_code != "revenue"}  # fmt: skip
+    assert kept == {
+        ("日本", "depreciation", "annual", "2026-03-31", 30e6, 0),
+        ("北米", "depreciation", "annual", "2026-03-31", 20e6, 0),
+        ("日本", "total_assets", "instant", "2026-03-31", 900e6, 0),
+        ("北米", "total_assets", "instant", "2026-03-31", 800e6, 0),
+    }
+    assert all(f.reconciled_to is None for f in r.facts if f.metric_code != "revenue")
+
+
+def test_a_table_of_two_periods_dates_no_unmatched_line() -> None:
+    """Revenue matched one year and profit another: the table names no single period, so the line
+    that matched nothing is not dated by a guess."""
+    html = UNMATCHED.replace(
+        "<tr><td>減価償却費</td>",
+        "<tr><td>営業利益</td><td>60</td><td>40</td><td>100</td></tr><tr><td>減価償却費</td>",
+    )
+    prior = sn.Anchor("jppfs_cor:OperatingIncome", 100e6, "2024-04-01", "2025-03-31", None, "JPY")
+    r = _one(html, _revenue(1_000e6), prior)
+    assert not [f for f in r.facts if f.metric_code in ("depreciation", "total_assets")]
+
+
+def test_an_unmatched_line_never_restates_a_metric_its_table_matched() -> None:
+    """Two depreciation lines, one matching the tag: the other is not a second depreciation."""
+    html = UNMATCHED.replace(
+        "<tr><td>減価償却費</td><td>30</td><td>20</td><td>50</td></tr>",
+        "<tr><td>減価償却費</td><td>30</td><td>20</td><td>50</td></tr>"
+        "<tr><td>減価償却費</td><td>3</td><td>2</td><td>5</td></tr>",
+    )
+    dep = sn.Anchor("jppfs_cor:Depreciation", 50e6, "2025-04-01", "2026-03-31", None, "JPY")
+    r = _one(html, _revenue(1_000e6), dep)
+    assert {f.value for f in r.facts if f.metric_code == "depreciation"} == {30e6, 20e6}
+
+
+def test_kept_figures_never_decide_which_way_a_table_is_read() -> None:
+    """E00250's shape: product lines as rows under segments across. Adding an adjustment column of
+    dashes adds a kept figure to one reading; it must not change which reading is the split (it
+    turned E00250's table in the gate, 2026-12-12)."""
+    rows = (
+        ("", "建設事業", "不動産事業", "計", "調整額", "合計"),
+        ("売上高", "", "", "", "", ""),
+        ("土木工事", "600", "-", "600", "-", "600"),
+        ("建築工事", "300", "-", "300", "-", "300"),
+        ("不動産賃貸", "-", "100", "100", "-", "100"),
+        ("外部顧客への売上高", "900", "100", "1,000", "-", "1,000"),
+    )
+
+    def table(with_adjustment: bool) -> str:
+        cells = [[c for i, c in enumerate(r) if with_adjustment or i != 4] for r in rows]
+        body = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>" for r in cells)
+        heading = "<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p>"
+        return f"{heading}<table>{body}</table>"
+
+    construction = sn.Anchor(
+        "jppfs_cor:NetSalesOfCompletedConstructionContracts", 900e6,
+        "2025-04-01", "2026-03-31", None, "JPY",
+    )  # fmt: skip
+
+    def placed(html: str) -> set[str]:
+        r = _one(html, _revenue(1_000e6), construction)
+        return {f.member_code for f in r.facts if f.metric_code == "revenue" and f.partition_id}
+
+    assert placed(table(True)) == placed(table(False))
+
+
+@pytest.mark.parametrize(
+    "label", ["有形固定資産及び無形固定資産の増加額", "有形固定資産および無形固定資産の増加額"]
+)
+def test_capex_is_capex_whichever_way_and_is_spelt(label: str) -> None:
+    """E00805 writes 「および」; the rule matched only 「及び」, so its capex read as assets."""
+    assert sn.role_of(label, VOCABULARY) == "capital_expenditure"

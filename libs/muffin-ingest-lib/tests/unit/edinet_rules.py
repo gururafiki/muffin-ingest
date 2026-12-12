@@ -69,7 +69,12 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
     ),
     ("label", r"^(セグメント資産|資産合計)$", "total_assets", 85),
     ("label", r"減価償却費", "depreciation", 80),
-    ("label", r"有形固定資産及び無形固定資産の増加額|^資本的支出$", "capital_expenditure", 75),
+    (
+        "label",
+        r"有形固定資産(及び|および)無形固定資産の増加額|^資本的支出$",
+        "capital_expenditure",
+        75,
+    ),
     ("label", r"有形固定資産|非流動資産", "long_lived_assets", 70),
     # Places: a geography table with not one among its members is no geography table (version 4).
     # The list is broad, not complete; one known place is enough.
