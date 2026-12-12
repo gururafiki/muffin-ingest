@@ -794,7 +794,10 @@ def _join(first: Table, second: Table) -> Table:
         a, b = padded_flags(f1, h1, w1), padded_flags(f2, h2, w2)
         return [x + y[cut:] for x, y in zip(a, b, strict=True)]
 
-    return Table(rows=rows, before=first.before, copies=joined(first.copies, second.copies),
+    # THE UNIT BETWEEN THE HALVES IS THE WHOLE TABLE'S: E04873 prints 「(単位:千円)」 above its
+    # right half only, and dropping it left both years' tables with no unit (the gate, 2026-12-12).
+    return Table(rows=rows, before=[*first.before, *second.before],
+                 copies=joined(first.copies, second.copies),
                  spanned=joined(first.spanned, second.spanned))  # fmt: skip
 
 

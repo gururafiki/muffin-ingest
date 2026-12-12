@@ -1273,6 +1273,12 @@ def test_a_table_split_by_a_page_break_is_one_table() -> None:
     assert placed == {"戸建住宅": 300e6, "賃貸住宅": 200e6, "建築": 100e6, "国際": 390e6,
                       "その他": 10e6}  # fmt: skip
     assert r.tables == 1
+    # E04873 prints the unit between the halves, and it is the whole table's.
+    between = (
+        "<p>報告セグメントごとの売上高に関する情報</p>"
+        f"<table>{SEKISUI_LEFT}</table><p>(単位:百万円)</p><table>{SEKISUI_RIGHT}</table>"
+    )
+    assert _members(_one(between, _revenue(1_000e6)))["国際"] == 390e6
     # Kept as printed, one table: the second half's label column is not repeated mid-row.
     assert r.printed[0].rows[3] == ["(1)外部顧客への売上高", "300", "200", "100", "390", "990",
                                     "10", "1,000", "-", "1,000"]  # fmt: skip
