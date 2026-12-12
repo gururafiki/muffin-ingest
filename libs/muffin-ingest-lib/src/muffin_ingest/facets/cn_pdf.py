@@ -139,8 +139,9 @@ _COMPOSITION_HEADING = re.compile(
 #: fact; it is what every group is reconciled against.
 _COMPOSITION_AXIS = "cninfo:营业收入构成"
 #: The groups, each a row of its own with no figures. `分销售模式` (直销/经销 are channels, not
-#: regions) ends the reading, as `主营业务分销售模式` ends the mandated tables. Measured over 44
-#: Shenzhen reports: 分行业 55, 分产品 50, 分地区 33, 分销售模式 25, and no other group label.
+#: regions) is no split the reader reads: its rows are kept as figures under its label
+#: (`CnSegmentRow.kept`). Measured over 44 Shenzhen reports: 分行业 55, 分产品 50, 分地区 33,
+#: 分销售模式 25, and no other group label.
 GROUPS: dict[str, str | None] = {
     "分行业": "cninfo:分行业",
     "分产品": "cninfo:分产品",
@@ -152,12 +153,24 @@ _GROUP_NOTE = re.compile(r"\s*[（(][^（()）]*[)）]\s*$")
 #: The amount column's label. The share column's label starts where the amount column ends: set
 #: whole (`占营业收入比重`) or over two lines (`占营业收入`/`比重`, `占营业收`/`入比重`,
 #: `占营业`/`收入比重`).
-#: A group label the reader does not keep: `分` and two to six CJK characters alone on a line
-#: (汉威科技 prints `分行业应用`, a second product split, after `分产品`). Its rows are skipped
-#: rather than read into the group before it. Two characters are not enough: `分销` is a member.
+#: A group label the reader does not read as a split: `分` and two to six CJK characters alone on a
+#: line (汉威科技 prints `分行业应用`, a second product split, after `分产品`). Its rows are kept
+#: as figures on an axis named by the label, never read into the group before it, and never placed
+#: (`CnSegmentRow.kept`). Two characters are not enough: `分销` is a member.
 _GROUP = re.compile(r"^分[㐀-鿿]{2,6}$")
-#: The rows of a group the reader does not keep.
-_SKIPPED_AXIS = "cninfo:skipped"
+#: A label printed twice on its line: 9900003602's composition table draws each group's merged
+#: cell in two columns (`分行业 分行业`), and joined it named no group, so all three were skipped
+#: and the report read nothing.
+_TWICE = re.compile(r"(.+?)\1+")
+
+
+def _single(label: str) -> str:
+    """A line's text printed more than once whole, read once (`_TWICE`). Used only to recognise a
+    group label, so a member's name is never touched."""
+    m = _TWICE.fullmatch(label)
+    return m.group(1) if m else label
+
+
 #: A figure in whole units, which a table stated in thousands or more prints (美的's `456,451,731`
 #: 千元): never in a table stated in yuan, where every figure carries its fen.
 _WHOLE = re.compile(r"^-?\d{1,3}(?:,\d{3})+$")
@@ -412,6 +425,10 @@ class CnSegmentRow:
     #: A grand total the table states (`合计`, `总计`): never a fact, it is what a split is
     #: reconciled against.
     stated_total: bool = False
+    #: A row of a group the reader does not read as a split (a sales mode, a second product split):
+    #: kept as a figure in partition 0, in no target and no split (the user, 2026-12-07: every
+    #: figure of the disclosure is kept).
+    kept: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -564,6 +581,8 @@ class _Row:
     top: float
     bottom: float
     names: list[tuple[float, str]]
+    #: A row of a group kept as figures (`CnSegmentRow.kept`).
+    kept: bool = False
 
 
 def _distance(row: _Row, y: float) -> float:
@@ -663,6 +682,9 @@ def parse_segment_page(
     #: Reading the composition table (from its heading until it ends), and whether its header has
     #: been read (a second heading after it is another year's table).
     composing = composed = False
+    #: The axes of groups kept as figures, not read as splits (`CnSegmentRow.kept`). Named by
+    #: their label, so never a read axis: no state to reset when another table starts.
+    kept_axes: set[str] = set()
     #: The next revenue completed is negative: its sign was set on a line of its own.
     negate = False
     #: The table's edges, once its header is read: nothing ending left of `name_lo` or starting
@@ -932,16 +954,17 @@ def parse_segment_page(
                 continue
             # A group row is the label alone on its line, wherever it is set: in the name column,
             # or centred across the table (9900003433's `分行业` at x 283).
-            label = _GROUP_NOTE.sub("", _label(tidy_member_name("".join(i.s for i in line))))
-            if label in GROUPS:
+            label = _single(
+                _GROUP_NOTE.sub("", _label(tidy_member_name("".join(i.s for i in line))))
+            )
+            if label in GROUPS or _GROUP.match(label):
+                # A group the reader does not read as a split (`GROUPS` maps it to None, or it is
+                # unknown) keeps its rows as figures, on an axis named by its label.
                 close()
-                group = GROUPS[label]
-                axis = group or ""
-                composing = group is not None
-                continue
-            if _GROUP.match(label):
-                close()
-                axis = _SKIPPED_AXIS
+                group = GROUPS.get(label)
+                axis = group or f"cninfo:{label}"
+                if group is None:
+                    kept_axes.add(axis)
                 continue
             if not name_x:
                 first = next((i for i in line if _end(i) <= name_end and i.s.strip()), None)
@@ -1028,6 +1051,7 @@ def parse_segment_page(
                 top=top if top is not None else y,
                 bottom=y,
                 names=[],
+                kept=axis in kept_axes,
             )
         )
         owed = cost_held is None and cost.open
@@ -1072,7 +1096,12 @@ def parse_segment_page(
                 if _TOTAL.search(n)
             )
             continue
-        if table_rows and table_rows[0].axis == _SKIPPED_AXIS:
+        if table_rows and table_rows[0].kept:
+            out.extend(
+                CnSegmentRow(r.axis, n, r.revenue, r.cost, kept=True)
+                for n, r in named
+                if n and not _TOTAL.search(n)
+            )
             continue
         if headerless:
             # A FIGURE IN A NAME IS A FIGURE SPLIT ACROSS THE NAME COLUMN: 云南铝业 (000807) FY2010
@@ -1536,6 +1565,8 @@ def facts_from_rows(
     """
     period_start = f"{int(period_ending[:4])}-01-01"
     rows = _merged(rows)
+    kept = [r for r in rows if r.kept]
+    rows = [r for r in rows if not r.kept]
     by_axis: dict[str, list[CnSegmentRow]] = {}
     under: dict[tuple[str, str], list[CnSegmentRow]] = {}
     orphans: list[CnSegmentRow] = []
@@ -1622,6 +1653,8 @@ def facts_from_rows(
             out.extend(facts(r, parent, whole, parts.get(f"cninfo:{r.name}", 0)))
     for r in orphans:  # part of a whole the table states as no row: in no split, in no sum
         out.extend(facts(r, None, target, 0))
+    for r in kept:  # a group not read as a split: kept as figures, reconciled to nothing
+        out.extend(facts(r, None, 0.0, 0))
     return out
 
 
