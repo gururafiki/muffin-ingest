@@ -983,3 +983,9 @@ def test_a_line_s_printed_total_names_its_figure_before_the_members_sum() -> Non
     depreciation = sn.Anchor("jpcrp_cor:DepreciationSegmentInformation", 10_000e6, *this_year)
     r = _one(html, taxes, depreciation)
     assert {(f.metric_code, f.period_ending) for f in r.facts} == {("depreciation", "2025-03-31")}
+    # A span repeats a name with the same figure: one member, and still one period.
+    spanned = html.replace("<td>日本</td>", "<td colspan='2'>日本</td>").replace(
+        "<td>6,000</td>", "<td colspan='2'>6,000</td>"
+    )
+    r = _one(spanned, taxes, depreciation)
+    assert {(f.metric_code, f.period_ending) for f in r.facts} == {("depreciation", "2025-03-31")}

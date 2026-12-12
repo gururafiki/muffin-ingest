@@ -885,3 +885,17 @@ def test_a_negative_revenue_split_teaches_no_other_line_its_split() -> None:
     # no figures; it is still kept as printed.
     assert 1 not in assets(["(3,754)", "13", "214", "(3,527)"], -3_527e6)
     assert assets(["60", "20", "20", "100"], 100e6) == {1}
+
+
+def test_a_line_of_two_periods_side_by_side_is_dated_by_its_members_not_its_last_total() -> None:
+    """A UK filer sets 2024 and 2023 in one row, each block with its Total: the line's last total is
+    2023's, close to 2024's tag. The members (the first block) add up to 2024's tag exactly."""
+    fy2024 = ("2024-01-01", "2024-12-29", None, "GBP")
+    fy2023 = ("2023-01-02", "2023-12-31", None, "GBP")
+    read = _tagged(_table([["", "UK", "Europe", "Total", "UK", "Europe", "Total"],
+                           ["Revenue", "6,000.0", "4,000.0", "10,000.0", "6,001.0", "4,001.0",
+                            "10,002.0"]]),
+                   sn.Anchor("ifrs-full:Revenue", 10_000e6, *fy2024),
+                   sn.Anchor("ifrs-full:Revenue", 10_002e6, *fy2023))  # fmt: skip
+    assert {f.period_ending for f in read.facts} == {"2024-12-29"}
+    assert {f.member_code: f.value for f in read.facts} == {"x:UK": 6_000e6, "x:Europe": 4_000e6}

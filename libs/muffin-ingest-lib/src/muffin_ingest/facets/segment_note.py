@@ -543,6 +543,9 @@ class Line:
     #: The line's eliminations (an `adjustment` column or row), when it states any: segments are
     #: often disclosed before them, so they add up to the total LESS the eliminations.
     adjustment: float = 0.0
+    #: The line names a member twice with two figures: periods set side by side (`2024 … 2023`),
+    #: so `total`, the last total cell, may be another period's.
+    periods: bool = False
 
 
 #: A printed table is bounded, as everything the app renders is: nothing a note legitimately
@@ -841,8 +844,9 @@ def _lines(table: Table, vocabulary: NoteVocabulary) -> tuple[list[Line], list[L
             else:
                 members.append((_member_text(name, spaced), value))
         by_column.append(
-            Line(label=label, members=_merged(members), total=total, adjustment=adjustment)
-        )
+            Line(label=label, members=_merged(members), total=total, adjustment=adjustment,
+                 periods=_side_by_side(members))
+        )  # fmt: skip
 
     by_row: list[Line] = []
     numeric_columns = sorted({c for _, values in split_rows for c, _ in values})
@@ -864,7 +868,8 @@ def _lines(table: Table, vocabulary: NoteVocabulary) -> tuple[list[Line], list[L
             else:
                 members.append((_member_text(name, spaced), cell))
         by_row.append(Line(label=headers[c] if c < len(headers) else "", members=_merged(members),
-                           total=total, adjustment=adjustment))  # fmt: skip
+                           total=total, adjustment=adjustment,
+                           periods=_side_by_side(members)))  # fmt: skip
     return by_column, by_row
 
 
@@ -906,6 +911,17 @@ def _names(labels: Sequence[Sequence[str]], spaced: bool = False) -> list[str]:
         else name
         for parts, name in zip(labels, deepest, strict=True)
     ]
+
+
+def _side_by_side(members: list[tuple[str, float]]) -> bool:
+    """A member named twice with two different figures: two periods' blocks in one line. A span
+    repeats a name with the same figure, which is one member."""
+    seen: dict[str, float] = {}
+    for name, value in members:
+        if name in seen and seen[name] != value:
+            return True
+        seen.setdefault(name, value)
+    return False
 
 
 def _merged(members: list[tuple[str, float]]) -> list[tuple[str, float]]:
@@ -1437,8 +1453,10 @@ def _read_lines(
         # 13,172, so the year was filed as FY2019, displacing the FY2019 table (2026-12-12). Only
         # a figure the members also reconcile to: segments stated before their eliminations add up
         # to the derived figure, not to the printed total. A printed figure, truncated or rounded
-        # to the table's unit, is less than one unit from its tag.
-        printed = line.total * scale if line.total is not None else None
+        # to the table's unit, is less than one unit from its tag. NOT IN A LINE OF SEVERAL PERIODS:
+        # a UK filer sets 2024 and 2023 side by side, its last total is 2023's 3,989.5, and the
+        # 2024 split (3,988.3, tagged so) was dated 2023 by it (the gate, 2026-12-12).
+        printed = line.total * scale if line.total is not None and not line.periods else None
         stated = [
             a for a in hits
             if printed is not None and abs(printed - a.value) < scale
