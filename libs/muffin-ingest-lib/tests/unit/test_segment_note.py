@@ -1125,3 +1125,11 @@ def test_kept_figures_never_decide_which_way_a_table_is_read() -> None:
         return {f.member_code for f in r.facts if f.metric_code == "revenue" and f.partition_id}
 
     assert placed(table(True)) == placed(table(False))
+
+
+@pytest.mark.parametrize(
+    "label", ["有形固定資産及び無形固定資産の増加額", "有形固定資産および無形固定資産の増加額"]
+)
+def test_capex_is_capex_whichever_way_and_is_spelt(label: str) -> None:
+    """E00805 writes 「および」; the rule matched only 「及び」, so its capex read as assets."""
+    assert sn.role_of(label, VOCABULARY) == "capital_expenditure"
