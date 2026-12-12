@@ -1128,7 +1128,65 @@ def test_kept_figures_never_decide_which_way_a_table_is_read() -> None:
 
 
 @pytest.mark.parametrize(
-    "label", ["有形固定資産及び無形固定資産の増加額", "有形固定資産および無形固定資産の増加額"]
+    "fragment",
+    ["、のれんの償却額等", "には、セグメント間取引消去等△4,053百万円、のれんの償却額"],
+)
+def test_a_piece_of_a_footnote_is_no_heading(fragment: str) -> None:
+    """Daiwa House and Taisei set a footnote's amounts in elements of their own, so the sentence
+    under the prior year's table arrives in pieces. A piece naming goodwill must not skip the
+    current year's business table, which takes the kind of the table before it."""
+    table = (
+        "<table><tr><td></td><td>住宅</td><td>建設</td><td>連結財務諸表計上額</td></tr>"
+        "<tr><td>外部顧客への売上高</td><td>{a}</td><td>{b}</td><td>{t}</td></tr></table>"
+    )
+    html = (
+        "<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p><p>前連結会計年度</p>"
+        + table.format(a="600", b="300", t="900")
+        + "<p>(注) 1.調整額は以下のとおりです。</p>"
+        + f"<p>{fragment}</p><p>当連結会計年度</p>"
+        + table.format(a="700", b="300", t="1,000")
+    )
+    prior = sn.Anchor("jppfs_cor:NetSales", 900e6, "2024-04-01", "2025-03-31", None, "JPY")
+    current = sn.Anchor("jppfs_cor:NetSales", 1_000e6, "2025-04-01", "2026-03-31", None, "JPY")
+    r = _one(html, prior, current)
+    placed = {(f.member_code, f.period_ending) for f in r.facts
+              if f.metric_code == "revenue" and f.partition_id}  # fmt: skip
+    assert ("edinet:住宅", "2026-03-31") in placed
+    assert sn._is_heading("3.主要な顧客ごとの情報")
+
+
+def test_a_member_with_no_figure_casts_no_vote() -> None:
+    """E00250's own shape: segments across, revenue by kind down. Read down, the construction
+    column names three kinds, one of them only by a dash, and equals a tagged figure (the
+    company's contract revenue). The dash must not outvote the segments: the split is the two
+    segments, adding up to the company's revenue."""
+    rows = (
+        ("", "建設事業", "不動産事業", "計", "合計"),
+        ("売上高", "", "", "", ""),
+        ("土木工事", "600", "-", "600", "600"),
+        ("建築工事", "300", "-", "300", "300"),
+        ("不動産賃貸", "-", "100", "100", "100"),
+        ("外部顧客への売上高", "900", "100", "1,000", "1,000"),
+    )
+    body = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>" for r in rows)
+    html = f"<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p><table>{body}</table>"
+    contracts = sn.Anchor(
+        "jppfs_cor:NetSalesOfCompletedConstructionContracts", 900e6,
+        "2025-04-01", "2026-03-31", None, "JPY",
+    )  # fmt: skip
+    r = _one(html, _revenue(1_000e6), contracts)
+    placed = {f.member_code: f.value for f in r.facts
+              if f.metric_code == "revenue" and f.partition_id}  # fmt: skip
+    assert placed == {"edinet:建設事業": 900e6, "edinet:不動産事業": 100e6}
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "有形固定資産及び無形固定資産の増加額",
+        "有形固定資産および無形固定資産の増加額",
+        "有形固定資産の増加額",  # E05045: property, plant and equipment alone
+    ],
 )
 def test_capex_is_capex_whichever_way_and_is_spelt(label: str) -> None:
     """E00805 writes 「および」; the rule matched only 「及び」, so its capex read as assets."""
