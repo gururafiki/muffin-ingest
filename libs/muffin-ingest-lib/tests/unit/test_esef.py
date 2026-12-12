@@ -1003,9 +1003,10 @@ def test_a_line_reconciling_on_its_own_figures_is_served_before_one_through_its_
     """Mondi prints its segments' revenue before the intersegment elimination above its external
     revenue, both coming to the tagged total: the external split, which needs no adjustment to add
     up, is the one served (the gate, 2026-12-12)."""
-    html = _table([["", "Corrugated", "Flexible", "Intersegment elimination", "Total"],
-                   ["Segment revenue", "60", "45", "(5)", "100"],
-                   ["External revenue", "58", "42", "-", "100"]], before="Operating segments")  # fmt: skip
+    rows = [["", "Corrugated", "Flexible", "Intersegment elimination", "Total"],
+            ["Segment revenue", "60", "45", "(5)", "100"],
+            ["External revenue", "58", "42", "-", "100"]]  # fmt: skip
+    html = _table(rows, before="Operating segments")
     read = _nordic(html, _flow("Revenue", 100e6))
     assert {f.member_code: f.value for f in read.facts if f.partition_id} == {
         "x:Corrugated": 58e6, "x:Flexible": 42e6}  # fmt: skip
