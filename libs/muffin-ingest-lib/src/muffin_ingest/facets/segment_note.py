@@ -709,8 +709,10 @@ _NOTE_MARK = re.compile(r"^(\(注|注\s*\d|※|\*)")
 #: own, so the sentence arrives in pieces. Daiwa House's 「、のれんの償却額等」 starts with a comma,
 #: and Taisei's 「には、セグメント間取引消去等△4,053百万円、のれんの償却額」 carries an amount.
 #: A heading does neither; read as headings, both named goodwill and skipped the current year's
-#: business table (2026-12-12, two of the reports the tagged-split check disputes).
-_FRAGMENT = re.compile(r"^[、，,]|\d\s*(?:百万円|千円|億円|円)")
+#: business table (2026-12-12, two of the reports the tagged-split check disputes). Nor does it
+#: open with a particle carrying the sentence on: E31640's 「には、のれんの償却額」 stands alone
+#: between its amounts, and it skipped that filer's FY2026 table (the gate, 2026-12-12).
+_FRAGMENT = re.compile(r"^(?:[、，,]|[ぁ-ゖ]{1,3}、)|\d\s*(?:百万円|千円|億円|円)")
 
 
 def _is_heading(text: str) -> bool:

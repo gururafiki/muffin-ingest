@@ -1209,7 +1209,11 @@ def test_kept_figures_never_decide_which_way_a_table_is_read() -> None:
 
 @pytest.mark.parametrize(
     "fragment",
-    ["、のれんの償却額等", "には、セグメント間取引消去等△4,053百万円、のれんの償却額"],
+    [
+        "、のれんの償却額等",
+        "には、セグメント間取引消去等△4,053百万円、のれんの償却額",
+        "には、のれんの償却額",
+    ],
 )
 def test_a_piece_of_a_footnote_is_no_heading(fragment: str) -> None:
     """Daiwa House and Taisei set a footnote's amounts in elements of their own, so the sentence
