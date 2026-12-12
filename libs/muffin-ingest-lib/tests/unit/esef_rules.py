@@ -175,6 +175,7 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
             "^sub ?total",
             "^summa segment",
             "^segmentit yhteensä",
+            "^koncernen segment",
             "^(operating )?segments? totals?$",
         ),
         "subtotal",

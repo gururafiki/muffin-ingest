@@ -961,3 +961,64 @@ def test_a_nordic_table_splits_into_its_segments_and_keeps_the_group_items_besid
     assert {f.reconciled_to for f in read.facts if f.partition_id} == {110e6}
     kept = {f.member_code: f.value for f in read.facts if not f.partition_id}
     assert kept == {"x:Koncern- gemensamt": 5e6, "x:Elimine- ringar": -15e6}
+
+
+def _nordic(html: str, *anchors: sn.Anchor) -> sn.NoteRead:
+    return sn.read_note(html, list(anchors), VOCABULARY.note, axis_prefix="x:", axes=AXES,
+                        detect_numbers=True, infer_scale=True)  # fmt: skip
+
+
+def _flow(concept: str, value: float, year: int = 2023) -> sn.Anchor:
+    return sn.Anchor(f"ifrs-full:{concept}", value, f"{year}-01-01", f"{year}-12-31", None, "SEK")
+
+
+def test_segments_with_group_items_but_no_total_column_add_up_with_them() -> None:
+    """Heineken prints no total column: its regions and `Head Office & Other/Eliminations` add up
+    to its tagged revenue. With the group item beside the split, the regions are still matched by
+    that figure, less the group item."""
+    html = _table([["", "Europe", "Americas", "Head Office & Other/Eliminations"],
+                   ["Revenue", "60", "35", "5"]], before="Operating segments")  # fmt: skip
+    read = _nordic(html, _flow("Revenue", 100e6))
+    assert {f.member_code: f.value for f in read.facts if f.partition_id} == {
+        "x:Europe": 60e6, "x:Americas": 35e6}  # fmt: skip
+    assert {f.reconciled_to for f in read.facts if f.partition_id} == {95e6}
+    assert {f.member_code: f.value for f in read.facts if not f.partition_id} == {
+        "x:Head Office & Other/Eliminations": 5e6}  # fmt: skip
+
+
+def test_a_segment_subtotal_beside_the_group_total_is_neither_a_member_nor_the_total() -> None:
+    """NCC sets `Koncernen Segment` (the group by segment reporting), then a reconciling column,
+    then `Koncernen IFRS`, the tagged figure. Read as a member, the subtotal doubled the line."""
+    html = _table([["", "Bygg", "Industri", "Koncern- gemensamt", "Koncernen Segment",
+                    "Skillnader i redovisnings- principer", "Koncernen IFRS"],
+                   ["Nettoomsättning", "60", "30", "2", "92", "8", "100"]],
+                  before="Rörelsesegment")  # fmt: skip
+    read = _nordic(html, _flow("Revenue", 100e6))
+    assert {f.member_code for f in read.facts if f.partition_id} == {"x:Bygg", "x:Industri"}
+    assert {f.member_code for f in read.facts if not f.partition_id} == {
+        "x:Koncern- gemensamt", "x:Skillnader i redovisnings- principer"}  # fmt: skip
+
+
+def test_two_years_side_by_side_keep_one_figure_per_group_item_and_a_flow_a_period() -> None:
+    """AFRY prints 2023 and 2022 under each column group, `Koncern gemensamt` included. Each group
+    item counts once, the year of the members beside it; and the segments' EBIT, which equals an
+    unrelated figure tagged at a date, is the tagged EBIT less the group item, over the year."""
+    html = (
+        "<p>Rörelsesegment</p><table>"
+        "<tr><td></td><td colspan='2'>Alpha</td><td colspan='2'>Beta</td>"
+        "<td colspan='2'>Koncern gemensamt</td><td colspan='2'>Koncernen</td></tr>"
+        "<tr><td></td><td>2023</td><td>2022</td><td>2023</td><td>2022</td>"
+        "<td>2023</td><td>2022</td><td>2023</td><td>2022</td></tr>"
+        "<tr><td>Rörelseresultat</td><td>12</td><td>10</td><td>8</td><td>7</td>"
+        "<td>(6)</td><td>(5)</td><td>14</td><td>12</td></tr></table>"
+    )
+    contract_assets = sn.Anchor("ifrs-full:CurrentContractAssets", 20e6, None, None,
+                                "2022-12-31", "SEK")  # fmt: skip
+    ebit = "ProfitLossFromOperatingActivities"
+    read = _nordic(html, _flow(ebit, 14e6), _flow(ebit, 12e6, 2022), contract_assets)
+    placed = {(f.member_code, f.period_type, f.period_ending): f.value
+              for f in read.facts if f.partition_id}  # fmt: skip
+    assert placed == {("x:Alpha", "annual", "2023-12-31"): 12e6,
+                      ("x:Beta", "annual", "2023-12-31"): 8e6}  # fmt: skip
+    kept = {f.member_code: f.value for f in read.facts if not f.partition_id}
+    assert kept == {"x:Koncern gemensamt": -6e6}
