@@ -651,6 +651,29 @@ def test_a_gross_total_before_an_elimination_is_no_stated_total() -> None:
     assert all(f.partition_id == 1 for f in facts)
 
 
+@pytest.mark.parametrize("net", ["抵销后小计", "抵消后合计"])
+def test_a_total_named_for_the_eliminations_above_it_is_the_net_total(net: str) -> None:
+    """600987 (航民股份) FY2010 prints its industries, `小 计` 2,736,583,582.34, `抵销`
+    495,784,604.13 and `抵销后小计` 2,240,798,978.21. Read as a group's own row, `抵销后` was a
+    member beside the parts it nets, and the split was served at more than twice the revenue."""
+    industries = [
+        ("印染", 1568724916.61), ("电力", 545608413.13), ("燃煤", 228656494.99),
+        ("非织造布", 177779088.73), ("染料", 92319486.08), ("织造布", 69786028.88),
+        ("运输", 46079111.00), ("工业用水", 7630042.92),
+    ]  # fmt: skip
+    parsed = cn_pdf.parse_segment_page(
+        _table(
+            [*industries, ("小 计", 2736583582.34), ("抵销", 495784604.13), (net, 2240798978.21)]
+        )
+    )
+    assert [r.revenue for r in parsed if r.stated_total] == [2240798978.21]
+    rows = [(r.name, r.revenue) for r in parsed if not r.stated_total]
+    assert rows == [*industries, ("抵销", -495784604.13)]
+    facts = [f for f in cn_pdf.facts_from_rows(parsed, "2010-12-31") if f.metric_code == "revenue"]
+    assert {f.reconciled_to for f in facts} == {2240798978.21}
+    assert all(f.partition_id == 1 for f in facts)
+
+
 @pytest.mark.parametrize(
     ("elimination", "total"),
     [

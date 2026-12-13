@@ -1323,6 +1323,12 @@ def _without_restated_totals(
         group = _label(name[: total.start()].strip()) if total.start() else ""
         restates_since, restates_above = (_restates(part, row.revenue) for part in (since, above))
         word = total.group(1) or "合计"  # `营业收入` alone is an unnamed total
+        if _NET.fullmatch(group):
+            # THE NET TOTAL, NAMED FOR THE DEDUCTION ABOVE IT: 600987 (航民股份) FY2010 prints
+            # its industries, `小 计` 2,736,583,582.34, `抵销` 495,784,604.13 and `抵销后小计`
+            # 2,240,798,978.21. Read as a group's own row, `抵销后` was a member beside the parts
+            # it nets, and the industry split was served at more than twice the revenue.
+            group, word = "", "合计"
         if restates_since and run_heading and word == "小计":
             run = out[run_start:]
             del out[run_start:]
@@ -1356,6 +1362,8 @@ def _without_restated_totals(
 
 #: An elimination row: `内部抵消`, `内部抵销数`, `合并抵消`, `分部间抵销`, `公司内抵销`.
 _ELIMINATION = re.compile(r"抵[消销]")
+#: What a total net of the eliminations is named before its `小计`/`合计`: `抵销后小计`.
+_NET = re.compile(r"抵[消销]后")
 
 
 def _near(total: float, value: float) -> bool:
