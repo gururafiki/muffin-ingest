@@ -740,7 +740,8 @@ def test_the_due_sensor_requests_each_chunk_holding_a_due_filer_once(
     with dg.build_sensor_context(instance=instance, resources=resources) as context:
         result = sec_automation.sec_filers_due(context)
     assert isinstance(result, dg.SensorResult)
-    assert result.cursor == "2026-10-23"
+    [latest] = instance.fetch_materializations(sec_raw.INDEX, limit=1).records
+    assert result.cursor == str(latest.storage_id)
     by_start = {r.tags[ASSET_PARTITION_RANGE_START_TAG]: r for r in result.run_requests or []}
     third = by_start[grid[2 * FILERS_PER_RUN]]
     assert third.tags[ASSET_PARTITION_RANGE_END_TAG] == grid[-1]
@@ -766,6 +767,55 @@ def test_the_due_sensor_requests_each_chunk_holding_a_due_filer_once(
     ) as context:
         quiet = sec_automation.sec_filers_due(context)
     assert isinstance(quiet, dg.SensorResult) and quiet.run_requests == []
+
+
+def _collect(instance: dg.DagsterInstance, *days: str) -> None:
+    for day in days:
+        instance.report_runless_asset_event(
+            dg.AssetMaterialization(asset_key=sec_raw.INDEX, partition=day)
+        )
+
+
+def _id_of_last(instance: dg.DagsterInstance) -> str:
+    [latest] = instance.fetch_materializations(sec_raw.INDEX, limit=1).records
+    return str(latest.storage_id)
+
+
+def test_a_day_collected_after_a_later_one_is_still_read() -> None:
+    """2026-12-13: SEC's form index stopped on 12-07, 12-12 was collected first, and the backfill
+    of 12-07..12-11 landed behind a cursor holding the newest DAY read, so none was read."""
+    instance = dg.DagsterInstance.ephemeral()
+    _collect(instance, "2026-10-23")
+    days, cursor = sec_automation.unread_days(instance, None)
+    assert days == ["2026-10-23"] and cursor == _id_of_last(instance)
+
+    _collect(instance, "2026-10-22")
+    days, cursor = sec_automation.unread_days(instance, cursor)
+    assert days == ["2026-10-22"] and cursor == _id_of_last(instance)
+    assert sec_automation.unread_days(instance, cursor) == ([], cursor)
+
+
+def test_a_tick_reads_at_most_its_days_and_the_next_reads_the_rest() -> None:
+    instance = dg.DagsterInstance.ephemeral()
+    _collect(instance, "2026-10-23")
+    _, cursor = sec_automation.unread_days(instance, None)
+    # Collected out of date order, and 10-27 twice.
+    _collect(instance, "2026-10-28", "2026-10-26", "2026-10-27", "2026-10-27", "2026-10-29")
+    days, cursor = sec_automation.unread_days(instance, cursor)
+    assert days == ["2026-10-26", "2026-10-27", "2026-10-28"]
+    days, cursor = sec_automation.unread_days(instance, cursor)
+    assert days == ["2026-10-29"] and cursor == _id_of_last(instance)
+
+
+def test_a_date_cursor_is_drained_and_then_replaced_by_a_storage_id() -> None:
+    """The cursor's form before 2026-12-13 was the newest day read."""
+    instance = dg.DagsterInstance.ephemeral()
+    _collect(instance, "2026-10-29", "2026-10-22", "2026-10-26", "2026-10-23")
+    days, cursor = sec_automation.unread_days(instance, "2026-10-23")
+    assert days == ["2026-10-26", "2026-10-29"]
+    assert cursor is not None and cursor.isdigit()
+    # Nothing after the date: the cursor becomes the newest storage id, and nothing is read.
+    assert sec_automation.unread_days(instance, "2026-10-29") == ([], _id_of_last(instance))
 
 
 def test_a_filer_run_has_room_for_its_budget() -> None:

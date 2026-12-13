@@ -250,6 +250,48 @@ def filers_due(
     return due, filed_sub, filed_facts
 
 
+def _latest_index_id(instance: dg.DagsterInstance) -> str | None:
+    newest = instance.fetch_materializations(INDEX, limit=1).records
+    return str(newest[0].storage_id) if newest else None
+
+
+def unread_days(instance: dg.DagsterInstance, cursor: str | None) -> tuple[list[str], str | None]:
+    """The index days to read this tick, oldest first, and the cursor that marks them read.
+
+    Days come in the order they were COLLECTED (the event log's storage ids), so a day collected
+    after a later one is read when it lands. A tick reads every materialisation of up to
+    `DUE_DAYS_PER_TICK` days and stops before a further day, so a stalled week does not become one
+    tick that launches the whole grid.
+
+    NO CURSOR: a first tick reads only the newest day. The backlog of every filer is the
+    operator's backfill, and never-collected filers are due on any day anyway.
+
+    A DATE CURSOR is the form before 2026-12-13 (the newest day read). It is drained in storage
+    order over the days after it, then replaced by the newest storage id once none is left.
+    """
+    if cursor is None:
+        held = sorted(instance.get_materialized_partitions(INDEX))
+        return held[-1:], _latest_index_id(instance)
+    if cursor.isdigit():
+        records_filter = dg.AssetRecordsFilter(asset_key=INDEX, after_storage_id=int(cursor))
+    else:
+        after = sorted(d for d in instance.get_materialized_partitions(INDEX) if d > cursor)
+        if not after:
+            return [], _latest_index_id(instance) or cursor
+        records_filter = dg.AssetRecordsFilter(asset_key=INDEX, asset_partitions=after)
+    records = instance.fetch_materializations(records_filter, limit=200, ascending=True).records
+    days: set[str] = set()
+    read = cursor
+    for record in records:
+        day = record.partition_key
+        if day is not None and day not in days:
+            if len(days) == DUE_DAYS_PER_TICK:
+                break
+            days.add(day)
+        read = str(record.storage_id)
+    return sorted(days), read
+
+
 @dg.sensor(
     job=sec_filers_job,
     minimum_interval_seconds=900,
@@ -261,25 +303,25 @@ def sec_filers_due(
 ) -> dg.SensorResult:
     """Reads each newly collected index day and requests the filer chunks holding a due filer.
 
-    THE CURSOR IS THE NEWEST INDEX DAY READ, at most `DUE_DAYS_PER_TICK` a tick. If the index lane
-    stalls, so does this, and `every_business_day_has_an_index` goes ERROR: the floor rides the
-    index on purpose, so one alarm covers both.
+    THE CURSOR IS THE EVENT LOG'S STORAGE ID of the last index materialisation read
+    (`unread_days`), at most `DUE_DAYS_PER_TICK` days a tick. It was the newest DAY read until
+    2026-12-13, and a day collected after a later one was then never read: SEC's form index
+    stopped on 12-07, 12-12 was collected first, and the backfill of 12-07..12-11 landed behind the
+    cursor. If the index lane stalls, so does this, and `every_business_day_has_an_index` goes
+    ERROR: the floor rides the index on purpose, so one alarm covers both.
+
+    A DAY COLLECTED AGAIN IS READ AGAIN (a short Form 4 day re-runs its index), which can only add
+    filers. The run key is the tick's newest day and the chunk, so a re-read of a day read alone
+    asks Dagster for runs it already launched, and Dagster skips them.
 
     ONE RUN PER `FILERS_PER_RUN`-ALIGNED CHUNK holding a due filer: a run covers a contiguous
     range, and chunks aligned to grid positions keep run keys stable as the grid only appends. A
     scattered set requested as ranges would be one run per filer (measured 2026-10-06: 254 runs).
     Each run asks only what is due and leaves the rest of its chunk `Unchanged`.
     """
-    held = context.instance.get_materialized_partitions(INDEX)
-    after = context.cursor or ""
-    days = sorted(d for d in held if d > after)
-    if not context.cursor:
-        # A FIRST TICK STARTS AT THE NEWEST DAY, not at the grid's first: the backlog of every
-        # filer is the operator's backfill, and never-collected filers are due on any day anyway.
-        days = days[-1:]
-    days = days[:DUE_DAYS_PER_TICK]
+    days, cursor = unread_days(context.instance, context.cursor)
     if not days:
-        return dg.SensorResult(run_requests=[], cursor=context.cursor)
+        return dg.SensorResult(run_requests=[], cursor=cursor)
 
     grid = context.instance.get_dynamic_partitions(SEC_FILER_PARTITION)
     position = {k: n for n, k in enumerate(grid)}
@@ -329,4 +371,4 @@ def sec_filers_due(
     context.log.info(
         "index days %s: %s filers due in %s runs", ", ".join(days), len(due), len(requests)
     )
-    return dg.SensorResult(run_requests=requests, cursor=days[-1])
+    return dg.SensorResult(run_requests=requests, cursor=cursor)
