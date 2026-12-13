@@ -1323,6 +1323,12 @@ def _without_restated_totals(
         group = _label(name[: total.start()].strip()) if total.start() else ""
         restates_since, restates_above = (_restates(part, row.revenue) for part in (since, above))
         word = total.group(1) or "合计"  # `营业收入` alone is an unnamed total
+        if _NET.fullmatch(group):
+            # THE NET TOTAL, NAMED FOR THE DEDUCTION ABOVE IT: 600987 (航民股份) FY2010 prints
+            # its industries, `小 计` 2,736,583,582.34, `抵销` 495,784,604.13 and `抵销后小计`
+            # 2,240,798,978.21. Read as a group's own row, `抵销后` was a member beside the parts
+            # it nets, and the industry split was served at more than twice the revenue.
+            group, word = "", "合计"
         if restates_since and run_heading and word == "小计":
             run = out[run_start:]
             del out[run_start:]
@@ -1356,6 +1362,8 @@ def _without_restated_totals(
 
 #: An elimination row: `内部抵消`, `内部抵销数`, `合并抵消`, `分部间抵销`, `公司内抵销`.
 _ELIMINATION = re.compile(r"抵[消销]")
+#: What a total net of the eliminations is named before its `小计`/`合计`: `抵销后小计`.
+_NET = re.compile(r"抵[消销]后")
 
 
 def _near(total: float, value: float) -> bool:
@@ -1677,8 +1685,26 @@ def facts_from_rows(
     # stated, the total most tables agree on, the largest of those, else the largest.
     if partial_lists:
         stating = {r.axis for r in rows if r.stated_total}
+        # A TOTAL STATED NET OF AN ELIMINATION IS THE COMPANY'S REVENUE, so a table stating none
+        # may claim more only as the GROSS figure that total was netted from: 600330 (天通股份)
+        # FY2005's industries sum to 640,405,446.07, its regions before `抵销` exactly. Any other
+        # sum above the net total is a list the reader cannot place. 600127 (金健米业) FY2006
+        # states its regions' `抵销后合计` 832,842,551.88 under `内部抵销`, and its `10%以上`
+        # product list sums to 1,026.84 m against a gross of 1,123.23 m. As the largest
+        # candidate, that sum became the target, and the partial list was served as whole.
+        netted = stating & {r.axis for r in rows if r.revenue < 0 and _ELIMINATION.search(r.name)}
+        grosses = [
+            _add_in_order(
+                r.revenue
+                for r in by_axis.get(axis, [])
+                if not (r.revenue < 0 and _ELIMINATION.search(r.name))
+            )
+            for axis in netted
+        ]
         candidates = stated + [
-            t for axis, t in zip(by_axis, totals, strict=True) if axis not in stating
+            t
+            for axis, t in zip(by_axis, totals, strict=True)
+            if axis not in stating and (not netted or any(_near(g, t) for g in grosses))
         ]
         target = max(candidates) if candidates else 0.0
     elif stated:

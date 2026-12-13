@@ -651,6 +651,90 @@ def test_a_gross_total_before_an_elimination_is_no_stated_total() -> None:
     assert all(f.partition_id == 1 for f in facts)
 
 
+def test_no_partial_list_claims_more_than_a_total_stated_net_of_its_eliminations() -> None:
+    """600127 (金健米业) FY2006, an older form: its regions state `抵销后合计` 832,842,551.88 under
+    `内部抵销` 290,391,619.08, and its `10%以上` product list, stating no total, sums to
+    1,026,839,532.58. As the largest candidate that sum was the target, so the partial list was
+    served as the whole company and the regions, which reconcile, were not."""
+    row = cn_pdf.CnSegmentRow
+    regions = [
+        row("cninfo:分地区", "湖南", 1089864169.87, None),
+        row("cninfo:分地区", "黑龙江", 19685425.07, None),
+        row("cninfo:分地区", "四川", 13285744.08, None),
+        row("cninfo:分地区", "广东", 398831.94, None),
+        row("cninfo:分地区", "内部抵销", -290391619.08, None),
+        row("cninfo:分地区", "抵销后合计", 832842551.88, None, stated_total=True),
+    ]
+    products = [
+        row("cninfo:分产品", "大米加工", 343853051.82, None),
+        row("cninfo:分产品", "食品加工", 166049863.73, None),
+        row("cninfo:分产品", "油脂加工", 320799708.81, None),
+        row("cninfo:分产品", "药业", 98339449.22, None),
+        row("cninfo:分产品", "房地产业", 97797459.00, None),
+    ]
+    facts = cn_pdf.facts_from_rows([*regions, *products], "2006-12-31", partial_lists=True)
+    placed = {f.member_code for f in facts if f.partition_id}
+    assert placed == {f"cninfo:{r.name}" for r in regions if not r.stated_total}
+    assert {f.reconciled_to for f in facts} == {832842551.88}
+    # A table stating none may still claim the GROSS figure the net total was netted from: 600330
+    # (天通股份) FY2005's industries sum to its regions before `抵销`, and both are placed.
+    regions_600330 = [
+        row("cninfo:分地区", "内销", 329791762.29, None),
+        row("cninfo:分地区", "外销", 310613683.78, None),
+        row("cninfo:分地区", "抵销", -2450126.61, None),
+        row("cninfo:分地区", "合计", 637955319.46, None, stated_total=True),
+    ]
+    industries_600330 = [
+        row("cninfo:分行业", "开关电源磁性材", 343516214.76, None),
+        row("cninfo:分行业", "其他", 296889231.31, None),
+    ]
+    both = cn_pdf.facts_from_rows(
+        [*regions_600330, *industries_600330], "2005-12-31", partial_lists=True
+    )
+    assert {f.member_code for f in both if f.partition_id} == {
+        "cninfo:内销",
+        "cninfo:外销",
+        "cninfo:开关电源磁性材",
+        "cninfo:其他",
+    }
+    assert {f.reconciled_to for f in both} == {640405446.07}
+    # With no elimination, the largest candidate still wins, as before: a total stated with no
+    # elimination may be a partial list's own 合计, smaller than a fuller list stating none.
+    plain = cn_pdf.facts_from_rows(
+        [
+            row("cninfo:分地区", "湖南", 832842551.88, None),
+            row("cninfo:分地区", "合计", 832842551.88, None, stated_total=True),
+            *products,
+        ],
+        "2006-12-31",
+        partial_lists=True,
+    )
+    assert {f.reconciled_to for f in plain} == {1026839532.58}
+
+
+@pytest.mark.parametrize("net", ["抵销后小计", "抵消后合计"])
+def test_a_total_named_for_the_eliminations_above_it_is_the_net_total(net: str) -> None:
+    """600987 (航民股份) FY2010 prints its industries, `小 计` 2,736,583,582.34, `抵销`
+    495,784,604.13 and `抵销后小计` 2,240,798,978.21. Read as a group's own row, `抵销后` was a
+    member beside the parts it nets, and the split was served at more than twice the revenue."""
+    industries = [
+        ("印染", 1568724916.61), ("电力", 545608413.13), ("燃煤", 228656494.99),
+        ("非织造布", 177779088.73), ("染料", 92319486.08), ("织造布", 69786028.88),
+        ("运输", 46079111.00), ("工业用水", 7630042.92),
+    ]  # fmt: skip
+    parsed = cn_pdf.parse_segment_page(
+        _table(
+            [*industries, ("小 计", 2736583582.34), ("抵销", 495784604.13), (net, 2240798978.21)]
+        )
+    )
+    assert [r.revenue for r in parsed if r.stated_total] == [2240798978.21]
+    rows = [(r.name, r.revenue) for r in parsed if not r.stated_total]
+    assert rows == [*industries, ("抵销", -495784604.13)]
+    facts = [f for f in cn_pdf.facts_from_rows(parsed, "2010-12-31") if f.metric_code == "revenue"]
+    assert {f.reconciled_to for f in facts} == {2240798978.21}
+    assert all(f.partition_id == 1 for f in facts)
+
+
 @pytest.mark.parametrize(
     ("elimination", "total"),
     [
