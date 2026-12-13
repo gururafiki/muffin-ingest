@@ -380,6 +380,14 @@ def test_a_list_of_note_numbers_is_no_figure_and_casts_no_vote() -> None:
              ["Depreciation", "10, 11", "-1,234", "-1,240"]]  # fmt: skip
     assert sn.convention_of(sn.Table(rows=notes)) == "point"
     assert sn.in_convention(sn.Table(rows=notes), "comma").rows[2][1] == "10, 11"
+    # THE TAIL OF A SPLIT ENGLISH DATE is a date: Universal Music Group's `Year ended December`
+    # over `31, 2025` read as `31,2025` and turned its tables to the comma decimal.
+    dated = [["", "Note", "Alpha", "Total"],
+             ["Year ended December", "", "", ""],
+             ["31, 2025", "", "", ""],
+             ["Revenues", "", "9,456", "12,507"]]  # fmt: skip
+    assert sn.convention_of(sn.Table(rows=dated)) == "point"
+    assert sn.in_convention(sn.Table(rows=dated), "comma").rows[2][0] == "31, 2025"
     # Outside a notes column the same cell still votes: a converted page prints `111, 0`.
     assert sn.convention_of(sn.Table(rows=[["", "Alpha"], ["Revenue", "111, 0"]])) == "comma"
     assert sn.in_convention(sn.Table(rows=[["1.234.567"]]), "comma").rows == [["1234567"]]

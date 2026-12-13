@@ -472,6 +472,19 @@ def _note_numbers(core: str) -> bool:
     return False
 
 
+#: The tail of an English date a header split over two rows: `Year ended December` above `31, 2025`.
+#: Its spaces dropped, it reads `31,2025`, a strong vote for the comma decimal: Universal Music
+#: Group's segment tables read every figure a thousandfold small (the gate, 2026-12-13). The space
+#: is required, since `31,2025` alone may be a figure written to four decimals.
+_DATE_TAIL = re.compile(r"^(0?[1-9]|[12]\d|3[01]),\s+(19|20)\d\d$")
+
+
+def _not_a_figure(cell: str) -> bool:
+    """A cell that looks like a figure in some convention and is a date or a list of notes."""
+    core = cell.replace(" ", "")
+    return bool(_DATE.match(core) or _DATE_TAIL.match(cell.strip()) or _note_numbers(core))
+
+
 def _note_columns(table: Table) -> set[int]:
     """The columns headed as note references (`Notes`, `Not`, `Anm`). Their cells are lists of
     notes, never figures, however they are written: Aker's FY2022 notes column reads `10, 11`, and
@@ -504,9 +517,7 @@ def convention_of(table: Table) -> str:
             if n in notes:
                 continue
             core = cell.replace(" ", "")
-            if not core or not _FIGURE_ANY.match(core) or _DATE.match(core):
-                continue
-            if _note_numbers(core):
+            if not core or not _FIGURE_ANY.match(core) or _not_a_figure(cell):
                 continue
             if "," in core and "." in core:
                 strong["comma" if core.rfind(",") > core.rfind(".") else "point"] += 1
@@ -536,13 +547,7 @@ def in_convention(table: Table, convention: str) -> Table:
         if n in notes:
             return cell
         core = cell.replace(" ", "")
-        if (
-            not core
-            or core in _NIL
-            or not _FIGURE_ANY.match(core)
-            or _DATE.match(core)
-            or _note_numbers(core)
-        ):
+        if not core or core in _NIL or not _FIGURE_ANY.match(core) or _not_a_figure(cell):
             return cell
         if core[0] == "\u2013" or core[:2] == "(\u2013":
             core = core.replace("\u2013", "-", 1)
