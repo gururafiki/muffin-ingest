@@ -648,6 +648,32 @@ def test_a_total_row_is_the_revenue_with_intersegment_sales_only_when_it_adds_up
     assert not [f for f in r.facts if f.metric_code == "revenue_including_intersegment"]
 
 
+def test_a_second_revenue_line_goes_where_its_table_s_revenue_goes() -> None:
+    """Seven & i follows its business segments with its segments by location, both read on the
+    business axis. The first table to state a split keeps it, so the location table's revenue was
+    dropped; its 計 line, kept as revenue including intersegment sales and never placed, passed on
+    its own key and set 日本, 北米 and 消去 beside the business lines (the gate, 2026-12-13)."""
+    lines = (
+        "<tr><td>外部顧客への売上高</td><td>{0}</td><td>{1}</td><td>1,000</td><td>-</td>"
+        "<td>1,000</td></tr>"
+        "<tr><td>セグメント間の内部売上高</td><td>{2}</td><td>{3}</td><td>25</td><td>△25</td>"
+        "<td>-</td></tr>"
+        "<tr><td>計</td><td>{4}</td><td>{5}</td><td>1,025</td><td>△25</td><td>1,000</td></tr>"
+    )
+    html = (
+        "<p>報告セグメントの概要</p><p>(単位:百万円)</p><table>"
+        "<tr><td></td><td>二輪事業</td><td>四輪事業</td><td>計</td><td>消去又は全社</td><td>連結</td></tr>"
+        + lines.format("300", "700", "5", "20", "305", "720")
+        + "</table><p>(単位:百万円)</p><table>"
+        "<tr><td></td><td>日本</td><td>北米</td><td>計</td><td>消去</td><td>連結</td></tr>"
+        + lines.format("400", "600", "15", "10", "415", "610")
+        + "</table>"
+    )
+    r = _one(html, _revenue(1_000e6))
+    assert _members(r) == {"二輪事業": 300e6, "四輪事業": 700e6}
+    assert _members(r, "revenue_including_intersegment") == {"二輪事業": 305e6, "四輪事業": 720e6}
+
+
 def test_a_segment_table_under_honda_s_headings_has_its_kind() -> None:
     """Neither heading names 報告セグメント or 製品及びサービス, so both tables went unread: Honda's
     business lines and products, which its 20-F states to the billion, were never stored."""

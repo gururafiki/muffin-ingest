@@ -360,6 +360,22 @@ def test_a_date_in_the_header_is_text_not_a_figure() -> None:
     assert table.rows == [["31.12.2025", "1234.5", "1.1.2025"]]
 
 
+def test_a_list_of_note_numbers_is_no_figure_and_casts_no_vote() -> None:
+    """Aker Solutions prints `10.11.12.17` beside a line. Its `.17` voted the whole table into the
+    point convention, `46.105` read as 46.105 under an inferred billion, and every figure under a
+    thousand came out a thousandfold too large: Life Cycle's operating income served as 931
+    billion (the gate, 2026-12-13). Grouped by three, the points are thousands marks."""
+    rows = [["", "Note", "Alpha", "Beta", "Total"],
+            ["Revenue", "", "46.105", "15.007", "61.112"],
+            ["Operating income", "10.11.12.17", "2.312", "931", "3.243"]]  # fmt: skip
+    table = sn.Table(rows=rows)
+    assert sn.convention_of(table) == "comma"
+    assert sn.in_convention(table, "comma").rows[2][1:] == ["10.11.12.17", "2312", "931", "3243"]
+    # Groups of three stay a figure, in either convention.
+    assert sn.convention_of(sn.Table(rows=[["1.234.567"]])) == "comma"
+    assert sn.in_convention(sn.Table(rows=[["1.234.567"]]), "comma").rows == [["1234567"]]
+
+
 @pytest.mark.parametrize("total", ["Acme", "To t a l"])
 def test_a_member_equal_to_the_sum_of_the_others_is_the_total(total: str) -> None:
     """Signify and MFE head their total column with the company's own name, and Johnson

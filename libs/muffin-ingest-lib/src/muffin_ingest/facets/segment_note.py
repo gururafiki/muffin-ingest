@@ -458,6 +458,20 @@ _DECIMAL_TAIL = re.compile(r"[.,](\d+)\)?$")
 _DATE = re.compile(r"^(0?[1-9]|[12]\d|3[01])\.(0?[1-9]|1[0-2])\.(\d{2}|\d{4})$")
 
 
+def _note_numbers(core: str) -> bool:
+    """A cell of several marks of one kind is a figure only as thousands groups of three after its
+    first digits; anything else is a list of note numbers. Aker Solutions prints `10.11.12.17` in
+    its segment table, and read as a figure its `.17` voted the whole table into the point
+    convention: `46.105` became 46.105 billion by an inferred scale, right only by accident, and
+    every figure under 1,000 was read a thousandfold too large (Life Cycle's operating income
+    served as 931 billion; the gate, 2026-12-13)."""
+    for mark, other in ((".", ","), (",", ".")):
+        if core.count(mark) > 1 and other not in core:
+            groups = core.strip("()-\u2212\u2013").split(mark)
+            return not (1 <= len(groups[0]) <= 3 and all(len(g) == 3 for g in groups[1:]))
+    return False
+
+
 def convention_of(table: Table) -> str:
     """`point` (`1,234.5`: EDINET, English) or `comma` (`1.234,5`, `1 234,5`: French, Spanish,
     Swedish) for one table, decided by its own cells.
@@ -474,6 +488,8 @@ def convention_of(table: Table) -> str:
         for cell in row:
             core = cell.replace(" ", "")
             if not core or not _FIGURE_ANY.match(core) or _DATE.match(core):
+                continue
+            if _note_numbers(core):
                 continue
             if "," in core and "." in core:
                 strong["comma" if core.rfind(",") > core.rfind(".") else "point"] += 1
@@ -499,7 +515,13 @@ def in_convention(table: Table, convention: str) -> Table:
 
     def one(cell: str) -> str:
         core = cell.replace(" ", "")
-        if not core or core in _NIL or not _FIGURE_ANY.match(core) or _DATE.match(core):
+        if (
+            not core
+            or core in _NIL
+            or not _FIGURE_ANY.match(core)
+            or _DATE.match(core)
+            or _note_numbers(core)
+        ):
             return cell
         if core[0] == "\u2013" or core[:2] == "(\u2013":
             core = core.replace("\u2013", "-", 1)
@@ -1190,11 +1212,19 @@ def read_note(
         split of the same year, every member would arrive twice with two values. Honda states its
         revenue by the customer's region (日本, 米国, その他) and then by its subsidiaries' (日本,
         北米, 欧州, アジア, その他の地域): both reconcile, and stored on one axis they were one
-        split summing to twice the company."""
-        kept = [f for f in facts if (f.axis, f.metric_code, f.period_type, f.period_ending)
-                not in placed]  # fmt: skip
-        placed.update((f.axis, f.metric_code, f.period_type, f.period_ending)
-                      for f in kept if f.partition_id)  # fmt: skip
+        split summing to twice the company.
+
+        A SECOND REVENUE LINE GOES WHERE ITS TABLE'S REVENUE GOES. It is never placed, so on its own
+        key it would always pass: Seven & i's 所在地別 table, read on the business axis after its
+        business segments, lost its revenue here and kept its 日本, 北米 and 消去 totals beside the
+        business lines (the gate, 2026-12-13)."""
+
+        def key(f: SegmentFact) -> tuple[str, str, str, str]:
+            metric = "revenue" if f.metric_code == REVENUE_INCLUDING_INTERSEGMENT else f.metric_code
+            return (f.axis, metric, f.period_type, f.period_ending)
+
+        kept = [f for f in facts if key(f) not in placed]
+        placed.update(key(f) for f in kept if f.partition_id)
         return kept
 
     found = tables(html, inline=vocabulary.spaced)
