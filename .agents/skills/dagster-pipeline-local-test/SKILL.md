@@ -288,7 +288,14 @@ ssh muffin 'python3 /tmp/claude-gate/nordic/note_gate_classify.py /tmp/claude-ga
   from that snapshot, applying exactly the migration's change.
 - **Shards and time:** three containers a side, `n % 3` over the files, both sides at once, about
   50 minutes for the whole archive and 10 for ESEF alone. Six containers fill the node's four
-  cores, so run nothing else heavy beside them.
+  cores, so run nothing else heavy beside them. **Nine (2026-12-13) were too many:** the hourly
+  `muffin-universe` sample hit its 300 s bound and the segment spine took 482 s against ~130 s, and
+  `muffin-cron-headroom` then fired for the next 24 hours, while anon reads in market-verify timed
+  out. Run a CNINFO gate after a note gate, not beside it.
+- **A base from an earlier gate is reusable only once it is proven equal to the running reader.**
+  On 2026-12-13 `gsr2`'s EDINET output stood in for the base after 2,235 reports compared
+  identical, which halved the containers. Check a sample first; a reader rolled since that gate
+  makes the base wrong.
 - **Read the classifier's LOST list and every example**, then `note_gate_diff.py` on each report it
   names. Symlink `base.jsonl` and `new.jsonl` to `gate_base.jsonl` and `gate_new.jsonl` first. On
   2026-12-12 the first Nordic gate lost Heineken's, Bilia's and NCC's splits and misdated AFRY's
@@ -302,3 +309,10 @@ ssh muffin 'python3 /tmp/claude-gate/nordic/note_gate_classify.py /tmp/claude-ga
 - **One report through both sides:** run `note_gate.py`'s reader on a single file in the same kind
   of container, or wrap a reader function to print a line's members, adjustments and hits. That
   is how AFRY's tie between its EBIT and an unrelated contract-asset figure was seen.
+- **Which line won, and why:** subclass `segment_note._Match` so its `__init__` prints the line's
+  label, its anchor's concept and value, and `reconciles`, `labelled` and `derived`, then assign the
+  subclass to `sn._Match` before reading. On 2026-12-13 this showed every competing line in
+  minutes and corrected a ranking rule three times: label first undid the Mondi rule (45 ESEF
+  reports); label before tag served E02643's trading volume over `RevenueIFRS`; and Europe's label
+  rule also reads totals, so the label could not decide there at all. **A rule right for one
+  regulator's vocabulary is gated per lane, because the vocabularies differ.**
