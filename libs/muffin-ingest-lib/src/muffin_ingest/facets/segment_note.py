@@ -1605,6 +1605,8 @@ class _Match:
     #: Its members reconcile only to a figure the reader derived (a tag less the line's
     #: adjustments), never to one the filing states.
     derived: bool = False
+    #: Its own label names its metric, so it did not earn the metric by a coincidence of value.
+    labelled: bool = False
 
 
 def _read_lines(
@@ -1624,7 +1626,7 @@ def _read_lines(
     matched: list[_Match] = []
     unmatched: list[tuple[Line, str]] = []
     # Each line's candidate figures, chosen between once the table's period is known.
-    pending: list[tuple[Line, str, list[Anchor], float, float]] = []
+    pending: list[tuple[Line, str, list[Anchor], float, float, bool]] = []
     for line in lines:
         if len(line.members) < 2:
             continue
@@ -1711,7 +1713,7 @@ def _read_lines(
             if printed is not None and abs(printed - a.value) < scale
             and _close(member_sum, a.value, sum_slack)
         ]  # fmt: skip
-        pending.append((line, metric, stated or hits, member_sum, sum_slack))
+        pending.append((line, metric, stated or hits, member_sum, sum_slack, labelled == metric))
 
     def own(a: Anchor, metric: str) -> bool:
         return _metric("", [a], vocabulary) == metric
@@ -1723,13 +1725,13 @@ def _read_lines(
     # expenses, while its FY2022 depreciation equals its FY2023 rents. Such a line takes the
     # table's period, its value standing: its members do add up to it. A table whose own figures
     # name several periods names none, and its lines keep what they matched.
-    named = [a for _, metric, pool, _, _ in pending for a in pool if own(a, metric)]
+    named = [a for _, metric, pool, _, _, _ in pending for a in pool if own(a, metric)]
     spans = {(a.start, a.end) for a in named if a.start is not None}
     ends = {a.end or a.instant for a in named}
     span = next(iter(spans)) if len(spans) == 1 else None
     table_end = next(iter(ends)) if len(ends) == 1 else None
 
-    for line, wanted, pool, member_sum, sum_slack in pending:
+    for line, wanted, pool, member_sum, sum_slack, labelled_line in pending:
         # ITS OWN FIGURE FIRST, THEN A FLOW OVER A PERIOD AND A STOCK AT A DATE, then the
         # nearest. AFRY's 2023 segments' EBIT adds up to 2,325 m SEK, its contract assets at
         # 2022-12-31 to the krona, and its own figure (the tagged EBIT less `Koncern gemensamt`)
@@ -1749,7 +1751,14 @@ def _read_lines(
                 anchor = replace(anchor, start=span[0], end=span[1], instant=None)
         derived = not any(a.value == anchor.value for a in anchors)
         matched.append(
-            _Match(line, anchor, wanted, _close(member_sum, anchor.value, sum_slack), derived)
+            _Match(
+                line,
+                anchor,
+                wanted,
+                _close(member_sum, anchor.value, sum_slack),
+                derived,
+                labelled_line,
+            )
         )
     if not matched:
         return [], []
@@ -1770,13 +1779,43 @@ def _read_lines(
     # adjustments: Mondi prints its segments' revenue before the intersegment elimination (2,251,
     # 3,964, 1,317 and (116)) above its external revenue (2,229, 3,927, 1,260), both coming to the
     # tagged €7,416 m, and the external split is the one served since the reader began (the gate,
-    # 2026-12-12).
+    # 2026-12-12). THEN A LINE LABELLED AS ITS METRIC before one that earned it by a coincidence of
+    # value: a filer tags a product line under an extension whose name holds `Revenue`, and a
+    # table disaggregating revenue by product within each segment states that line in one segment
+    # alone. E04329 served its アグリ事業 (¥230 m, an extension `RevenueFromOther…`) as its revenue
+    # split, three segments at zero, above 外部顧客への売上高 (¥39,614 m); E02978
+    # served ¥14 m of bitcoin revenue above ¥8,905 m (2026-12-13). THE LABEL COMES LAST:
+    # - after the adjustments: ranked first, `Total net sales` (labelled, adding up only with its
+    #   eliminations) beat `Net sales to third-parties` in 45 European reports;
+    # - after a tag naming the metric: E02643 labels its gross trading volume 売上高 (¥923 bn,
+    #   `TotalTradingTransactionsIFRS`) beside 外部顧客からの収益 (¥739 bn, `RevenueIFRS`), which
+    #   the label rule does not read; and 529900NN7SOJ5QG82X67's 2024 regions had matched its
+    #   current assets.
+    # BOTH ONLY BETWEEN LINES ON A FIGURE THE FILING STATES: between lines adding up only through
+    # their adjustments, the table's order stands. AFRY's `Försäljning till externa kunder` comes
+    # before `Nettoomsättning`, its segments' sales with the internal ones, and the label served
+    # the gross line. AND THE LABEL ONLY WHERE IT NAMES EXTERNAL REVENUE: Japan's rule reads
+    # 外部顧客への売上高, while Europe's also reads totals (`Nettoomsättning`, `Totale ricavi`),
+    # often the line before eliminations, so there it decides nothing. Ranked, it served
+    # 8156002878BDF0EE4348's `Totale ricavi` with its eliminations placed as a member (the gate,
+    # 2026-12-13).
     chosen: dict[tuple[str, str | None, str | None], _Match] = {}
     beaten: list[_Match] = []
+    external_label = not vocabulary.spaced
+
+    def rank(m: _Match) -> tuple[bool, bool, bool, bool]:
+        stated = not m.derived
+        return (
+            m.reconciles,
+            stated,
+            stated and own(m.anchor, m.metric),
+            stated and external_label and m.labelled,
+        )
+
     for m in matched:
         key = (m.metric, m.anchor.end or m.anchor.instant, m.anchor.start)
         prior = chosen.get(key)
-        if prior is None or (m.reconciles, not m.derived) > (prior.reconciles, not prior.derived):
+        if prior is None or rank(m) > rank(prior):
             if prior is not None:
                 beaten.append(prior)
             chosen[key] = m

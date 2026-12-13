@@ -1362,8 +1362,11 @@ def _without_restated_totals(
 
 #: An elimination row: `内部抵消`, `内部抵销数`, `合并抵消`, `分部间抵销`, `公司内抵销`.
 _ELIMINATION = re.compile(r"抵[消销]")
-#: What a total net of the eliminations is named before its `小计`/`合计`: `抵销后小计`.
-_NET = re.compile(r"抵[消销]后")
+#: What a total net of the eliminations is named before its `小计`/`合计`: `抵销后小计`, and
+#: `抵消合计` with no `后` (600395, 盘江股份, FY2014, after `合计` and `内部抵消`). Matched whole
+#: and only before a total's word, so an elimination row named `抵消` alone stays a row: 25 of the
+#: 26 such members across the gate were real eliminations (2026-12-13).
+_NET = re.compile(r"抵[消销]后?")
 
 
 def _near(total: float, value: float) -> bool:

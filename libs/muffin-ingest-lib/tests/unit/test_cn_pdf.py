@@ -735,6 +735,26 @@ def test_a_total_named_for_the_eliminations_above_it_is_the_net_total(net: str) 
     assert all(f.partition_id == 1 for f in facts)
 
 
+def test_a_net_total_named_for_its_eliminations_without_after_is_the_net_total() -> None:
+    """600395 (盘江股份) FY2014 prints its industries, `合计`, `内部抵消` and `抵消合计`, the net
+    total with no `后`. Read as a group's own row, its `抵消` sat at partition 2 with the
+    elimination, beside the real split (煤炭, 电力) at partition 1."""
+    parsed = cn_pdf.parse_segment_page(
+        _table(
+            [
+                ("煤炭", 6000.0), ("电力", 1500.0), ("合计", 7500.0),
+                ("内部抵消", 500.0), ("抵消合计", 7000.0),
+            ]
+        )
+    )  # fmt: skip
+    assert [r.revenue for r in parsed if r.stated_total] == [7000.0]
+    rows = [(r.name, r.revenue) for r in parsed if not r.stated_total]
+    assert rows == [("煤炭", 6000.0), ("电力", 1500.0), ("内部抵消", -500.0)]
+    facts = [f for f in cn_pdf.facts_from_rows(parsed, "2014-12-31") if f.metric_code == "revenue"]
+    assert {f.reconciled_to for f in facts} == {7000.0}
+    assert all(f.partition_id == 1 for f in facts)
+
+
 @pytest.mark.parametrize(
     ("elimination", "total"),
     [

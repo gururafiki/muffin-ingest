@@ -1054,6 +1054,47 @@ def test_a_line_reconciling_on_its_own_figures_is_served_before_one_through_its_
     }
 
 
+def test_a_labelled_total_through_its_adjustments_does_not_beat_external_sales_on_their_own() -> (
+    None
+):
+    """213800ED5AN2J56N6Z02 (2025) prints `Net sales to third-parties`, which adds up to the tagged
+    revenue, above `Total net sales`, which is labelled revenue and adds up only with its
+    eliminations. A labelled line wins only among lines that reconcile alike: ranked first, it
+    served the gross line in 45 reports (the gate, 2026-12-13)."""
+    rows = [["", "Americas", "EMEA", "Eliminations", "Total"],
+            ["Net sales to third-parties", "58", "42", "-", "100"],
+            ["Intersegment net sales", "2", "3", "(5)", "-"],
+            ["Total net sales", "60", "45", "(5)", "100"]]  # fmt: skip
+    read = _nordic(_table(rows, before="Operating segments"), _flow("Revenue", 100e6))
+    assert {f.member_code: f.value for f in read.facts if f.partition_id} == {
+        "x:Americas": 58e6, "x:EMEA": 42e6}  # fmt: skip
+
+
+def test_between_lines_adding_up_only_through_their_adjustments_the_table_s_order_stands() -> None:
+    """AFRY (2023) prints its sales to external customers, then `Nettoomsättning`, its segments'
+    sales with the internal ones; each adds up to the tagged revenue only with its own adjustment
+    column. The label preferred the second, the gross line (the gate, 2026-12-13)."""
+    rows = [["", "Energy", "Industry", "Eliminations", "Total"],
+            ["Sales to external customers", "58", "44", "(2)", "100"],
+            ["Net sales", "60", "45", "(5)", "100"]]  # fmt: skip
+    read = _nordic(_table(rows, before="Operating segments"), _flow("Revenue", 100e6))
+    assert {f.member_code: f.value for f in read.facts if f.partition_id} == {
+        "x:Energy": 58e6, "x:Industry": 44e6}  # fmt: skip
+
+
+def test_a_european_total_labelled_revenue_does_not_beat_third_party_revenue() -> None:
+    """8156002878BDF0EE4348 (2025) prints `Ricavi vs terzi`, then `Totale ricavi` with an
+    eliminations column; both add up to the tagged revenue. Europe's label rule reads the total,
+    and preferred it, so the eliminations were placed as a member (the gate, 2026-12-13)."""
+    rows = [["", "Italia", "Europa", "Elisioni", "Totale"],
+            ["Ricavi vs terzi", "40", "60", "0", "100"],
+            ["Totale ricavi", "70", "65", "(35)", "100"]]  # fmt: skip
+    read = _nordic(_table(rows, before="Settori operativi"), _flow("Revenue", 100e6))
+    # `Elisioni` is a column the vocabulary does not know, read as a member, as in the filing.
+    assert {f.member_code: f.value for f in read.facts if f.partition_id} == {
+        "x:Italia": 40e6, "x:Europa": 60e6, "x:Elisioni": 0.0}  # fmt: skip
+
+
 @pytest.mark.parametrize(
     "beaten",
     [

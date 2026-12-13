@@ -674,6 +674,62 @@ def test_a_second_revenue_line_goes_where_its_table_s_revenue_goes() -> None:
     assert _members(r, "revenue_including_intersegment") == {"二輪事業": 305e6, "四輪事業": 720e6}
 
 
+def test_a_line_labelled_revenue_is_served_before_a_product_row_equal_to_a_tag() -> None:
+    """E04329 disaggregates revenue by product within each segment, and its アグリ事業 row, in one
+    segment alone, equals a filer extension whose name holds `Revenue`. Both it and 外部顧客への
+    売上高 reconcile, and the first line won: three segments were served at zero (2026-12-13)."""
+    html = (
+        "<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p><table>"
+        "<tr><td></td><td>物流事業</td><td>海運事業</td><td>その他事業</td><td>計</td>"
+        "<td>調整額</td><td>連結財務諸表計上額</td></tr>"
+        "<tr><td>港湾運送事業</td><td>600</td><td>-</td><td>-</td><td>600</td><td>-</td>"
+        "<td>600</td></tr>"
+        "<tr><td>セメント船</td><td>-</td><td>370</td><td>-</td><td>370</td><td>-</td>"
+        "<td>370</td></tr>"
+        "<tr><td>アグリ事業</td><td>-</td><td>-</td><td>30</td><td>30</td><td>-</td>"
+        "<td>30</td></tr>"
+        "<tr><td>外部顧客への売上高</td><td>600</td><td>370</td><td>30</td><td>1,000</td>"
+        "<td>-</td><td>1,000</td></tr>"
+        "<tr><td>セグメント間の内部売上高</td><td>5</td><td>-</td><td>1</td><td>6</td>"
+        "<td>△6</td><td>-</td></tr>"
+        "<tr><td>計</td><td>605</td><td>370</td><td>31</td><td>1,006</td><td>△6</td>"
+        "<td>1,000</td></tr></table>"
+    )
+    product = sn.Anchor(
+        "jpcrp030000-asr_E04329-000:RevenueFromOtherBusinessOperatingRevenue",
+        30e6, "2025-04-01", "2026-03-31", None, "JPY",
+    )  # fmt: skip
+    r = _one(html, _revenue(1_000e6), product)
+    assert _members(r) == {"物流事業": 600e6, "海運事業": 370e6, "その他事業": 30e6}
+    assert _members(r, "revenue_including_intersegment") == {
+        "物流事業": 605e6, "海運事業": 370e6, "その他事業": 31e6,
+    }  # fmt: skip
+
+
+def test_a_line_on_its_metric_s_own_tag_is_served_before_a_labelled_line_on_another() -> None:
+    """E02643 (IFRS) states 外部顧客からの収益 (¥739 bn, tagged `RevenueIFRS`) above
+    売上高 (¥923 bn, tagged `TotalTradingTransactionsIFRS`, its gross trading volume). The label
+    rule reads only the second as revenue; the tag says which one is."""
+    html = (
+        "<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p><table>"
+        "<tr><td></td><td>ホームライフ事業</td><td>電力事業</td><td>計</td><td>調整額</td>"
+        "<td>連結財務諸表計上額</td></tr>"
+        "<tr><td>外部顧客からの収益</td><td>300</td><td>439</td><td>739</td><td>-</td>"
+        "<td>739</td></tr>"
+        "<tr><td>売上高</td><td>400</td><td>523</td><td>923</td><td>-</td><td>923</td></tr>"
+        "</table>"
+    )
+    revenue = sn.Anchor(
+        "jpcrp_cor:RevenueIFRSSummaryOfBusinessResults", 739e6,
+        "2025-04-01", "2026-03-31", None, "JPY",
+    )  # fmt: skip
+    volume = sn.Anchor(
+        "jpigp_cor:TotalTradingTransactionsIFRS", 923e6, "2025-04-01", "2026-03-31", None, "JPY"
+    )
+    r = _one(html, revenue, volume)
+    assert _members(r) == {"ホームライフ事業": 300e6, "電力事業": 439e6}
+
+
 def test_a_segment_table_under_honda_s_headings_has_its_kind() -> None:
     """Neither heading names 報告セグメント or 製品及びサービス, so both tables went unread: Honda's
     business lines and products, which its 20-F states to the billion, were never stored."""
