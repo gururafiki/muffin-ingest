@@ -53,21 +53,39 @@ exactly what one ask claims: the price history lane has one partition per securi
 and the company lane (`defs/companies/`, Yahoo's quoteSummary and statements) uses the same grid,
 visiting a seventh of it a day.
 
-The segment lanes (`defs/segments/`, since 2026-11-16) use one grid per regulator, keyed by the
-id that regulator files under: `sec_filer` (CIK, shared with the SEC filer lane), `cninfo_filer`
-(CNINFO's org id, ~2,173), `dart_filer` (DART's corp code, ~1,086) and `nse_filer` (NSE's symbol,
-642). Stage 1 asks a filer for its filing list and fetches each segment-bearing document not yet
-read at `market.segment_parser.version`, merging them into that filer's raw file one row group per
-document, so reading one filing never decodes the rest. Stage 2 parses each held document, retracts
-that filing's rows by accession only when the document was read, and stamps the filing. A filer is
-re-walked on a 30-day hash floor (SEC's is a sensor over its daily index); stage 1 then skips a
-filing list younger than 29 days, but still fetches the documents the stored list names that are
-behind the parser. A whole history, or a re-read after a reader fix, is drained by an operator
-backfill at priority −1: the re-read is a one-shot re-queue in muffin-deployment, sized from a gate
-over held documents (`.agents/skills/dagster-pipeline-local-test`). CNINFO's older search pages
-(reports back to 2003) are walked only when the backfill asks for them with
-`raw_cninfo_filings.history_pages`. China's annual-report PDFs are pruned to 5 GB once read. Each
-lane's queue is an asset check (`every_<regulator>_…_was_read`).
+The segment lanes read each regulator's filings into `market.security_segment`, one grid per
+regulator keyed by the id it files under (sizes as of 2026-12-13):
+
+| Regulator | Defs | Grid | Document | Reader |
+|---|---|---|---|---|
+| SEC | `defs/segments/` | `sec_filer` (CIK, shared with the SEC filer lane) | XBRL instance | dimensions (`facets/segments`) |
+| DART (Korea) | `defs/segments/` | `dart_filer` (corp code, ~1,086) | XBRL archive | dimensions |
+| NSE (India) | `defs/segments/` | `nse_filer` (symbol, 642) | XBRL instance | dimensions |
+| CNINFO (China) | `defs/segments/` | `cninfo_filer` (org id, ~2,173) | annual-report PDF | the mandated table, then the IFRS 8 note (`facets/cn_pdf`) |
+| EDINET (Japan) | `defs/edinet/` | `edinet_filer` (EDINET code, 2,898) | archive with the iXBRL instance | the note's text block, matched to the filing's tags (`facets/segment_note`) |
+| ESEF (Europe) | `defs/esef/` | `esef_filer` (LEI, 864) | xBRL-JSON from filings.xbrl.org | the same note reader, with Europe's vocabulary |
+
+- **Stage 1** asks a filer for its filing list and fetches each segment-bearing document not yet
+  read at its regulator's `market.segment_parser.version`. It merges them into the filer's raw
+  file one row group per document, so reading one filing never decodes the rest.
+- **Stage 2** parses each held document, retracts that filing's rows by accession only when the
+  document was read, and stamps the filing. A filing's rows are its own statement of itself.
+- **Every figure is kept** (since 2026-12-06): a split's members are placed in a partition when they
+  reconcile, and every other figure of a segment metric, every adjustment column and every note
+  table (as printed, in `market.segment_note_table`) is stored beside it, unplaced.
+- **Refresh.** SEC is a sensor over its daily index. EDINET discovers filings per day (its daily
+  list, `edinet_daily` at 15:40 UTC, ten days back), and its due sensor drains a history in
+  bounded waves. CNINFO, DART, NSE and ESEF walk a filer on a 30-day hash floor, and stage 1 skips
+  a filing list younger than 29 days while still fetching the documents behind the parser.
+- **A re-read** after a reader fix is a parser-version bump in muffin-deployment, applied after the
+  roll, and sized from a gate over the documents raw already holds
+  (`.agents/skills/dagster-pipeline-local-test`). CNINFO's older search pages (reports back to
+  2003) are walked only when a backfill asks with `raw_cninfo_filings.history_pages`. Raw keeps
+  every document whole, China's PDFs included, since 2026-11-26.
+- **Each lane's queue is an asset check** (`every_<regulator>_…_was_read`). For SEC and EDINET a
+  report never read is an ERROR, which Grafana alerts on, and one behind the parser a WARN while a
+  bump drains. CNINFO's, DART's, NSE's and ESEF's checks are WARN throughout, so nothing alerts on
+  their queues yet.
 
 The macro and events lanes (since 2026-11-21) follow the same rule, and their grids show it:
 
