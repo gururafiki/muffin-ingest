@@ -2630,3 +2630,18 @@ def test_a_note_marker_beside_a_name_is_not_part_of_it_in_any_table() -> None:
         TextItem("137,711,231", 245.0, 298.3, 295.0),
     ]
     assert [r.name for r in cn_pdf.parse_segment_page(items)] == ["境内", "境外"]
+
+
+def test_a_note_under_the_table_ends_it_and_is_no_part_of_the_last_name() -> None:
+    """Too short to cross the columns as prose, `注：…` under a table was joined onto the last row's
+    name (`其他地区注：2025`). It ends the table in every form; a lone marker does not."""
+    for note in ("注：2025", "注1：2"):
+        items = [*_table([("华东地区", 600.0), ("其他地区", 400.0)]), it(note, 95.5, 676.0)]
+        assert [r.name for r in cn_pdf.parse_segment_page(items)] == ["华东地区", "其他地区"]
+    items = [
+        *_table([("华东地区", 600.0)]),
+        it("注1", 120.0, 687.0),
+        it("其他地区", 95.5, 684.0),
+        TextItem("400.00", 160.0, 684.0, 245.0),
+    ]
+    assert [r.name for r in cn_pdf.parse_segment_page(items)] == ["华东地区", "其他地区"]

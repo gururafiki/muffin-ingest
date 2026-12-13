@@ -914,6 +914,11 @@ def parse_segment_page(
                 and not column(k, name_end, rev_end)
                 and any(_CJK.search(i.s) and _end(i) > name_end and i.x < cost_end for i in line)
             )
+            # A NOTE UNDER THE TABLE ends it in every form, not only a headerless one: too short to
+            # cross the columns as prose, `注：2025…` was joined onto the last row's name
+            # (`其他地区注：2025`, `商品及其他注：2、2015年度…`). A lone marker beside a name
+            # (`注`, `注1`) is no note, and a row's own cell holds its revenue.
+            or (_NOTE.match(joined) and not _NOTE_ONLY.match(joined.strip()) and not is_a_row(k))
             # In the NAME column only: a growth column's header prints `（%）` too (大同煤业 sets
             # `(%)` on a line of its own, 18 pt under its header).
             or (
