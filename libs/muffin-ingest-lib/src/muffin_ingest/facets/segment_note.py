@@ -1779,17 +1779,19 @@ def _read_lines(
     # adjustments: Mondi prints its segments' revenue before the intersegment elimination (2,251,
     # 3,964, 1,317 and (116)) above its external revenue (2,229, 3,927, 1,260), both coming to the
     # tagged €7,416 m, and the external split is the one served since the reader began (the gate,
-    # 2026-12-12). A LINE LABELLED AS ITS METRIC before one that earned it by a coincidence of
+    # 2026-12-12). THEN A LINE LABELLED AS ITS METRIC before one that earned it by a coincidence of
     # value: a filer tags a product line under an extension whose name holds `Revenue`, and a
     # table disaggregating revenue by product within each segment states that line in one segment
     # alone. E04329 served its アグリ事業 (¥230 m, an extension `RevenueFromOther…`) as its revenue
     # split, three segments at zero, above 外部顧客への売上高 (¥39,614 m); Metaplanet (E02978)
-    # served ¥14 m of bitcoin revenue above ¥8,905 m (2026-12-13).
+    # served ¥14 m of bitcoin revenue above ¥8,905 m (2026-12-13). THE LABEL COMES AFTER THE
+    # ADJUSTMENTS, never before: ranked first, `Total net sales` (labelled, adding up only with its
+    # eliminations) beat `Net sales to third-parties` in 45 European reports (the gate, 2026-12-13).
     chosen: dict[tuple[str, str | None, str | None], _Match] = {}
     beaten: list[_Match] = []
 
     def rank(m: _Match) -> tuple[bool, bool, bool]:
-        return (m.reconciles, m.labelled, not m.derived)
+        return (m.reconciles, not m.derived, m.labelled)
 
     for m in matched:
         key = (m.metric, m.anchor.end or m.anchor.instant, m.anchor.start)
