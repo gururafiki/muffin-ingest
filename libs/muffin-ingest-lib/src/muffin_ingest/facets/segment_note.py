@@ -1783,7 +1783,7 @@ def _read_lines(
     # value: a filer tags a product line under an extension whose name holds `Revenue`, and a
     # table disaggregating revenue by product within each segment states that line in one segment
     # alone. E04329 served its アグリ事業 (¥230 m, an extension `RevenueFromOther…`) as its revenue
-    # split, three segments at zero, above 外部顧客への売上高 (¥39,614 m); Metaplanet (E02978)
+    # split, three segments at zero, above 外部顧客への売上高 (¥39,614 m); E02978
     # served ¥14 m of bitcoin revenue above ¥8,905 m (2026-12-13). THE LABEL COMES LAST:
     # - after the adjustments: ranked first, `Total net sales` (labelled, adding up only with its
     #   eliminations) beat `Net sales to third-parties` in 45 European reports;
