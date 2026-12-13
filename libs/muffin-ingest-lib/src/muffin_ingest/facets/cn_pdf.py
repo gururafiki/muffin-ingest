@@ -1685,14 +1685,26 @@ def facts_from_rows(
     # stated, the total most tables agree on, the largest of those, else the largest.
     if partial_lists:
         stating = {r.axis for r in rows if r.stated_total}
-        # A TOTAL STATED NET OF AN ELIMINATION IS THE COMPANY'S REVENUE, so no table that states
-        # none can claim a larger one: whatever it sums to is gross, and listing only the lines
-        # above 10%, it is partial too. 600127 (金健米业) FY2006 states its regions' `抵销后合计`
-        # 832,842,551.88 under `内部抵销`, and its `10%以上` product list sums to 1,026.84 m. As
-        # the largest, that sum became the target, and the partial list was served as whole.
+        # A TOTAL STATED NET OF AN ELIMINATION IS THE COMPANY'S REVENUE, so a table stating none
+        # may claim more only as the GROSS figure that total was netted from: 600330 (天通股份)
+        # FY2005's industries sum to 640,405,446.07, its regions before `抵销` exactly. Any other
+        # sum above the net total is a list the reader cannot place. 600127 (金健米业) FY2006
+        # states its regions' `抵销后合计` 832,842,551.88 under `内部抵销`, and its `10%以上`
+        # product list sums to 1,026.84 m against a gross of 1,123.23 m. As the largest
+        # candidate, that sum became the target, and the partial list was served as whole.
         netted = stating & {r.axis for r in rows if r.revenue < 0 and _ELIMINATION.search(r.name)}
+        grosses = [
+            _add_in_order(
+                r.revenue
+                for r in by_axis.get(axis, [])
+                if not (r.revenue < 0 and _ELIMINATION.search(r.name))
+            )
+            for axis in netted
+        ]
         candidates = stated + [
-            t for axis, t in zip(by_axis, totals, strict=True) if axis not in stating and not netted
+            t
+            for axis, t in zip(by_axis, totals, strict=True)
+            if axis not in stating and (not netted or any(_near(g, t) for g in grosses))
         ]
         target = max(candidates) if candidates else 0.0
     elif stated:

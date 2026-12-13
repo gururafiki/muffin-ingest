@@ -676,6 +676,28 @@ def test_no_partial_list_claims_more_than_a_total_stated_net_of_its_eliminations
     placed = {f.member_code for f in facts if f.partition_id}
     assert placed == {f"cninfo:{r.name}" for r in regions if not r.stated_total}
     assert {f.reconciled_to for f in facts} == {832842551.88}
+    # A table stating none may still claim the GROSS figure the net total was netted from: 600330
+    # (天通股份) FY2005's industries sum to its regions before `抵销`, and both are placed.
+    regions_600330 = [
+        row("cninfo:分地区", "内销", 329791762.29, None),
+        row("cninfo:分地区", "外销", 310613683.78, None),
+        row("cninfo:分地区", "抵销", -2450126.61, None),
+        row("cninfo:分地区", "合计", 637955319.46, None, stated_total=True),
+    ]
+    industries_600330 = [
+        row("cninfo:分行业", "开关电源磁性材", 343516214.76, None),
+        row("cninfo:分行业", "其他", 296889231.31, None),
+    ]
+    both = cn_pdf.facts_from_rows(
+        [*regions_600330, *industries_600330], "2005-12-31", partial_lists=True
+    )
+    assert {f.member_code for f in both if f.partition_id} == {
+        "cninfo:内销",
+        "cninfo:外销",
+        "cninfo:开关电源磁性材",
+        "cninfo:其他",
+    }
+    assert {f.reconciled_to for f in both} == {640405446.07}
     # With no elimination, the largest candidate still wins, as before: a total stated with no
     # elimination may be a partial list's own 合计, smaller than a fuller list stating none.
     plain = cn_pdf.facts_from_rows(
