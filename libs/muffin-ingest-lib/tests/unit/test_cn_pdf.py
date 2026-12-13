@@ -1122,12 +1122,12 @@ def test_a_table_s_unit_sets_how_far_its_parts_may_round() -> None:
     yuan short, within the rounding of three figures printed to 0.01 万元."""
     items = [
         TextItem("单位：万元", 400.0, 760.0, 450.0),
-        *_table([("合并", 3.00), ("甲", 1.00), ("乙", 1.99)]),
+        *_table([("国内", 3.00), ("甲", 1.00), ("乙", 1.99)]),
     ]
     assert [(r.name, r.parent) for r in segments(items)] == [
-        ("合并", None),
-        ("甲", "合并"),
-        ("乙", "合并"),
+        ("国内", None),
+        ("甲", "国内"),
+        ("乙", "国内"),
     ]
 
 
@@ -2572,8 +2572,11 @@ def test_a_total_ending_in_a_colon_is_a_total_not_a_fifth_product() -> None:
 
 def test_the_company_s_revenue_alone_is_no_split_but_main_and_other_business_are() -> None:
     """北京华联 (000882) FY2020 lists only `营业收入` under 分产品 and 分地区: a total, read as a
-    one-member split. `主营业务收入` beside `其他业务收入` is a real split of revenue, and stays."""
-    for name in ("营业收入", "营业总收入", "营业收入："):
+    one-member split. So are the other names filers give the consolidated figure. `主营业务收入`
+    beside `其他业务收入` is a real split of revenue, and stays."""
+    totals = ["营业收入", "营业总收入", "营业收入：", "合并", "合并数", "合计数", "合计额"]
+    totals.append("抵消后")
+    for name in totals:
         parsed = cn_pdf.parse_segment_page(_table([(name, 889808086.40)]))
         assert [r.name for r in parsed if not r.stated_total] == []
         assert cn_pdf.facts_from_rows(parsed, "2020-12-31") == []

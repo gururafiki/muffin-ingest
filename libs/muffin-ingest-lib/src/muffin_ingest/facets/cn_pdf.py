@@ -98,8 +98,12 @@ _SCALE = {
 #: named the company's revenue alone (`营业收入`, `营业总收入`) is a total, never a part of it:
 #: 北京华联 (000882) FY2020 states no product or region split, only `营业收入` under 分产品 and
 #: 分地区, which read as one-member splits. `主营业务收入` is no total: printed beside
-#: `其他业务收入`, the two are a real split of revenue.
-_TOTAL = re.compile(r"(合计|小计|总计)\s*[:：]?$|^营业总?收入\s*[:：]?$")
+#: `其他业务收入`, the two are a real split of revenue. The other spellings a filer gives its total,
+#: each found as a one-member split equal to its target (measured 2026-12-13 over every placed
+#: CNINFO split): `合并` 12, `合计数` 5, `合并数` 2, `合计额` 1, and `抵消后`.
+_TOTAL = re.compile(
+    r"(合计|小计|总计)[数额]?\s*[:：]?$|^(?:营业总?收入|合并数?|抵[消销]后)\s*[:：]?$"
+)
 #: A row that is part of the row above it (`其中：自产金`), and one deducted (`减：内部抵销数`).
 #: A deduction's `减：` is where its name starts wherever it falls: 江苏凤凰 sets a cost-only
 #: line, `合同履约成本`, in the cell above `减：合并抵消数`, and the name read
