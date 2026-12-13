@@ -82,83 +82,109 @@ class Form4Run(dg.Config):
     # behaviour: on 2026-11-12 for Veterans Day, and three days running after Christmas and New
     # Year's Day, which both fall on a Friday in 2026.
     output_required=False,
+    # ZSTD: the full index is ~36 MB of text by a quarter's end, stored under each day it covers.
+    metadata={"compression": "zstd"},
     description=(
-        "SEC's daily form index, one file a day, kept whole; a holiday keeps the quarter listing "
-        "that proves it."
+        "SEC's quarterly full index, kept whole under each day it shows complete; a holiday keeps "
+        "the full index that proves it."
     ),
 )
 def raw_sec_daily_index(context: AssetExecutionContext) -> Iterator[dg.Output[Any]]:
-    """Each day's `form.<yyyymmdd>.idx`, decided from the quarter's listing before it is asked for.
+    """Each business day's filings, read from the quarter's full index.
 
-    A DAY WITH NO INDEX ANSWERS 403, NOT 404 (measured 2026-10-26: Columbus Day, a Saturday, and a
-    day before publication all return S3's `AccessDenied`), which reads as SEC refusing us. So each
-    quarter's listing is asked first, once per run, and a day is requested only when the listing
-    names it (`sec_index.classify_day`):
+    SEC STOPPED PUBLISHING THE DAILY FORM INDEX ON 2026-12-07 (measured 2026-12-13): its
+    listing ends `form.<date>.idx` at 12-04, and 12-07 to 12-09 have no daily file of any kind.
+    The quarterly `full-index/<year>/QTR<n>/form.idx` holds every day, so it is asked once a
+    quarter a run (the user's decision, 2026-12-13), and a day is decided from it
+    (`sec_index.classify_day`):
       * a weekend writes the empty marker, with no request;
-      * a holiday keeps the listing, which names a later day and not this one;
+      * a day with filings, before the index's `Last Data Received`, keeps the full index;
+      * a holiday keeps it too: it shows later days and not this one;
       * a day not yet published ends the run claiming nothing: no day in the run is materialised,
         the day's Form 4 steps are skipped, an observation records that it was asked, and the
         schedule asks again the next day (it re-asks every day of the lookback not held).
+
+    Readers take a day's lines with `sec_index.lines_of`, never the whole body.
     """
     days = sorted(date.fromisoformat(k) for k in context.partition_keys)
     run_id = context.run.run_id
     stats: Counter[str] = Counter()
-    listings: dict[tuple[int, int], tuple[dict[str, Any], set[date]]] = {}
+    fulls: dict[tuple[int, int], tuple[dict[str, Any] | None, set[date]]] = {}
 
-    def listing(day: date) -> tuple[dict[str, Any], set[date]]:
+    def quarter_begun(year: int, quarter: int) -> bool:
+        stats["calls"] += 1
+        try:
+            answer = sec_edgar.fetch(sec_edgar.full_index_year_url(year), provider="sec")
+        except sec_edgar.SecRefused as exc:
+            if exc.status == 403:  # the year's directory does not exist yet
+                return False
+            raise
+        if answer.status != 200:
+            return False
+        names = {str(i.get("name")) for i in json.loads(answer.document.body)["directory"]["item"]}
+        return f"QTR{quarter}" in names
+
+    def full(day: date) -> tuple[dict[str, Any] | None, set[date]]:
+        """The quarter's full index row and its complete days, or (None, empty) for a quarter
+        SEC has not begun."""
         key = (day.year, (day.month - 1) // 3 + 1)
-        if key not in listings:
-            answer = sec_edgar.fetch(sec_edgar.quarter_listing_url(day), provider="sec")
-            stats["calls"] += 1
-            if answer.status != 200:
-                raise dg.Failure(f"SEC has no listing for {key[0]}q{key[1]} (HTTP {answer.status})")
-            [row] = sec_index.raw_rows(
-                answer.document, kind="quarter_listing", http_status=answer.status, run_id=run_id
-            )
-            listings[key] = (row, sec_index.listing_days(answer.document.body))
-        return listings[key]
+        if key in fulls:
+            return fulls[key]
+        stats["calls"] += 1
+        try:
+            answer = sec_edgar.fetch(sec_edgar.full_index_url(day), provider="sec")
+        except sec_edgar.SecRefused as exc:
+            # A QUARTER NOT BEGUN ANSWERS S3'S 403, and so would SEC refusing us. The year's
+            # listing tells them apart: it names the quarters that exist.
+            if exc.status == 403 and not quarter_begun(*key):
+                fulls[key] = (None, set())
+                return fulls[key]
+            raise
+        if answer.status == 404 and not quarter_begun(*key):
+            fulls[key] = (None, set())
+            return fulls[key]
+        if answer.status != 200:
+            raise dg.Failure(f"SEC's full index for {key[0]}q{key[1]} answered {answer.status}")
+        body = answer.document.body
+        # Read whole once here, so a body that is not an index fails the run rather than reading
+        # later as a day on which nobody filed.
+        lines = sec_index.parse(body)
+        stats["bytes"] += len(body)
+        [row] = sec_index.raw_rows(
+            answer.document, kind="full_index", http_status=answer.status, run_id=run_id
+        )
+        fulls[key] = (row, sec_index.complete_days(lines, sec_index.last_received(body)))
+        return fulls[key]
 
     rows: list[dict[str, Any]] = []
-    # PLACEMENT IS NOT STORAGE: a row's day chooses its file and is never written into it. A
-    # holiday's evidence is the quarter's listing, whose body names no single day.
+    # PLACEMENT IS NOT STORAGE: a row's day chooses its file and is never written into it. One body
+    # is placed under every day of its quarter in the run, as a copy of the row (the bytes shared).
     placed: dict[int, str] = {}
     unpublished: list[date] = []
     for day in days:
         if day.weekday() >= 5:
             stats["index_weekend"] += 1
             continue
-        row, listed = listing(day)
-        evidence = set(listed)
-        # THE LAST BUSINESS DAY OF A QUARTER is proven a holiday only by the next quarter's listing
+        row, evidence = full(day)
+        evidence = set(evidence)
+        # THE LAST BUSINESS DAY OF A QUARTER is proven a holiday only by the next quarter's index
         # (an observed New Year's Day falls on 31 December), once that quarter has begun.
         following = _next_quarter_start(day)
-        if day not in listed and not any(d > day for d in listed) and following <= _today():
-            _, later = listing(following)
+        if day not in evidence and not any(d > day for d in evidence) and following <= _today():
+            _, later = full(following)
             evidence |= later
         state = sec_index.classify_day(day, evidence)
         stats[f"index_{state}"] += 1
-        if state == "holiday":
-            evidence_row = dict(row)
-            rows.append(evidence_row)
-            placed[id(evidence_row)] = day.isoformat()
-        elif state == "not_published":
+        if state in ("published", "holiday") and row is not None:
+            kept = dict(row)
+            rows.append(kept)
+            placed[id(kept)] = day.isoformat()
+        elif state in ("published", "holiday"):
+            # Proven by the next quarter's index while this quarter's does not exist: impossible
+            # unless SEC removed it, and never read as a day on which nobody filed.
+            raise dg.Failure(f"{day} is {state} but its quarter has no full index")
+        else:
             unpublished.append(day)
-        elif state == "published":
-            answer = sec_edgar.fetch(sec_edgar.daily_index_url(day), provider="sec")
-            stats["calls"] += 1
-            if answer.status != 200:
-                raise dg.Failure(
-                    f"SEC's listing names {day} but its index answered HTTP {answer.status}"
-                )
-            # Read once here, so a body that is not an index fails the run rather than reading
-            # later as a day on which nobody filed.
-            sec_index.parse(answer.document.body)
-            stats["bytes"] += len(answer.document.body)
-            for found in sec_index.raw_rows(
-                answer.document, kind="form_index", http_status=answer.status, run_id=run_id
-            ):
-                rows.append(found)
-                placed[id(found)] = day.isoformat()
     if unpublished:
         # ALL OR NOTHING: an output covers the run's whole range, so one unpublished day leaves the
         # run's other days unclaimed too. The schedule asks one day a run, so this costs a backfill
@@ -177,7 +203,7 @@ def raw_sec_daily_index(context: AssetExecutionContext) -> Iterator[dg.Output[An
         return
     yield dg.Output(
         partitioned.by_partition(context, rows, key=lambda r: placed[id(r)]),
-        metadata={"days": len(days), "listings": len(listings), **stats},
+        metadata={"days": len(days), "full_indexes": len(fulls), **stats},
     )
 
 
@@ -231,15 +257,11 @@ def raw_sec_form4(
         context.add_output_metadata({"covered_by_dataset": True, "named": 0})
         return partitioned.Unchanged() if held_rows else []
 
-    index = [r for r in stored_index if r.get("document") == "form_index"]
     with postgres.connect() as conn:
         ciks = set(insider.tracked_issuers(conn))
     named: dict[str, sec_index.IndexLine] = {}
-    for found in index:
-        for line in sec_index.named(
-            sec_index.parse(bytes(found["body"])), ciks, insider.FORM4_FORMS
-        ):
-            named.setdefault(line.accession, line)
+    for line in sec_index.named(sec_index.lines_of(stored_index, day), ciks, insider.FORM4_FORMS):
+        named.setdefault(line.accession, line)
     held = {str(r["accession"]) for r in held_rows}
 
     stats: Counter[str] = Counter()

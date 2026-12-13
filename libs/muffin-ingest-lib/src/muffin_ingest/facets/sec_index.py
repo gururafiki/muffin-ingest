@@ -16,27 +16,42 @@ THREE FACTS MEASURED 2026-10-26 SHAPE THIS MODULE:
     are runs of two or more spaces, and the last three fields (CIK, date, path) are anchored right.
   * A DAY'S INDEX NAMES FILINGS DATED WEEKS EARLIER (late dissemination: 20251223 in the
     2026-10-19 file). `filed` is SEC's date; which index named it is the caller's partition key.
+
+SEC STOPPED PUBLISHING THE DAILY FORM INDEX ON 2026-12-07 (measured 2026-12-13). Its Q4 listing ends
+`form.<date>.idx` at 12-04. 12-10 and 12-11 have only `company.<date>.idx` and a new
+`index.<date>.json`, and 12-07 to 12-09 have no daily file of any kind. So the lane reads the
+QUARTERLY FULL INDEX instead (the user's decision, 2026-12-13): `full-index/<year>/QTR<n>/form.idx`,
+the same layout with `yyyy-mm-dd` dates, holding every day of the quarter (~230,000 lines by its
+end). A day of it is the lines filed that day (`lines_of`). That files a late-disseminated filing
+under its filing date rather than the day SEC disseminated it, so one dated a day already collected
+is not read; for Form 4 the quarter's insider data set replaces those rows later. A daily index
+stored before the change is read exactly as before.
 """
 
 from __future__ import annotations
 
 import json
 import re
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any, Literal
 
 from muffin_ingest.providers.documents import Document
 
-#: What stage 1 adds to a stored body: which document it is (`form_index` or `quarter_listing`) and
-#: the status SEC answered with. Both are needed to read the file back and neither is in the body.
+#: What stage 1 adds to a stored body: which document it is (`full_index`; `form_index` and
+#: `quarter_listing` before 2026-12-13) and the status SEC answered with. Both are needed to read
+#: the file back and neither is in the body.
 CONTEXT_COLUMNS = frozenset({"document", "http_status"})
 
-Kind = Literal["form_index", "quarter_listing"]
+Kind = Literal["full_index", "form_index", "quarter_listing"]
+#: The documents whose lines name filings. A quarter listing names days, not filings.
+INDEX_KINDS = frozenset({"full_index", "form_index"})
 DayState = Literal["weekend", "published", "holiday", "not_published"]
 
-_LINE = re.compile(r"^(\S.*?)\s{2,}(.*\S)\s+(\d+)\s+(\d{8})\s+(\S+)\s*$")
+#: A daily index dates a filing `20261023`, the quarterly full index `2026-10-23`.
+_LINE = re.compile(r"^(\S.*?)\s{2,}(.*\S)\s+(\d+)\s+(\d{8}|\d{4}-\d\d-\d\d)\s+(\S+)\s*$")
+_RECEIVED = re.compile(r"^Last Data Received:\s+(.+?)\s*$", re.MULTILINE)
 _LISTED = re.compile(r"^form\.(\d{8})\.idx$")
 
 
@@ -65,37 +80,75 @@ def raw_rows(
     return [{**document.as_row(run_id), "document": kind, "http_status": http_status}]
 
 
-def parse(body: bytes) -> list[IndexLine]:
-    """Every filing line of one `form.<yyyymmdd>.idx`, in file order.
+def parse(body: bytes, filed: date | None = None) -> list[IndexLine]:
+    """Every filing line of a daily `form.<yyyymmdd>.idx` or a quarterly full `form.idx`, in file
+    order; with `filed`, only the lines filed that day.
 
     A body with no dashed separator, or a line that does not parse, raises: an index read as empty
-    would look exactly like a day on which nobody filed.
+    would look exactly like a day on which nobody filed. With `filed`, a line naming neither of the
+    day's spellings is passed over unread (stage 1 parsed the whole body before storing it).
     """
     text = body.decode("latin-1")
     lines = text.splitlines()
+    tokens = (f" {filed.isoformat()} ", f" {filed:%Y%m%d} ") if filed is not None else ()
     try:
         start = next(i for i, line in enumerate(lines) if line.startswith("-----"))
     except StopIteration:
         raise IndexUnreadable("no separator line: not a daily form index") from None
     out: list[IndexLine] = []
     for number, line in enumerate(lines[start + 1 :], start=start + 2):
-        if not line.strip():
+        if not line.strip() or (tokens and not any(t in line for t in tokens)):
             continue
         match = _LINE.match(line)
         if match is None:
             raise IndexUnreadable(f"line {number} does not parse: {line[:120]!r}")
-        form, company, cik, filed, path = match.groups()
-        out.append(
-            IndexLine(
-                form=form,
-                company=company,
-                cik=int(cik),
-                filed=datetime.strptime(filed, "%Y%m%d").date(),
-                path=path,
-            )
-        )
-    if not out:
+        form, company, cik, when, path = match.groups()
+        line_filed = _date(when)
+        if filed is not None and line_filed != filed:
+            continue
+        out.append(IndexLine(form=form, company=company, cik=int(cik), filed=line_filed, path=path))
+    if not out and filed is None:
         raise IndexUnreadable("no filing lines: SEC publishes an index only for a business day")
+    return out
+
+
+def _date(text: str) -> date:
+    return datetime.strptime(text, "%Y-%m-%d" if "-" in text else "%Y%m%d").date()
+
+
+def last_received(body: bytes) -> date:
+    """The full index's `Last Data Received` date. Its filings run to the business day before it:
+    the file of 2026-12-12 08:52 GMT reads `December 12, 2026` over filings through 12-11. Raises
+    rather than guessing, because it decides which days are complete."""
+    found = _RECEIVED.search(body[:2048].decode("latin-1"))
+    if found is None:
+        raise IndexUnreadable("no `Last Data Received` line: not a full index")
+    for spelling in ("%B %d, %Y", "%b %d, %Y"):
+        try:
+            return datetime.strptime(found.group(1), spelling).date()
+        except ValueError:
+            continue
+    raise IndexUnreadable(f"`Last Data Received` is not a date: {found.group(1)!r}")
+
+
+def complete_days(lines: Iterable[IndexLine], received: date) -> set[date]:
+    """The days the full index holds filings for, BEFORE its `Last Data Received` date: a day SEC
+    is still disseminating is never read as complete, since a partition claimed once is not asked
+    again. This set is `classify_day`'s evidence, as a quarter listing's days were."""
+    return {line.filed for line in lines if line.filed < received}
+
+
+def lines_of(rows: Iterable[Mapping[str, Any]], day: date) -> list[IndexLine]:
+    """The filings a stored index day names: all of a daily `form_index`, and the lines of a
+    quarterly `full_index` filed that day. Every reader of the index goes through this, because a
+    full index under a day's partition holds the whole quarter."""
+    out: list[IndexLine] = []
+    for row in rows:
+        kind = row.get("document")
+        if kind == "form_index":
+            out += parse(bytes(row["body"]))
+        elif kind == "full_index":
+            out += parse(bytes(row["body"]), filed=day)
     return out
 
 
@@ -114,12 +167,13 @@ def listing_days(body: bytes) -> set[date]:
 
 
 def classify_day(day: date, listed: Collection[date]) -> DayState:
-    """What SEC published for `day`, decided without asking for the day itself.
+    """What SEC published for `day`.
 
-    `listed` is every day the relevant listings name: the day's quarter, and the next quarter's too
-    when the day is the quarter's last business day (an observed New Year's Day falls on 31
-    December). A weekday absent from the listing is a holiday once a LATER day is listed, and not
-    yet published until then.
+    `listed` is every day the evidence names: the full index's `complete_days` for the day's
+    quarter, and the next quarter's too when the day is the quarter's last business day (an
+    observed New Year's Day falls on 31 December). A weekday absent from it is a holiday once a
+    LATER day is there, and not yet published until then. (Before 2026-12-13 the evidence was the
+    daily index's quarter listing.)
     """
     if day.weekday() >= 5:
         return "weekend"

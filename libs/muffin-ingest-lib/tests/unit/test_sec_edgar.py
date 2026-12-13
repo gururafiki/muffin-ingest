@@ -167,12 +167,12 @@ def test_urls_name_each_document_on_its_host() -> None:
         == "https://data.sec.gov/submissions/CIK0000043920-submissions-001.json"
     )
     assert (
-        sec_edgar.daily_index_url(date(2026, 10, 23))
-        == "https://www.sec.gov/Archives/edgar/daily-index/2026/QTR4/form.20261023.idx"
+        sec_edgar.full_index_url(date(2026, 10, 23))
+        == "https://www.sec.gov/Archives/edgar/full-index/2026/QTR4/form.idx"
     )
     assert (
-        sec_edgar.quarter_listing_url(date(2026, 4, 1))
-        == "https://www.sec.gov/Archives/edgar/daily-index/2026/QTR2/index.json"
+        sec_edgar.full_index_year_url(2027)
+        == "https://www.sec.gov/Archives/edgar/full-index/2027/index.json"
     )
     assert (
         sec_edgar.filing_text_url(320193, "0001140361-26-038022")
@@ -190,7 +190,7 @@ def test_through_the_cache_each_document_uses_its_hosts_location(
     """`sec-data` proxies to data.sec.gov and `sec` to www.sec.gov; swapping them is a 404."""
     monkeypatch.setenv("HTTP_CACHE_URL", "http://http-cache:8080")
     assert sec_edgar.companyfacts_url(1).startswith("http://http-cache:8080/sec-data/")
-    assert sec_edgar.daily_index_url(date(2026, 10, 23)).startswith(
+    assert sec_edgar.full_index_url(date(2026, 10, 23)).startswith(
         "http://http-cache:8080/sec/Archives/"
     )
 

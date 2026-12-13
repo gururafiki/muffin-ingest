@@ -223,7 +223,7 @@ def new_sec_filers(context: dg.SensorEvaluationContext, postgres: Postgres) -> d
 
 def filers_due(
     day: date,
-    index_bodies: Sequence[bytes],
+    index_lines: Sequence[sec_index.IndexLine],
     grid: Sequence[str],
     ciks: Sequence[int],
     forms: dict[str, sec_filings.Form],
@@ -240,11 +240,10 @@ def filers_due(
     tracked = set(ciks)
     filed_sub: dict[str, str] = {}
     filed_facts: dict[str, str] = {}
-    for body in index_bodies:
-        for line in sec_index.named(sec_index.parse(body), tracked, kept):
-            filed_sub[cik_key(line.cik)] = day.isoformat()
-            if line.form in facts_forms:
-                filed_facts[cik_key(line.cik)] = day.isoformat()
+    for line in sec_index.named(index_lines, tracked, kept):
+        filed_sub[cik_key(line.cik)] = day.isoformat()
+        if line.form in facts_forms:
+            filed_facts[cik_key(line.cik)] = day.isoformat()
     in_grid = set(grid)
     due = {k for k in filed_sub if k in in_grid}
     due |= {k for k in grid if on_floor(k, day) or k not in collected}
@@ -292,14 +291,10 @@ def sec_filers_due(
     filed_sub: dict[str, str] = {}
     filed_facts: dict[str, str] = {}
     for day in days:
-        bodies = [
-            bytes(r["body"])
-            for r in raw_store.stored_rows_for(INDEX, day, ("document", "body"))
-            if r.get("document") == "form_index"
-        ]
-        found, sub, facts = filers_due(
-            date.fromisoformat(day), bodies, grid, ciks, forms, collected
-        )
+        when = date.fromisoformat(day)
+        stored = raw_store.stored_rows_for(INDEX, day, ("document", "body"))
+        lines = sec_index.lines_of(stored, when)
+        found, sub, facts = filers_due(when, lines, grid, ciks, forms, collected)
         due |= found
         filed_sub.update(sub)
         filed_facts.update(facts)

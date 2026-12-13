@@ -1,5 +1,6 @@
 """Helpers shared by the code location's tests."""
 
+import re
 from functools import cache
 from pathlib import Path
 
@@ -19,3 +20,23 @@ def loaded_defs() -> dg.Definitions:
     from muffin_ingest_dagster.definitions import defs
 
     return defs()
+
+
+def sec_full_index(received: str = "October 24, 2026") -> bytes:
+    """SEC's quarterly full index, in the layout of the captured `full-index_2026_QTR4_form` (its
+    own header, `Last Data Received` set to `received`), holding the 10-23 daily index's lines with
+    their dates in dashes, and its first three lines filed again on 10-13. 10-12, Columbus Day, has
+    none. Built rather than captured: the full index of October no longer exists to capture."""
+    captured = (FIXTURES / "sec" / "full-index_2026_QTR4_form.trimmed.idx").read_bytes()
+    head = captured.split(b"-----", 1)[0].decode("latin-1")
+    head = re.sub(r"(Last Data Received:\s+).*", lambda m: m.group(1) + received, head)
+    daily = (FIXTURES / "sec" / "form.20261023.trimmed.idx").read_bytes().decode("latin-1")
+    rows = daily.split("\n")
+    start = next(i for i, line in enumerate(rows) if line.startswith("-----"))
+    lines = [
+        re.sub(r"\s(\d{4})(\d\d)(\d\d)\s", lambda m: f" {m[1]}-{m[2]}-{m[3]} ", line)
+        for line in rows[start + 1 :]
+        if line.strip()
+    ]
+    on_1013 = [re.sub(r"\d{4}-\d\d-\d\d", "2026-10-13", line) for line in lines[:3]]
+    return (head + "-" * 140 + "\n" + "\n".join(on_1013 + lines) + "\n").encode("latin-1")

@@ -38,6 +38,7 @@ from muffin_ingest_dagster.defs.sec.partitions import (
 from muffin_ingest_dagster.lib import runtime
 from muffin_ingest_dagster.lib.io_managers import ParquetIOManager, RawStore
 from muffin_ingest_dagster.lib.resources import Postgres
+from tests import sec_full_index
 
 FIXTURES = Path(__file__).parents[3] / "libs" / "muffin-ingest-lib" / "tests" / "fixtures" / "sec"
 TSM_SUB = (FIXTURES / "submissions_TSM.trimmed.json").read_bytes()
@@ -76,7 +77,7 @@ FACTS = json.loads((FIXTURES / "companyfacts_trimmed.json").read_bytes())
 AAPL_FACTS = json.dumps(FACTS["AAPL"]).encode()
 TSM_FACTS = json.dumps(FACTS["TSM"]).encode()
 XBRL = json.loads((FIXTURES / "xbrl_concept.json").read_bytes())
-LISTING = (FIXTURES / "daily_index_2026_QTR4_listing.json").read_bytes()
+FULL = sec_full_index()
 INDEX_1023 = (FIXTURES / "form.20261023.trimmed.idx").read_bytes()
 
 AAPL, TSM, ABSENT = 320193, 1046179, 99
@@ -695,7 +696,7 @@ def test_an_index_day_makes_its_filers_and_floor_and_never_collected_due() -> No
     day = date(2026, 10, 23)
     due, sub, facts = sec_automation.filers_due(
         day,
-        [INDEX_1023],
+        sec_index.parse(INDEX_1023),
         grid,
         [AMEX, FLOWERS, NETWORK, AAPL, TSM],
         forms,
@@ -714,8 +715,7 @@ def test_the_due_sensor_requests_each_chunk_holding_a_due_filer_once(
     """Chunks are aligned to grid positions, so a filer due twice in a chunk is one run, and the
     run's config names when each of its filers filed."""
     instance = dg.DagsterInstance.ephemeral()
-    sec.answers[sec_edgar.quarter_listing_url(date(2026, 10, 23))] = (200, LISTING)
-    sec.answers[sec_edgar.daily_index_url(date(2026, 10, 23))] = (200, INDEX_1023)
+    sec.answers[sec_edgar.full_index_url(date(2026, 10, 23))] = (200, FULL)
     resources = {
         "postgres": FakePostgres(),
         "parquet_io": ParquetIOManager(str(tmp_path)),
@@ -817,8 +817,7 @@ def test_a_filing_the_index_named_and_the_lane_never_wrote_is_named(
     tmp_path: Path, sec: Sec
 ) -> None:
     instance = dg.DagsterInstance.ephemeral()
-    sec.answers[sec_edgar.quarter_listing_url(date(2026, 10, 23))] = (200, LISTING)
-    sec.answers[sec_edgar.daily_index_url(date(2026, 10, 23))] = (200, INDEX_1023)
+    sec.answers[sec_edgar.full_index_url(date(2026, 10, 23))] = (200, FULL)
     store = RawStore(base_path=str(tmp_path))
     assert dg.materialize(
         [sec_raw.raw_sec_daily_index], instance=instance, partition_key="2026-10-23",

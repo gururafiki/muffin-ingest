@@ -14,6 +14,11 @@ from muffin_ingest.providers.documents import Document
 FIXTURES = Path(__file__).parents[1] / "fixtures" / "sec"
 INDEX = (FIXTURES / "form.20261023.trimmed.idx").read_bytes()
 LISTING = (FIXTURES / "daily_index_2026_QTR4_listing.json").read_bytes()
+#: SEC's quarterly full index of 2026-12-12 08:52 GMT, trimmed to its header, 20 lines, 5 of the
+#: overflowing `SCHEDULE 13G/A`, up to 12 lines of each of 10-12 (none: Columbus Day), 10-13, 12-04,
+#: 12-07, 12-08, 12-11 and 6 Form 4s of 12-09. Re-capture by reading
+#: `full-index/2026/QTR4/form.idx` and keeping the same selection.
+FULL = (FIXTURES / "full-index_2026_QTR4_form.trimmed.idx").read_bytes()
 _LINES = INDEX.splitlines(keepends=True)
 #: The header and its separator, and no filing line.
 HEADER_ONLY = b"".join(_LINES[: next(i for i, x in enumerate(_LINES) if x.startswith(b"---")) + 1])
@@ -97,3 +102,57 @@ def test_stage_1_adds_only_its_context_columns_and_keeps_the_bytes() -> None:
     [row] = sec_index.raw_rows(document, kind="form_index", http_status=200, run_id="r")
     assert set(row) - set(document.as_row("r")) == sec_index.CONTEXT_COLUMNS
     assert hashlib.sha256(row["body"]).hexdigest() == hashlib.sha256(INDEX).hexdigest()
+
+
+def test_the_full_index_parses_with_its_dashed_dates_and_wide_forms() -> None:
+    lines = sec_index.parse(FULL)
+    rows = FULL.splitlines()
+    after = rows[next(i for i, x in enumerate(rows) if x.startswith(b"---")) + 1 :]
+    assert len(lines) == len([x for x in after if x.strip()]) == 91
+    assert any(line.form == "SCHEDULE 13G/A" for line in lines)
+    assert {line.filed for line in lines} >= {date(2026, 12, 7), date(2026, 12, 11)}
+
+
+def test_a_day_of_the_full_index_is_its_lines_filed_that_day() -> None:
+    """SEC stopped the daily form index on 2026-12-07; the full index still holds 12-07."""
+    day = sec_index.parse(FULL, filed=date(2026, 12, 7))
+    assert day and {line.filed for line in day} == {date(2026, 12, 7)}
+    assert sec_index.parse(FULL, filed=date(2026, 10, 12)) == []  # Columbus Day: none, no raise
+    # A daily index's own spelling is found too.
+    assert sec_index.parse(INDEX, filed=date(2026, 10, 23))
+
+
+def test_a_day_is_complete_only_before_the_full_index_s_last_data_received() -> None:
+    """`December 12, 2026` over filings through 12-11: a day equal to it may still be arriving."""
+    assert sec_index.last_received(FULL) == date(2026, 12, 12)
+    lines = sec_index.parse(FULL)
+    assert date(2026, 12, 11) in sec_index.complete_days(lines, date(2026, 12, 12))
+    assert date(2026, 12, 11) not in sec_index.complete_days(lines, date(2026, 12, 11))
+    evidence = sec_index.complete_days(lines, date(2026, 12, 12))
+    assert sec_index.classify_day(date(2026, 12, 7), evidence) == "published"
+    assert sec_index.classify_day(date(2026, 10, 12), evidence) == "holiday"
+    assert sec_index.classify_day(date(2026, 12, 14), evidence) == "not_published"
+    with pytest.raises(sec_index.IndexUnreadable):
+        sec_index.last_received(INDEX.replace(b"Last Data Received", b"Last Data Sent"))
+
+
+def test_every_reader_takes_a_full_index_day_and_a_daily_index_whole() -> None:
+    """A full index under a day's partition holds the whole quarter; a reader taking it whole
+    would see every day's filings as that day's."""
+    full = {"document": "full_index", "body": FULL}
+    daily = {"document": "form_index", "body": INDEX}
+    listing = {"document": "quarter_listing", "body": LISTING}
+    got = sec_index.lines_of([full, listing], date(2026, 12, 8))
+    assert got and {line.filed for line in got} == {date(2026, 12, 8)}
+    assert len(sec_index.lines_of([daily], date(2026, 10, 23))) == 21
+
+
+def test_a_line_naming_a_day_in_its_company_is_not_filed_that_day() -> None:
+    """The day is read from the date column, not from wherever its spelling appears."""
+    line = next(x for x in FULL.splitlines() if b"  2026-12-08  " in x)
+    # Twelve of the spaces after the company name become ` 2026-12-07 `, keeping the columns.
+    end = line.index(b"  ", 17)
+    renamed = line[:end] + b" 2026-12-07 " + line[end + 12 :]
+    body = FULL.split(b"-----", 1)[0] + b"-" * 140 + b"\n" + renamed + b"\n"
+    assert [x.filed for x in sec_index.parse(body)] == [date(2026, 12, 8)]
+    assert sec_index.parse(body, filed=date(2026, 12, 7)) == []
