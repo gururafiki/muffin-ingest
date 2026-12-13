@@ -1784,14 +1784,17 @@ def _read_lines(
     # table disaggregating revenue by product within each segment states that line in one segment
     # alone. E04329 served its アグリ事業 (¥230 m, an extension `RevenueFromOther…`) as its revenue
     # split, three segments at zero, above 外部顧客への売上高 (¥39,614 m); Metaplanet (E02978)
-    # served ¥14 m of bitcoin revenue above ¥8,905 m (2026-12-13). THE LABEL COMES AFTER THE
-    # ADJUSTMENTS, never before: ranked first, `Total net sales` (labelled, adding up only with its
-    # eliminations) beat `Net sales to third-parties` in 45 European reports (the gate, 2026-12-13).
+    # served ¥14 m of bitcoin revenue above ¥8,905 m (2026-12-13). THE LABEL COMES LAST:
+    # - after the adjustments: ranked first, `Total net sales` (labelled, adding up only with its
+    #   eliminations) beat `Net sales to third-parties` in 45 European reports;
+    # - after a tag naming the metric: E02643 labels its gross trading volume 売上高 (¥923 bn,
+    #   `TotalTradingTransactionsIFRS`) beside 外部顧客からの収益 (¥739 bn, `RevenueIFRS`), which
+    #   the label rule does not read (the gate, 2026-12-13).
     chosen: dict[tuple[str, str | None, str | None], _Match] = {}
     beaten: list[_Match] = []
 
-    def rank(m: _Match) -> tuple[bool, bool, bool]:
-        return (m.reconciles, not m.derived, m.labelled)
+    def rank(m: _Match) -> tuple[bool, bool, bool, bool]:
+        return (m.reconciles, not m.derived, own(m.anchor, m.metric), m.labelled)
 
     for m in matched:
         key = (m.metric, m.anchor.end or m.anchor.instant, m.anchor.start)
