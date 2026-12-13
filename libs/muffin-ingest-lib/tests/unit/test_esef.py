@@ -373,6 +373,23 @@ def test_a_list_of_note_numbers_is_no_figure_and_casts_no_vote() -> None:
     assert sn.in_convention(table, "comma").rows[2][1:] == ["10.11.12.17", "2312", "931", "3243"]
     # Groups of three stay a figure, in either convention.
     assert sn.convention_of(sn.Table(rows=[["1.234.567"]])) == "comma"
+    # A NOTES COLUMN casts no vote however its lists are written: Aker's FY2022 `10, 11` read as
+    # `10,11` outvoted every `14,808` in the table. Its cells are left as printed.
+    notes = [["", "Notes", "Alpha", "Total"],
+             ["Revenue", "", "14,808", "15,281"],
+             ["Depreciation", "10, 11", "-1,234", "-1,240"]]  # fmt: skip
+    assert sn.convention_of(sn.Table(rows=notes)) == "point"
+    assert sn.in_convention(sn.Table(rows=notes), "comma").rows[2][1] == "10, 11"
+    # THE TAIL OF A SPLIT ENGLISH DATE is a date: Universal Music Group's `Year ended December`
+    # over `31, 2025` read as `31,2025` and turned its tables to the comma decimal.
+    dated = [["", "Note", "Alpha", "Total"],
+             ["Year ended December", "", "", ""],
+             ["31, 2025", "", "", ""],
+             ["Revenues", "", "9,456", "12,507"]]  # fmt: skip
+    assert sn.convention_of(sn.Table(rows=dated)) == "point"
+    assert sn.in_convention(sn.Table(rows=dated), "comma").rows[2][0] == "31, 2025"
+    # Outside a notes column the same cell still votes: a converted page prints `111, 0`.
+    assert sn.convention_of(sn.Table(rows=[["", "Alpha"], ["Revenue", "111, 0"]])) == "comma"
     assert sn.in_convention(sn.Table(rows=[["1.234.567"]]), "comma").rows == [["1234567"]]
 
 

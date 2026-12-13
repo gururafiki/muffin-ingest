@@ -472,6 +472,33 @@ def _note_numbers(core: str) -> bool:
     return False
 
 
+#: The tail of an English date a header split over two rows: `Year ended December` above `31, 2025`.
+#: Its spaces dropped, it reads `31,2025`, a strong vote for the comma decimal: Universal Music
+#: Group's segment tables read every figure a thousandfold small (the gate, 2026-12-13). The space
+#: is required, since `31,2025` alone may be a figure written to four decimals.
+_DATE_TAIL = re.compile(r"^(0?[1-9]|[12]\d|3[01]),\s+(19|20)\d\d$")
+
+
+def _not_a_figure(cell: str) -> bool:
+    """A cell that looks like a figure in some convention and is a date or a list of notes."""
+    core = cell.replace(" ", "")
+    return bool(_DATE.match(core) or _DATE_TAIL.match(cell.strip()) or _note_numbers(core))
+
+
+def _note_columns(table: Table) -> set[int]:
+    """The columns headed as note references (`Notes`, `Not`, `Anm`). Their cells are lists of
+    notes, never figures, however they are written: Aker's FY2022 notes column reads `10, 11`, and
+    without its space that is `10,11`, a strong vote for the comma decimal that outweighed every
+    `14,808` in the table, so each figure was read a thousandfold small (the gate, 2026-12-13). A
+    space after a mark is not the rule: a converted page prints a figure as `111, 0`."""
+    return {
+        n
+        for row in table.rows[:6]
+        for n, cell in enumerate(row)
+        if _NOTE_COLUMN.match(cell.strip())
+    }
+
+
 def convention_of(table: Table) -> str:
     """`point` (`1,234.5`: EDINET, English) or `comma` (`1.234,5`, `1 234,5`: French, Spanish,
     Swedish) for one table, decided by its own cells.
@@ -484,12 +511,13 @@ def convention_of(table: Table) -> str:
     Spaces are thousands separators in every convention, so they decide nothing."""
     strong = {"point": 0, "comma": 0}
     weak = {"point": 0, "comma": 0}
+    notes = _note_columns(table)
     for row in table.rows:
-        for cell in row:
-            core = cell.replace(" ", "")
-            if not core or not _FIGURE_ANY.match(core) or _DATE.match(core):
+        for n, cell in enumerate(row):
+            if n in notes:
                 continue
-            if _note_numbers(core):
+            core = cell.replace(" ", "")
+            if not core or not _FIGURE_ANY.match(core) or _not_a_figure(cell):
                 continue
             if "," in core and "." in core:
                 strong["comma" if core.rfind(",") > core.rfind(".") else "point"] += 1
@@ -513,15 +541,13 @@ def in_convention(table: Table, convention: str) -> Table:
     an en dash alone (an empty cell) and a date are left as they are: `31.12.2025` rewritten in
     the comma convention is the figure 31,122,025."""
 
-    def one(cell: str) -> str:
+    notes = _note_columns(table)
+
+    def one(n: int, cell: str) -> str:
+        if n in notes:
+            return cell
         core = cell.replace(" ", "")
-        if (
-            not core
-            or core in _NIL
-            or not _FIGURE_ANY.match(core)
-            or _DATE.match(core)
-            or _note_numbers(core)
-        ):
+        if not core or core in _NIL or not _FIGURE_ANY.match(core) or _not_a_figure(cell):
             return cell
         if core[0] == "\u2013" or core[:2] == "(\u2013":
             core = core.replace("\u2013", "-", 1)
@@ -530,7 +556,7 @@ def in_convention(table: Table, convention: str) -> Table:
         return core
 
     return Table(
-        rows=[[one(c) for c in row] for row in table.rows],
+        rows=[[one(n, c) for n, c in enumerate(row)] for row in table.rows],
         before=table.before,
         copies=table.copies,
         spanned=table.spanned,
