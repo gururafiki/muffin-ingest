@@ -1082,6 +1082,19 @@ def test_between_lines_adding_up_only_through_their_adjustments_the_table_s_orde
         "x:Energy": 58e6, "x:Industry": 44e6}  # fmt: skip
 
 
+def test_a_european_total_labelled_revenue_does_not_beat_third_party_revenue() -> None:
+    """8156002878BDF0EE4348 (2025) prints `Ricavi vs terzi`, then `Totale ricavi` with an
+    eliminations column; both add up to the tagged revenue. Europe's label rule reads the total,
+    and preferred it, so the eliminations were placed as a member (the gate, 2026-12-13)."""
+    rows = [["", "Italia", "Europa", "Elisioni", "Totale"],
+            ["Ricavi vs terzi", "40", "60", "0", "100"],
+            ["Totale ricavi", "70", "65", "(35)", "100"]]  # fmt: skip
+    read = _nordic(_table(rows, before="Settori operativi"), _flow("Revenue", 100e6))
+    # `Elisioni` is a column the vocabulary does not know, read as a member, as in the filing.
+    assert {f.member_code: f.value for f in read.facts if f.partition_id} == {
+        "x:Italia": 40e6, "x:Europa": 60e6, "x:Elisioni": 0.0}  # fmt: skip
+
+
 @pytest.mark.parametrize(
     "beaten",
     [

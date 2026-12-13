@@ -1794,13 +1794,23 @@ def _read_lines(
     # BOTH ONLY BETWEEN LINES ON A FIGURE THE FILING STATES: between lines adding up only through
     # their adjustments, the table's order stands. AFRY's `Försäljning till externa kunder` comes
     # before `Nettoomsättning`, its segments' sales with the internal ones, and the label served
-    # the gross line (the gate, 2026-12-13).
+    # the gross line. AND THE LABEL ONLY WHERE IT NAMES EXTERNAL REVENUE: Japan's rule reads
+    # 外部顧客への売上高, while Europe's also reads totals (`Nettoomsättning`, `Totale ricavi`),
+    # often the line before eliminations, so there it decides nothing. Ranked, it served
+    # 8156002878BDF0EE4348's `Totale ricavi` with its eliminations placed as a member (the gate,
+    # 2026-12-13).
     chosen: dict[tuple[str, str | None, str | None], _Match] = {}
     beaten: list[_Match] = []
+    external_label = not vocabulary.spaced
 
     def rank(m: _Match) -> tuple[bool, bool, bool, bool]:
         stated = not m.derived
-        return (m.reconciles, stated, stated and own(m.anchor, m.metric), stated and m.labelled)
+        return (
+            m.reconciles,
+            stated,
+            stated and own(m.anchor, m.metric),
+            stated and external_label and m.labelled,
+        )
 
     for m in matched:
         key = (m.metric, m.anchor.end or m.anchor.instant, m.anchor.start)
