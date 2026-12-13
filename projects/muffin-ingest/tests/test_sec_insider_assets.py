@@ -7,6 +7,7 @@ count the requests a run made. The database is a recording fake.
 from __future__ import annotations
 
 import io
+import json
 import zipfile
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import dagster as dg
+import pyarrow.parquet as pq
 import pytest
 from dagster._core.storage.tags import (
     ASSET_PARTITION_RANGE_END_TAG,
@@ -28,9 +30,9 @@ from muffin_ingest_dagster.defs.sec import core as sec_core
 from muffin_ingest_dagster.defs.sec import raw as sec_raw
 from muffin_ingest_dagster.lib.io_managers import ParquetIOManager, RawStore
 from muffin_ingest_dagster.lib.resources import Postgres
+from tests import sec_full_index
 
 FIXTURES = Path(__file__).parents[3] / "libs" / "muffin-ingest-lib" / "tests" / "fixtures" / "sec"
-LISTING = (FIXTURES / "daily_index_2026_QTR4_listing.json").read_bytes()
 INDEX_1023 = (FIXTURES / "form.20261023.trimmed.idx").read_bytes()
 DATASET = (FIXTURES / "insider_2026q1.trimmed.zip").read_bytes()
 AGREE, AGREE_OWNER = 917251, 1275238
@@ -71,8 +73,11 @@ def sec(monkeypatch: pytest.MonkeyPatch) -> Iterator[Sec]:
     yield fake
 
 
-def listing_url() -> str:
-    return sec_edgar.quarter_listing_url(date(2026, 10, 23))
+def full_url() -> str:
+    return sec_edgar.full_index_url(date(2026, 10, 23))
+
+
+FULL = sec_full_index()
 
 
 def form4_url(cik: int, accession: str) -> str:
@@ -179,31 +184,32 @@ def stored(tmp_path: Path, asset: str, key: str) -> list[dict[str, Any]]:
 # --- the daily index -----------------------------------------------------------------------------
 
 
-def test_a_range_asks_the_listing_once_and_each_published_day_once(
-    tmp_path: Path, sec: Sec
-) -> None:
-    """10-10 to 10-13: a weekend costs nothing, Columbus Day keeps the listing that proves it a
-    holiday, and 10-13 is the only day asked for. A day with no index answers 403, which reads as
-    SEC refusing us, so no day the listing does not name is ever requested."""
-    sec.answers[listing_url()] = (200, LISTING)
-    sec.answers[sec_edgar.daily_index_url(date(2026, 10, 13))] = (200, INDEX_1023)
+def test_a_range_asks_the_quarter_s_full_index_once(tmp_path: Path, sec: Sec) -> None:
+    """10-10 to 10-13: a weekend costs nothing, Columbus Day keeps the full index that proves it a
+    holiday (later days, none of its own), and 10-13 keeps the same body. SEC stopped the daily
+    form index on 2026-12-07, so the quarter's full index is the one request."""
+    sec.answers[full_url()] = (200, FULL)
     result = run(tmp_path, [sec_raw.raw_sec_daily_index], ["2026-10-10", "2026-10-13"])
     assert result.success
-    assert sec.calls == [listing_url(), sec_edgar.daily_index_url(date(2026, 10, 13))]
+    assert sec.calls == [full_url()]
     m = meta(result, "raw_sec_daily_index")
     assert (m["index_weekend"], m["index_holiday"], m["index_published"]) == (2, 1, 1)
 
     assert stored(tmp_path, "raw_sec_daily_index", "2026-10-10") == []
     assert stored(tmp_path, "raw_sec_daily_index", "2026-10-11") == []
     [holiday] = stored(tmp_path, "raw_sec_daily_index", "2026-10-12")
-    assert holiday["document"] == "quarter_listing" and bytes(holiday["body"]) == LISTING
+    assert holiday["document"] == "full_index" and bytes(holiday["body"]) == FULL
     [published] = stored(tmp_path, "raw_sec_daily_index", "2026-10-13")
-    assert published["document"] == "form_index" and bytes(published["body"]) == INDEX_1023
+    assert published["document"] == "full_index" and bytes(published["body"]) == FULL
+    # ZSTD: ~36 MB of text by a quarter's end, stored under each day.
+    [path] = tmp_path.rglob("raw_sec_daily_index/2026-10-13.parquet")
+    group = pq.ParquetFile(path).metadata.row_group(0)
+    assert {group.column(c).compression for c in range(group.num_columns)} == {"ZSTD"}
 
 
 def test_a_weekend_run_asks_nothing(tmp_path: Path, sec: Sec) -> None:
     """The schedule runs Saturday on Sunday and Sunday on Monday. `classify_day` names a weekend
-    too, but only after the quarter's listing is asked for, so the asset decides it first."""
+    too, but only after the quarter's full index is asked for, so the asset decides it first."""
     result = run(tmp_path, [sec_raw.raw_sec_daily_index], ["2026-10-11"])
     assert result.success
     assert sec.calls == []
@@ -214,8 +220,7 @@ def test_a_day_is_placed_by_its_partition_and_never_stored_with_it(
     tmp_path: Path, sec: Sec
 ) -> None:
     """Placement is not storage: the raw row carries the document and SEC's status, nothing else."""
-    sec.answers[listing_url()] = (200, LISTING)
-    sec.answers[sec_edgar.daily_index_url(date(2026, 10, 13))] = (200, INDEX_1023)
+    sec.answers[full_url()] = (200, FULL)
     assert run(tmp_path, [sec_raw.raw_sec_daily_index], ["2026-10-12", "2026-10-13"]).success
     for key in ("2026-10-12", "2026-10-13"):
         [row] = stored(tmp_path, "raw_sec_daily_index", key)
@@ -225,16 +230,19 @@ def test_a_day_is_placed_by_its_partition_and_never_stored_with_it(
         }  # fmt: skip
 
 
-def test_a_day_not_yet_published_ends_the_run_and_claims_nothing(tmp_path: Path, sec: Sec) -> None:
-    """The listing names nothing after 10-23, so 10-26 is not published, not a holiday.
+def test_a_day_not_yet_published_ends_the_run_and_claims_nothing(
+    tmp_path: Path, sec: Sec, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The full index holds nothing after 10-23 and was built on 10-24, so 10-26 is not
+    published, not a holiday.
 
     That is correct behaviour, and the day after every weekday holiday looks exactly like it until
     the next business day is listed (2026-11-12, for Veterans Day). A failed run fires "A Dagster
     run failed" for six hours, so the run succeeds, claims none of its days, skips the Form 4
     steps and records what it was asked.
     """
-    sec.answers[listing_url()] = (200, LISTING)
-    sec.answers[sec_edgar.daily_index_url(date(2026, 10, 23))] = (200, INDEX_1023)
+    monkeypatch.setattr(sec_raw, "_today", lambda: date(2026, 10, 27))
+    sec.answers[full_url()] = (200, FULL)
     result = run(
         tmp_path,
         [sec_raw.raw_sec_daily_index, sec_raw.raw_sec_form4],
@@ -243,7 +251,7 @@ def test_a_day_not_yet_published_ends_the_run_and_claims_nothing(tmp_path: Path,
     assert result.success
     assert not result.get_asset_materialization_events()
     assert not list(tmp_path.rglob("*.parquet"))
-    assert sec_edgar.daily_index_url(date(2026, 10, 26)) not in sec.calls
+    assert sec.calls == [full_url()]
     observed = [
         e.asset_observation_data.asset_observation
         for e in result.all_events
@@ -254,6 +262,57 @@ def test_a_day_not_yet_published_ends_the_run_and_claims_nothing(tmp_path: Path,
     ]
     skipped = {e.step_key for e in result.all_events if e.event_type_value == "STEP_SKIPPED"}
     assert skipped == {"raw_sec_form4"}
+
+
+def year_listing(*quarters: str) -> bytes:
+    items = [{"name": q, "type": "dir"} for q in quarters]
+    return json.dumps({"directory": {"item": items, "name": "full-index/2026/"}}).encode()
+
+
+def test_a_quarter_sec_has_not_begun_is_not_published_rather_than_a_refusal(
+    tmp_path: Path, sec: Sec
+) -> None:
+    """A quarter's full index answers S3's 403 until its first business day is disseminated, as
+    SEC refusing us would: New Year's Day 2027 is a Friday, so 01-04 is asked for days before QTR1
+    exists. The year's listing tells them apart. Played on 2026-10-01 (the partitions end today):
+    the listing names QTR3 only, so the day claims nothing and the run succeeds."""
+    url = sec_edgar.full_index_url(date(2026, 10, 1))
+    sec.answers[url] = sec_edgar.SecRefused(403, url)
+    sec.answers[sec_edgar.full_index_year_url(2026)] = (200, year_listing("QTR1", "QTR2", "QTR3"))
+    result = run(tmp_path, [sec_raw.raw_sec_daily_index], ["2026-10-01"])
+    assert result.success
+    assert not result.get_asset_materialization_events()
+    observed = [
+        e.asset_observation_data.asset_observation
+        for e in result.all_events
+        if e.event_type_value == "ASSET_OBSERVATION"
+    ]
+    assert [(o.partition, o.metadata["published"].value) for o in observed] == [
+        ("2026-10-01", False)
+    ]
+
+
+def test_a_403_on_a_quarter_sec_has_begun_is_a_refusal_and_fails_the_run(
+    tmp_path: Path, sec: Sec
+) -> None:
+    """Failed is not empty: once the year's listing names the quarter, a 403 is SEC refusing us."""
+    url = sec_edgar.full_index_url(date(2026, 10, 1))
+    sec.answers[url] = sec_edgar.SecRefused(403, url)
+    sec.answers[sec_edgar.full_index_year_url(2026)] = (200, year_listing("QTR3", "QTR4"))
+    result = run(tmp_path, [sec_raw.raw_sec_daily_index], ["2026-10-01"])
+    assert not result.success
+
+
+def test_a_day_s_form_4s_come_from_its_own_lines_of_the_full_index(
+    tmp_path: Path, sec: Sec
+) -> None:
+    """The full index under 10-13's partition holds the whole quarter, Agree Realty's 10-23 Form 4s
+    included. Read whole, 10-13 would ask for them as its own."""
+    collect_day(tmp_path, sec, "2026-10-13")
+    result = run(tmp_path, [sec_raw.raw_sec_form4], ["2026-10-13"])
+    assert result.success
+    assert sec.calls == []
+    assert meta(result, "raw_sec_form4")["named"] == 0
 
 
 def test_an_unpublished_day_is_asked_again_the_next_day() -> None:
@@ -276,10 +335,9 @@ def test_an_unpublished_day_is_asked_again_the_next_day() -> None:
 # --- the day's Form 4s ---------------------------------------------------------------------------
 
 
-def collect_day(tmp_path: Path, sec: Sec) -> None:
-    sec.answers[listing_url()] = (200, LISTING)
-    sec.answers[sec_edgar.daily_index_url(date(2026, 10, 23))] = (200, INDEX_1023)
-    assert run(tmp_path, [sec_raw.raw_sec_daily_index], ["2026-10-23"]).success
+def collect_day(tmp_path: Path, sec: Sec, day: str = "2026-10-23") -> None:
+    sec.answers[full_url()] = (200, FULL)
+    assert run(tmp_path, [sec_raw.raw_sec_daily_index], [day]).success
     sec.calls.clear()
 
 

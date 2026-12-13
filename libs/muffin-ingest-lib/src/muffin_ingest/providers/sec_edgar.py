@@ -318,15 +318,16 @@ def _quarter(day: date) -> int:
     return (day.month - 1) // 3 + 1
 
 
-def daily_index_url(day: date) -> str:
-    return (
-        f"{_www()}/Archives/edgar/daily-index/{day.year}/QTR{_quarter(day)}/form.{day:%Y%m%d}.idx"
-    )
+def full_index_url(day: date) -> str:
+    """The quarterly full index of `day`'s quarter: every filing of the quarter so far, by form,
+    rebuilt nightly. Read since SEC stopped publishing the daily form index on 2026-12-07."""
+    return f"{_www()}/Archives/edgar/full-index/{day.year}/QTR{_quarter(day)}/form.idx"
 
 
-def quarter_listing_url(day: date) -> str:
-    """The directory listing of a quarter's daily indexes, as JSON: which days SEC published."""
-    return f"{_www()}/Archives/edgar/daily-index/{day.year}/QTR{_quarter(day)}/index.json"
+def full_index_year_url(year: int) -> str:
+    """The directory listing of a year's full indexes, as JSON: which quarters SEC has begun. A
+    quarter not begun answers S3's 403, so this tells it from a refusal."""
+    return f"{_www()}/Archives/edgar/full-index/{year}/index.json"
 
 
 def filing_text_url(cik: int, accession: str) -> str:

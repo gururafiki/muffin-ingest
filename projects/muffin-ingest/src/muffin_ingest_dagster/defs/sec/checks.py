@@ -101,13 +101,9 @@ def form4_days_are_complete(
             DATASET, quarter_key(when.year, (when.month - 1) // 3 + 1), ("fetched_at",)
         ):
             continue
-        named: set[str] = set()
-        for row in raw_store.stored_rows_for(INDEX, day, ("document", "body")):
-            if row.get("document") == "form_index":
-                lines = sec_index.parse(bytes(row["body"]))
-                named |= {
-                    line.accession for line in sec_index.named(lines, ciks, insider.FORM4_FORMS)
-                }
+        stored = raw_store.stored_rows_for(INDEX, day, ("document", "body"))
+        lines = sec_index.lines_of(stored, when)
+        named = {line.accession for line in sec_index.named(lines, ciks, insider.FORM4_FORMS)}
         held = {str(r["accession"]) for r in raw_store.stored_rows_for(FORM4, day, ("accession",))}
         named_total += len(named)
         gap = named - held
@@ -238,11 +234,11 @@ def no_filer_is_behind_its_filings(
         kept = {code for code, form in sec_filings.forms(conn).items() if form.kept}
         named: dict[str, str] = {}
         for day in days:
-            for row in raw_store.stored_rows_for(INDEX, day, ("document", "body")):
-                if row.get("document") != "form_index":
-                    continue
-                for line in sec_index.named(sec_index.parse(bytes(row["body"])), ciks, kept):
-                    named[line.accession] = day
+            stored = raw_store.stored_rows_for(INDEX, day, ("document", "body"))
+            for line in sec_index.named(
+                sec_index.lines_of(stored, date.fromisoformat(day)), ciks, kept
+            ):
+                named[line.accession] = day
         with conn.cursor() as cur:
             cur.execute(HELD_FILINGS, (sorted(named),))
             held = {str(r[0]) for r in cur.fetchall()}
