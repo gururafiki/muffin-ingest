@@ -1070,6 +1070,18 @@ def test_a_labelled_total_through_its_adjustments_does_not_beat_external_sales_o
         "x:Americas": 58e6, "x:EMEA": 42e6}  # fmt: skip
 
 
+def test_between_lines_adding_up_only_through_their_adjustments_the_table_s_order_stands() -> None:
+    """AFRY (2023) prints its sales to external customers, then `Nettoomsättning`, its segments'
+    sales with the internal ones; each adds up to the tagged revenue only with its own adjustment
+    column. The label preferred the second, the gross line (the gate, 2026-12-13)."""
+    rows = [["", "Energy", "Industry", "Eliminations", "Total"],
+            ["Sales to external customers", "58", "44", "(2)", "100"],
+            ["Net sales", "60", "45", "(5)", "100"]]  # fmt: skip
+    read = _nordic(_table(rows, before="Operating segments"), _flow("Revenue", 100e6))
+    assert {f.member_code: f.value for f in read.facts if f.partition_id} == {
+        "x:Energy": 58e6, "x:Industry": 44e6}  # fmt: skip
+
+
 @pytest.mark.parametrize(
     "beaten",
     [

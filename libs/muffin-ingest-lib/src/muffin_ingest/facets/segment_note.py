@@ -1789,12 +1789,18 @@ def _read_lines(
     #   eliminations) beat `Net sales to third-parties` in 45 European reports;
     # - after a tag naming the metric: E02643 labels its gross trading volume 売上高 (¥923 bn,
     #   `TotalTradingTransactionsIFRS`) beside 外部顧客からの収益 (¥739 bn, `RevenueIFRS`), which
-    #   the label rule does not read (the gate, 2026-12-13).
+    #   the label rule does not read; and 529900NN7SOJ5QG82X67's 2024 regions had matched its
+    #   current assets.
+    # BOTH ONLY BETWEEN LINES ON A FIGURE THE FILING STATES: between lines adding up only through
+    # their adjustments, the table's order stands. AFRY's `Försäljning till externa kunder` comes
+    # before `Nettoomsättning`, its segments' sales with the internal ones, and the label served
+    # the gross line (the gate, 2026-12-13).
     chosen: dict[tuple[str, str | None, str | None], _Match] = {}
     beaten: list[_Match] = []
 
     def rank(m: _Match) -> tuple[bool, bool, bool, bool]:
-        return (m.reconciles, not m.derived, own(m.anchor, m.metric), m.labelled)
+        stated = not m.derived
+        return (m.reconciles, stated, stated and own(m.anchor, m.metric), stated and m.labelled)
 
     for m in matched:
         key = (m.metric, m.anchor.end or m.anchor.instant, m.anchor.start)
