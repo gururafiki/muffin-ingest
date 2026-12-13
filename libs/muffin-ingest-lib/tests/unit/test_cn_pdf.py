@@ -769,18 +769,20 @@ def test_a_named_total_above_its_parts_is_their_parent_and_parts_nest_two_deep()
     ]
 
 
-def test_a_heading_over_a_run_closed_by_its_subtotal_is_the_run_s_parent() -> None:
+@pytest.mark.parametrize("subtotal", ["小计", "小计："])
+def test_a_heading_over_a_run_closed_by_its_subtotal_is_the_run_s_parent(subtotal: str) -> None:
     """湘财 FY2025 page 17: `证券业：` and `实业：` head runs of products in bordered cells with no
-    figures, each run closed by a `小计`; both runs carry an `其他`, which flat shared one key."""
+    figures, each run closed by a `小计`; both runs carry an `其他`, which flat shared one key. A
+    subtotal may end in a colon (`_TOTAL`) and closes its run the same way."""
     lines: list[tuple[str, float | None]] = [
         ("证券业：", None),
         ("经纪业务", 1056978534.13),
         ("其他", -223282865.64),
-        ("小计", 833695668.49),
+        (subtotal, 833695668.49),
         ("实业：", None),
         ("成品油贸易", 114321697.59),
         ("其他", 12079972.38),
-        ("小计", 126401669.97),
+        (subtotal, 126401669.97),
     ]
     items = [
         it("主营业务分产品情况", 271.4, 755.0),
@@ -2545,3 +2547,83 @@ def test_what_starts_right_of_the_name_column_does_not_end_a_table(
         "华东地区",
         "其他地区",
     ]
+
+
+def test_a_total_ending_in_a_colon_is_a_total_not_a_fifth_product() -> None:
+    """伟思医疗 (688626) prints `合计：`. Read as a member, its products summed to twice the company
+    (967,742,536.28 against 483,871,268.14) and the split reconciled to that."""
+    printed = [
+        ("康复理疗设备类", 293587325.45), ("康复训练设备类", 139048436.45),
+        ("康复评定设备类", 21141236.03), ("经营及配件产品", 30094270.21),
+        ("合计：", 483871268.14),
+    ]  # fmt: skip
+    parsed = cn_pdf.parse_segment_page(_table(printed))
+    assert "合计" not in [r.name for r in parsed if not r.stated_total]
+    facts = cn_pdf.facts_from_rows(parsed, "2022-12-31")
+    assert {f.reconciled_to for f in facts} == {483871268.14}
+    assert all(f.partition_id == 1 for f in facts)
+    # A `合计：` the rows do not reach is still the total they are judged against: they are part of
+    # the company, never a split of it that reconciles to its own sum.
+    unreached = [("华东", 300.0), ("华南", 200.0), ("合计：", 600.0)]
+    parsed = cn_pdf.parse_segment_page(_table(unreached))
+    facts = cn_pdf.facts_from_rows(parsed, "2022-12-31")
+    assert {(f.reconciled_to, f.partition_id) for f in facts} == {(600.0, 0)}
+
+
+def test_the_company_s_revenue_alone_is_no_split_but_main_and_other_business_are() -> None:
+    """北京华联 (000882) FY2020 lists only `营业收入` under 分产品 and 分地区: a total, read as a
+    one-member split. `主营业务收入` beside `其他业务收入` is a real split of revenue, and stays."""
+    for name in ("营业收入", "营业总收入", "营业收入："):
+        parsed = cn_pdf.parse_segment_page(_table([(name, 889808086.40)]))
+        assert [r.name for r in parsed if not r.stated_total] == []
+        assert cn_pdf.facts_from_rows(parsed, "2020-12-31") == []
+    parsed = cn_pdf.parse_segment_page(
+        _table([("主营业务收入", 2464618859.0), ("其他业务收入", 10342842.0)])
+    )
+    assert [r.name for r in parsed if not r.stated_total] == ["主营业务收入", "其他业务收入"]
+
+
+def test_a_table_of_the_last_three_years_ends_the_regions() -> None:
+    """中国建筑 (601668) FY2025 prints `近三年营业收入及占比情况` under its regions, by
+    industry: its rows read as more regions, and the industry split was served a second time as
+    geography."""
+    items = [
+        it("单位：千元", 416.0, 390.0),
+        it("主营业务分地区情况", 271.0, 367.3),
+        it("分地区", 110.0, 340.3),
+        it("营业收入", 184.0, 340.3),
+        it("营业成本", 249.0, 340.3),
+        it("境内", 77.0, 313.3),
+        TextItem("1,940,443,514", 173.0, 313.3, 230.0),
+        TextItem("1,738,347,534", 238.0, 313.3, 295.0),
+        it("境外", 77.0, 298.3),
+        TextItem("141,698,297", 180.0, 298.3, 230.0),
+        TextItem("137,711,231", 245.0, 298.3, 295.0),
+        it("近三年营业收入及占比情况", 258.0, 247.0),
+        it("分行业", 115.0, 226.0),
+        it("房屋建筑工程", 77.0, 205.0),
+        TextItem("1,234,205,792", 184.0, 205.0, 241.0),
+        it("基础设施建设与投资", 77.0, 190.0),
+        TextItem("543,179,718", 191.0, 190.0, 241.0),
+    ]
+    assert [r.name for r in cn_pdf.parse_segment_page(items)] == ["境内", "境外"]
+
+
+def test_a_note_marker_beside_a_name_is_not_part_of_it_in_any_table() -> None:
+    """中国建筑 FY2025 sets `注` on a line of its own beside `境外`, explained under the table
+    (`注：境外指除中国大陆以外的地区`). It was stored as the member `注境外`."""
+    items = [
+        it("单位：千元", 416.0, 390.0),
+        it("主营业务分地区情况", 271.0, 367.3),
+        it("分地区", 110.0, 340.3),
+        it("营业收入", 184.0, 340.3),
+        it("营业成本", 249.0, 340.3),
+        it("境内", 77.0, 313.3),
+        TextItem("1,940,443,514", 173.0, 313.3, 230.0),
+        TextItem("1,738,347,534", 238.0, 313.3, 295.0),
+        it("注", 93.0, 303.0),
+        it("境外", 77.0, 300.3),
+        TextItem("141,698,297", 180.0, 298.3, 230.0),
+        TextItem("137,711,231", 245.0, 298.3, 295.0),
+    ]
+    assert [r.name for r in cn_pdf.parse_segment_page(items)] == ["境内", "境外"]

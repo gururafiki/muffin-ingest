@@ -93,7 +93,13 @@ _SCALE = {
 }
 
 #: A total row restates the rows above it; kept, it would be summed as a segment beside its parts.
-_TOTAL = re.compile(r"(合计|小计|总计)$")
+#: A total may end in a colon: 伟思医疗 (688626) prints `合计：`, which read as a fifth product, so
+#: its split reconciled to twice its revenue (967,742,536.28 against 483,871,268.14). And a row
+#: named the company's revenue alone (`营业收入`, `营业总收入`) is a total, never a part of it:
+#: 北京华联 (000882) FY2020 states no product or region split, only `营业收入` under 分产品 and
+#: 分地区, which read as one-member splits. `主营业务收入` is no total: printed beside
+#: `其他业务收入`, the two are a real split of revenue.
+_TOTAL = re.compile(r"(合计|小计|总计)\s*[:：]?$|^营业总?收入\s*[:：]?$")
 #: A row that is part of the row above it (`其中：自产金`), and one deducted (`减：内部抵销数`).
 #: A deduction's `减：` is where its name starts wherever it falls: 江苏凤凰 sets a cost-only
 #: line, `合同履约成本`, in the cell above `减：合并抵消数`, and the name read
@@ -186,7 +192,10 @@ _COMPOSITION_ENDS = re.compile(r"占公司营业收入|公司需遵守|单位\s*
 #: the unparsed sales-model table (`主营业务分销售模式情况`, whose 直销/经销 are not regions)
 #: were read as rows of the last table: a paragraph became a member name, and a production volume
 #: its revenue.
-_TABLE_ENDS = re.compile(r"说明|产销量|成本分析|主营业务分销售模式")
+#: And a table of the last three years' revenue by industry (中国建筑 (601668) FY2025's
+#: `近三年营业收入及占比情况`), printed under the regions: its rows read as more regions, so the
+#: industry split was served twice, the second time as geography.
+_TABLE_ENDS = re.compile(r"说明|产销量|成本分析|主营业务分销售模式|近三年")
 #: A numbered line: the next section's heading, or a row the filer numbers (广州发展 FY2025 lists
 #: `(1)燃煤发电及供热业务`, `(2)天然气发电及供热业务`, `(3)能源物流业务`). Only a heading ends the
 #: table, and the difference is the cell: a row's holds its revenue (`_is_a_row`).
@@ -1079,8 +1088,9 @@ def parse_segment_page(
                         t
                         for _, t in sorted(r.names, key=lambda n: -n[0])
                         # A NOTE MARKER SET AS A LINE OF ITS OWN in the name column (上海石化
-                        # FY2023's `注` beside its refined products): never a name.
-                        if not (headerless and _NOTE_ONLY.match(t.strip()))
+                        # FY2023's `注` beside its refined products, 中国建筑 FY2025's beside
+                        # `境外`, which was stored as `注境外`): never a name, in any table.
+                        if not _NOTE_ONLY.match(t.strip())
                     )
                 ),
                 r,
@@ -1301,7 +1311,8 @@ def _without_restated_totals(
         parent = None
         group = _label(name[: total.start()].strip()) if total.start() else ""
         restates_since, restates_above = (_restates(part, row.revenue) for part in (since, above))
-        if restates_since and run_heading and name.endswith("小计"):
+        word = total.group(1) or "合计"  # `营业收入` alone is an unnamed total
+        if restates_since and run_heading and word == "小计":
             run = out[run_start:]
             del out[run_start:]
             heading = CnSegmentRow(row.axis, run_heading, row.revenue, row.cost)
@@ -1310,7 +1321,7 @@ def _without_restated_totals(
                 r if r.parent not in (None, "") else replace(r, parent=run_heading) for r in run
             )
             above = [r for r in above if r not in run] + [heading]
-        elif not group and name.endswith(("合计", "总计")):
+        elif not group and word in ("合计", "总计"):
             out.append(CnSegmentRow(row.axis, name, row.revenue, row.cost, stated_total=True))
         elif group and not (restates_since or restates_above):
             # A named total restating nothing is its group's own row: 中信建投's `境外小计`, and
