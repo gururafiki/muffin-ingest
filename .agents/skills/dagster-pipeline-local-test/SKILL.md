@@ -265,7 +265,12 @@ ssh muffin 'python3 /tmp/claude-gate/gate_compare.py /tmp/claude-gate/out --quie
 - **The base is the RUNNING image's library**, so roll anything merged first or the gate reports it
   as yours. The two runs are parallel throwaway containers with no network, detached on the node.
 - **Read every LOST and every CHANGED line**, not the count: a changed value with unchanged facts
-  counts is a column read differently. Then gate once more after each rule you add for what the
+  counts is a column read differently. **Read the GAINED member names by eye too**: a gain can be a
+  business line filed as a region, or two label columns joined into one name (E38477's
+  `デジタルコンサルティング事業APAC`, 2026-12-13). And check any company a comment or note names
+  against the filer's name in `market.security`: three CNINFO comments once named the wrong
+  company, and on 2026-12-13 E02978 was about to be called by its new name, which the database
+  does not hold. Then gate once more after each rule you add for what the
   gate found, because a fix for one loss can cost another.
 - **Leave the set on the node** until the change has rolled. Deleting it means fetching it again,
   and most of a CNINFO set misses the cache and goes to the provider.
