@@ -472,6 +472,20 @@ def _note_numbers(core: str) -> bool:
     return False
 
 
+def _note_columns(table: Table) -> set[int]:
+    """The columns headed as note references (`Notes`, `Not`, `Anm`). Their cells are lists of
+    notes, never figures, however they are written: Aker's FY2022 notes column reads `10, 11`, and
+    without its space that is `10,11`, a strong vote for the comma decimal that outweighed every
+    `14,808` in the table, so each figure was read a thousandfold small (the gate, 2026-12-13). A
+    space after a mark is not the rule: a converted page prints a figure as `111, 0`."""
+    return {
+        n
+        for row in table.rows[:6]
+        for n, cell in enumerate(row)
+        if _NOTE_COLUMN.match(cell.strip())
+    }
+
+
 def convention_of(table: Table) -> str:
     """`point` (`1,234.5`: EDINET, English) or `comma` (`1.234,5`, `1 234,5`: French, Spanish,
     Swedish) for one table, decided by its own cells.
@@ -484,8 +498,11 @@ def convention_of(table: Table) -> str:
     Spaces are thousands separators in every convention, so they decide nothing."""
     strong = {"point": 0, "comma": 0}
     weak = {"point": 0, "comma": 0}
+    notes = _note_columns(table)
     for row in table.rows:
-        for cell in row:
+        for n, cell in enumerate(row):
+            if n in notes:
+                continue
             core = cell.replace(" ", "")
             if not core or not _FIGURE_ANY.match(core) or _DATE.match(core):
                 continue
@@ -513,7 +530,11 @@ def in_convention(table: Table, convention: str) -> Table:
     an en dash alone (an empty cell) and a date are left as they are: `31.12.2025` rewritten in
     the comma convention is the figure 31,122,025."""
 
-    def one(cell: str) -> str:
+    notes = _note_columns(table)
+
+    def one(n: int, cell: str) -> str:
+        if n in notes:
+            return cell
         core = cell.replace(" ", "")
         if (
             not core
@@ -530,7 +551,7 @@ def in_convention(table: Table, convention: str) -> Table:
         return core
 
     return Table(
-        rows=[[one(c) for c in row] for row in table.rows],
+        rows=[[one(n, c) for n, c in enumerate(row)] for row in table.rows],
         before=table.before,
         copies=table.copies,
         spanned=table.spanned,
