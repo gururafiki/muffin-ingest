@@ -1289,6 +1289,8 @@ def _without_restated_totals(
     parent: str | None = None
     run_start, run_heading = 0, ""
     floor = float("inf")  # the bottom of the row before this one: a heading sits between the two
+    stated_from = 0  # where the rows since the last stated total start in `out`
+    gross: CnSegmentRow | None = None  # the last stated total, when it restates the rows above it
     for name, row in rows:
         if not since:
             run_start = len(out)
@@ -1331,7 +1333,14 @@ def _without_restated_totals(
             )
             above = [r for r in above if r not in run] + [heading]
         elif not group and word in ("合计", "总计"):
-            out.append(CnSegmentRow(row.axis, name, row.revenue, row.cost, stated_total=True))
+            out, above, stated_from = _eliminations_deducted(
+                out, above, stated_from, gross, row.revenue
+            )
+            stated = CnSegmentRow(row.axis, name, row.revenue, row.cost, stated_total=True)
+            level = [r.revenue for r in out[stated_from:] if r.parent is None]
+            gross = stated if level and _near(_add_in_order(level), row.revenue) else None
+            out.append(stated)
+            stated_from = len(out)
         elif group and not (restates_since or restates_above):
             # A named total restating nothing is its group's own row: 中信建投's `境外小计`, and
             # 哈投's `热电业务合计` printed above its parts (which `_nested` then gives it).
@@ -1343,6 +1352,64 @@ def _without_restated_totals(
             continue
         since = []
     return out
+
+
+#: An elimination row: `内部抵消`, `内部抵销数`, `合并抵消`, `分部间抵销`, `公司内抵销`.
+_ELIMINATION = re.compile(r"抵[消销]")
+
+
+def _near(total: float, value: float) -> bool:
+    """Whether two sums agree within the tolerance a reconciliation uses."""
+    return abs(total - value) <= TOLERANCE_FRACTION * max(1.0, abs(value))
+
+
+def _eliminations_deducted(
+    out: list[CnSegmentRow],
+    above: list[CnSegmentRow],
+    stated_from: int,
+    gross: CnSegmentRow | None,
+    total: float,
+) -> tuple[list[CnSegmentRow], list[CnSegmentRow], int]:
+    """The rows with each ELIMINATION PRINTED POSITIVE stored negative, where the table's own
+    arithmetic deducts it; and `stated_from` moved past any gross total that leaves `out`.
+
+    Some tables print the elimination as a positive number between the gross figure and the net
+    total. 南方出版传媒 labels it `减：` (handled in `_without_restated_totals`); others do not:
+    - 600229 (城市传媒) FY2018 prints its products, then 小计 2,791,761,378.90, `内部抵消数`
+      676,484,225.21 and 合计 2,115,277,153.69. The members sum to the 小计, not the 合计, so none
+      reconciled; read with `小计：` as a member beside its parts, the split was served double.
+    - 600138 (中青旅) FY2006 prints its regions, then `合 计` 2,884,653,681.82, `内部抵消`
+      18,846,067.25 and `总 计` 2,865,807,614.57. The gross `合计` is a stated total too, and as
+      the largest it became the target, so the industry split, summing exactly to 2,865.81 m,
+      stayed unplaced.
+
+    A positive elimination is deducted only when the arithmetic says so: the rows since the last
+    stated total, less the eliminations among them, equal this total. Or, when nothing but
+    eliminations follows a gross total that restates the rows above it, that gross total less them
+    equals this one; the gross total then goes, as a subtotal restating its rows does. Printed as
+    an addition the figure cannot satisfy both, so nothing a filer adds is ever subtracted."""
+    since = out[stated_from:]
+    level = [r for r in since if r.parent is None]
+    eliminations = [r for r in level if _ELIMINATION.search(r.name) and r.revenue > 0]
+    if not eliminations:
+        return out, above, stated_from
+    deducted = _add_in_order(r.revenue for r in eliminations)
+    parts = [r for r in level if not any(r is e for e in eliminations)]
+    drop: CnSegmentRow | None = None
+    if parts:
+        if not _near(_add_in_order(r.revenue for r in parts) - deducted, total):
+            return out, above, stated_from
+    elif gross is None or not _near(gross.revenue - deducted, total):
+        return out, above, stated_from
+    else:
+        drop = gross
+    negated = {
+        id(r): replace(r, revenue=-r.revenue, cost=None if r.cost is None else -abs(r.cost))
+        for r in eliminations
+    }
+    out = [negated.get(id(r), r) for r in out if r is not drop]
+    above = [negated.get(id(r), r) for r in above if r is not drop]
+    return out, above, stated_from - (drop is not None)
 
 
 def _restates(rows: Sequence[CnSegmentRow], value: float) -> bool:

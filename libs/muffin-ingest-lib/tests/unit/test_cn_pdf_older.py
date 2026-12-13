@@ -723,14 +723,20 @@ def test_a_total_stated_for_a_part_does_not_hide_the_table_of_the_whole() -> Non
 
 
 def test_a_table_that_states_a_total_is_judged_by_it_not_by_its_own_sum() -> None:
-    """凤凰光学 prints its eliminations positive: each table sums past its stated `合计`, and
-    nothing is placed rather than a sum no total supports."""
+    """凤凰光学 prints its eliminations positive: summed as printed, each table runs past its
+    stated `合计`. The stated total judges it: less the elimination, the industries (制造业, 商业)
+    and the products (光学加工, 精密加工, 照相器材) each come to 1,362,580,289.78, so the
+    elimination is deducted and both splits are placed against it, never against their own sum."""
     found = cn_pdf.parse_segment_page(FENGHUANG, [], older=True)
-    assert not any(
-        f.partition_id > 0
+    facts = [
+        f
         for f in cn_pdf.facts_from_rows(found, "2010-12-31", partial_lists=True)
         if f.metric_code == "revenue"
-    )
+    ]
+    assert {f.reconciled_to for f in facts} == {1362580289.78}
+    assert all(f.partition_id == 1 for f in facts)
+    eliminations = [f for f in facts if f.member_code == "cninfo:合并抵消"]
+    assert len(eliminations) == 2 and all(f.value == -83800905.02 for f in eliminations)
 
 
 def test_a_product_table_with_no_header_of_its_own_uses_the_industry_tables_columns() -> None:
