@@ -596,6 +596,86 @@ def test_a_deduction_is_negative_and_the_lines_sum_to_the_stated_total() -> None
         assert all(f.partition_id == 1 for f in facts)
 
 
+def test_an_elimination_printed_positive_is_deducted_where_the_totals_say_so() -> None:
+    """600229 (城市传媒) FY2018 prints its products, 小计 2,791,761,378.90, `内部抵消数`
+    676,484,225.21 with no `减：`, and 合计 2,115,277,153.69. Read as printed, the members summed
+    to the 小计 and none reconciled to the 合计; the elimination is deducted because the totals
+    say so, and the split reconciles to the net total."""
+    products = [
+        ("一般图书", 1619245640.28), ("其他商品", 350577692.06), ("印刷物资", 85143816.40),
+        ("教材、教辅", 642784031.61), ("文化用品及其他", 70910745.28), ("运输劳务", 23099453.27),
+    ]  # fmt: skip
+    parsed = cn_pdf.parse_segment_page(
+        _table(
+            [
+                *products,
+                ("小计：", 2791761378.90),
+                ("内部抵消数", 676484225.21),
+                ("合计：", 2115277153.69),
+            ]
+        )
+    )
+    rows = [r for r in parsed if not r.stated_total]
+    assert (rows[-1].name, rows[-1].revenue) == ("内部抵消数", -676484225.21)
+    assert [(r.name, r.revenue) for r in rows[:-1]] == products
+    facts = [f for f in cn_pdf.facts_from_rows(parsed, "2018-12-31") if f.metric_code == "revenue"]
+    assert {f.reconciled_to for f in facts} == {2115277153.69}
+    assert all(f.partition_id == 1 for f in facts)
+
+
+def test_a_gross_total_before_an_elimination_is_no_stated_total() -> None:
+    """600138 (中青旅) FY2006 prints its regions, `合 计` 2,884,653,681.82, `内部抵消`
+    18,846,067.25 and `总 计` 2,865,807,614.57. Both totals read as stated, so the larger, the gross
+    one, became the target of the whole page and the industry split, summing exactly to the net
+    总计, stayed unplaced. The gross total restates the rows above it and goes; the elimination
+    left between the two is deducted."""
+    regions = [  # the filing's names are longer than the fixture's name column
+        ("北京旅游", 1388176066.63), ("北京技术", 319209855.15), ("港日旅游", 58265191.12),
+        ("其他旅游", 1014739646.81), ("其他酒店", 104262922.11),
+    ]  # fmt: skip
+    parsed = cn_pdf.parse_segment_page(
+        _table(
+            [
+                *regions,
+                ("合 计", 2884653681.82),
+                ("内部抵消", 18846067.25),
+                ("总 计", 2865807614.57),
+            ]
+        )
+    )
+    assert [r.revenue for r in parsed if r.stated_total] == [2865807614.57]
+    rows = [r for r in parsed if not r.stated_total]
+    assert (rows[-1].name, rows[-1].revenue) == ("内部抵消", -18846067.25)
+    facts = [f for f in cn_pdf.facts_from_rows(parsed, "2006-12-31") if f.metric_code == "revenue"]
+    assert {f.reconciled_to for f in facts} == {2865807614.57}
+    assert all(f.partition_id == 1 for f in facts)
+
+
+@pytest.mark.parametrize(
+    ("elimination", "total"),
+    [
+        # Printed positive, and the rows less it make no total: the figure stays as printed.
+        (40.0, 75.0),
+        # Printed negative: already deducted.
+        (-40.0, 60.0),
+        # Printed negative, and only flipping its sign would make a total: a printed minus sign
+        # is the filer's own statement, never overruled by arithmetic.
+        (-40.0, 140.0),
+    ],
+)
+def test_an_elimination_is_deducted_only_when_the_arithmetic_says_so(
+    elimination: float, total: float
+) -> None:
+    parsed = cn_pdf.parse_segment_page(
+        _table([("华东", 60.0), ("华南", 40.0), ("内部抵消", elimination), ("合计", total)])
+    )
+    assert [(r.name, r.revenue) for r in parsed if not r.stated_total] == [
+        ("华东", 60.0),
+        ("华南", 40.0),
+        ("内部抵消", elimination),
+    ]
+
+
 def test_an_of_which_row_is_a_level_below_the_row_above_it() -> None:
     """`其中：` rows are part of the row above them. Flat, the table summed them twice, the 合计
     that restates the real rows no longer matched (and was kept as a segment), and one table naming
