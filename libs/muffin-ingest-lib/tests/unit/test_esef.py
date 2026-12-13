@@ -1010,6 +1010,85 @@ def test_a_line_reconciling_on_its_own_figures_is_served_before_one_through_its_
     read = _nordic(html, _flow("Revenue", 100e6))
     assert {f.member_code: f.value for f in read.facts if f.partition_id} == {
         "x:Corrugated": 58e6, "x:Flexible": 42e6}  # fmt: skip
+    # The beaten line is kept too, as its own metric (the user, 2026-12-13), with its elimination,
+    # unplaced and reconciled to nothing.
+    total = [f for f in read.facts if f.metric_code == "revenue_including_intersegment"]
+    assert {f.member_code: f.value for f in total} == {
+        "x:Corrugated": 60e6, "x:Flexible": 45e6, "x:Intersegment elimination": -5e6}  # fmt: skip
+    assert {(f.partition_id, f.reconciled_to) for f in total} == {(0, None)}
+    assert {f.period_ending for f in total} == {
+        f.period_ending for f in read.facts if f.partition_id
+    }
+
+
+@pytest.mark.parametrize(
+    "beaten",
+    [
+        ["Revenue", "50", "40", "-", "90"],  # smaller everywhere: some other figure
+        ["Revenue", "60", "40", "-", "100"],  # smaller for one segment
+        ["Revenue", "58", "42", "-", "100"],  # the same figures: nothing is added
+    ],
+)
+def test_a_second_revenue_line_is_kept_as_the_total_only_when_it_adds_intersegment_sales(
+    beaten: list[str],
+) -> None:
+    """Intersegment sales are never negative: the total with them added is no smaller than the
+    external revenue for any segment, and larger for one at least. Nothing else is called it."""
+    rows = [["", "Corrugated", "Flexible", "Intersegment elimination", "Total"],
+            ["External revenue", "58", "42", "-", "100"], beaten]  # fmt: skip
+    read = _nordic(_table(rows, before="Operating segments"), _flow("Revenue", 100e6))
+    assert {f.member_code: f.value for f in read.facts if f.partition_id} == {
+        "x:Corrugated": 58e6, "x:Flexible": 42e6}  # fmt: skip
+    assert not [f for f in read.facts if f.metric_code == "revenue_including_intersegment"]
+
+
+def test_a_period_keeps_one_second_line_the_one_its_own_lines_add_up_to() -> None:
+    """A total row equal to the external revenue plus the intersegment line between them is the
+    revenue with intersegment sales added. A later revenue line that is merely no smaller is weaker
+    evidence; one period keeps one second line, or the upsert carries a key twice."""
+    rows = [["", "Corrugated", "Flexible", "Total"],
+            ["External revenue", "58", "42", "100"],
+            ["Intersegment", "2", "3", "5"],
+            ["Total segment revenue", "60", "45", "105"],
+            ["Revenue", "61", "46", "107"]]  # fmt: skip
+    # The last line matches a tagged figure of its own, so it is a revenue line the served one beat.
+    read = _nordic(
+        _table(rows, before="Operating segments"),
+        _flow("Revenue", 100e6),
+        _flow("OtherRevenue", 107e6),
+    )
+    assert {f.member_code: f.value for f in read.facts if f.partition_id} == {
+        "x:Corrugated": 58e6, "x:Flexible": 42e6}  # fmt: skip
+    total = [f for f in read.facts if f.metric_code == "revenue_including_intersegment"]
+    assert sorted((f.member_code, f.value) for f in total) == [
+        ("x:Corrugated", 60e6), ("x:Flexible", 45e6)]  # fmt: skip
+
+
+def test_an_unmatched_revenue_line_after_the_total_is_kept_once_with_it() -> None:
+    """The total row (external plus intersegment) is kept first; a later revenue line matching no
+    tag, also no smaller, would be a second figure on the same key."""
+    rows = [["", "Corrugated", "Flexible", "Total"],
+            ["External revenue", "58", "42", "100"],
+            ["Intersegment", "2", "3", "5"],
+            ["Total segment revenue", "60", "45", "105"],
+            ["Revenue", "61", "46", "107"]]  # fmt: skip
+    read = _nordic(_table(rows, before="Operating segments"), _flow("Revenue", 100e6))
+    total = [f for f in read.facts if f.metric_code == "revenue_including_intersegment"]
+    assert sorted((f.member_code, f.value) for f in total) == [
+        ("x:Corrugated", 60e6), ("x:Flexible", 45e6)]  # fmt: skip
+
+
+def test_a_second_revenue_line_that_matched_no_tag_is_kept_as_the_total_too() -> None:
+    """A revenue line adding up to no tagged figure was kept only while no revenue was known for
+    the period; beside the served line it was dropped. No smaller anywhere, it is the total."""
+    rows = [["", "Corrugated", "Flexible", "Total"],
+            ["External revenue", "58", "42", "100"],
+            ["Operating profit", "10", "8", "18"],
+            ["Revenue", "60", "45", "105"]]  # fmt: skip
+    read = _nordic(_table(rows, before="Operating segments"), _flow("Revenue", 100e6))
+    total = [f for f in read.facts if f.metric_code == "revenue_including_intersegment"]
+    assert sorted((f.member_code, f.value) for f in total) == [
+        ("x:Corrugated", 60e6), ("x:Flexible", 45e6)]  # fmt: skip
 
 
 def test_a_segment_subtotal_beside_the_group_total_is_neither_a_member_nor_the_total() -> None:

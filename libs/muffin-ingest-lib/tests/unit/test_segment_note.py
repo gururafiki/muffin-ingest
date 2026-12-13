@@ -78,6 +78,20 @@ def test_toyota_s_segments_reconcile_to_revenue_it_tags_only_in_its_own_extensio
     }
     prior = split(r, "edinet:報告セグメント", "revenue", "2025-03-31")
     assert sum(v for v, _ in prior.values()) == 48_036_704e6
+    # THE 計 ROW IS KEPT AS ITS OWN METRIC (the user, 2026-12-13): external revenue plus the
+    # intersegment line beneath it, segment by segment. Less 消去又は全社 it is the 連結 figure.
+    total = split(r, "edinet:報告セグメント", "revenue_including_intersegment", "2026-03-31")
+    assert total == {
+        "自動車": (45_417_703e6, 0),
+        "金融": (4_857_115e6, 0),
+        "その他": (1_651_412e6, 0),
+    }
+    eliminated = [
+        f.value for f in r.facts
+        if f.metric_code == "revenue_including_intersegment" and _adjustment(f)
+        and f.period_ending == "2026-03-31"
+    ]  # fmt: skip
+    assert sum(v for v, _ in total.values()) + sum(eliminated) == 50_684_952e6
     assert {f.currency for f in r.facts} == {"JPY"}
     assert {f.period_type for f in r.facts if f.metric_code == "revenue"} == {"annual"}
 
@@ -607,6 +621,31 @@ HONDA = (
     "<tr><td>売上収益</td><td>200</td><td>550</td><td>250</td><td>1,000</td></tr>"
     "</table>"
 )
+
+
+@pytest.mark.parametrize(
+    ("between", "total"),
+    [
+        (["-", "20"], ["300", "725"]),  # 計 off by more than a unit: not the two lines added
+        (["5", "20"], ["300", "720"]),  # 計 missing one segment's intersegment sales
+    ],
+)
+def test_a_total_row_is_the_revenue_with_intersegment_sales_only_when_it_adds_up(
+    between: list[str], total: list[str]
+) -> None:
+    html = (
+        "<p>報告セグメントの概要</p><p>(単位:百万円)</p><table>"
+        "<tr><td></td><td>二輪事業</td><td>四輪事業</td><td>計</td><td>消去又は全社</td><td>連結</td></tr>"
+        "<tr><td>外部顧客への売上高</td><td>300</td><td>700</td><td>1,000</td><td>-</td>"
+        "<td>1,000</td></tr>"
+        f"<tr><td>セグメント間の内部売上高</td><td>{between[0]}</td><td>{between[1]}</td><td>25</td>"
+        "<td>△25</td><td>-</td></tr>"
+        f"<tr><td>計</td><td>{total[0]}</td><td>{total[1]}</td><td>1,021</td><td>△25</td>"
+        "<td>1,000</td></tr></table>"
+    )
+    r = _one(html, _revenue(1_000e6))
+    assert _members(r) == {"二輪事業": 300e6, "四輪事業": 700e6}
+    assert not [f for f in r.facts if f.metric_code == "revenue_including_intersegment"]
 
 
 def test_a_segment_table_under_honda_s_headings_has_its_kind() -> None:

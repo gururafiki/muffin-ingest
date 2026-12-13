@@ -86,6 +86,9 @@ STRUCTURAL = frozenset({"total", "adjustment", "subtotal", "subset", "skip"})
 LEARNS_FROM = ("revenue", "total_income")
 #: Metrics that are a balance at a date, not a flow over a period.
 STOCKS = frozenset({"total_assets", "long_lived_assets"})
+#: A segment's revenue with its sales to the other segments added: the second revenue line a table
+#: prints beside its external revenue (the user's decision of 2026-12-13, `_total_of`).
+REVENUE_INCLUDING_INTERSEGMENT = "revenue_including_intersegment"
 
 
 def _learns(facts: Sequence[SegmentFact]) -> bool:
@@ -1713,11 +1716,16 @@ def _read_lines(
     # tagged €7,416 m, and the external split is the one served since the reader began (the gate,
     # 2026-12-12).
     chosen: dict[tuple[str, str | None, str | None], _Match] = {}
+    beaten: list[_Match] = []
     for m in matched:
         key = (m.metric, m.anchor.end or m.anchor.instant, m.anchor.start)
         prior = chosen.get(key)
         if prior is None or (m.reconciles, not m.derived) > (prior.reconciles, not prior.derived):
+            if prior is not None:
+                beaten.append(prior)
             chosen[key] = m
+        else:
+            beaten.append(m)
 
     def partitions_of(m: _Match) -> dict[str, int]:
         members = [(f"{prefix}{name}", value * scale) for name, value in m.line.members]
@@ -1783,13 +1791,55 @@ def _read_lines(
             start=m.anchor.start or period_end, end=period_end, scale=scale,
             currency=m.anchor.currency,
         )  # fmt: skip
+    # THE SECOND REVENUE LINE IS KEPT AS ITS OWN METRIC (the user, 2026-12-13): only one line a
+    # metric and period can be a figure, and the one beaten above was dropped. Toyota's 計 row,
+    # Mondi's revenue before its intersegment elimination and Aena's total segment revenue are each
+    # the served line with the segments' sales to one another added, and are stored as such.
+    served_revenue = {
+        (m.anchor.end or m.anchor.instant, m.anchor.start): m
+        for m in chosen.values()
+        if m.metric == "revenue"
+    }
+    # A ROW EQUAL TO THE SERVED REVENUE PLUS THE ONE LINE BETWEEN THEM, segment by segment, is
+    # that revenue with the intersegment sales added: Toyota's 計 under 外部顧客への営業収益 and
+    # セグメント間の内部営業収益又は振替高. Its members add up to no tagged figure, so it matched
+    # nothing and would otherwise be dropped. The arithmetic is the evidence, not the label: a row
+    # smaller than the revenue anywhere (a gross profit under a cost line) is turned away below.
+    # It is tried before a beaten line, whose only evidence is being no smaller.
+    second: list[tuple[Line, _Match]] = []
+    for served in served_revenue.values():
+        at = next((n for n, line in enumerate(lines) if line is served.line), None)
+        if at is not None and at + 2 < len(lines) and _adds(served.line, *lines[at + 1 : at + 3]):
+            second.append((lines[at + 2], served))
+    second += [
+        (b.line, served_revenue[p])
+        for b in beaten
+        if b.metric == "revenue"
+        and (p := (b.anchor.end or b.anchor.instant, b.anchor.start)) in served_revenue
+    ]
+    stored: set[tuple[str | None, str | None]] = set()
+    for line, served in second:
+        period = (served.anchor.end or served.anchor.instant, served.anchor.start)
+        if period[0] is None or period in stored or not _total_of(line, served.line):
+            continue  # one second line a period: a key once
+        start = served.anchor.start or period[0]
+        found_type = period_type_for(start, period[0]) if served.anchor.start else "instant"
+        if found_type is None:
+            continue
+        stored.add(period)
+        kept += _unplaced(
+            [*line.members, *((n, v) for n, v in line.adjustments if n)],
+            axis=axis, prefix=prefix, metric=REVENUE_INCLUDING_INTERSEGMENT,
+            period_type=found_type, start=start, end=period[0], scale=scale,
+            currency=served.anchor.currency,
+        )  # fmt: skip
     # A LINE WHOSE METRIC THE READER KNOWS BUT THAT MATCHES NO TAGGED FIGURE is kept too, unplaced
     # (the user, 2026-12-12), dated by the lines of its table that did match: a table states one
     # period, so a stock is a balance at its end and a flow covers its one duration. A table
     # whose lines matched several periods dates nothing, and its rows stay printed only.
     ends = {m.anchor.end or m.anchor.instant for m in chosen.values()}
     durations = {(m.anchor.start, m.anchor.end) for m in chosen.values() if m.anchor.start}
-    known = {(f.metric_code, f.period_type, f.period_ending) for f in facts}
+    known = {(f.metric_code, f.period_type, f.period_ending) for f in [*facts, *kept]}
     currency = next(iter(chosen.values())).anchor.currency
     if len(ends) == 1 and (end := next(iter(ends))) is not None:
         for line, metric in unmatched:
@@ -1803,6 +1853,14 @@ def _read_lines(
                 period_type = found_type
             else:
                 continue
+            if (metric, period_type, end) in known and metric == "revenue":
+                beside = next(
+                    (m for m in chosen.values() if m.metric == "revenue" and m.anchor.end == end),
+                    None,
+                )
+                if beside is None or not _total_of(line, beside.line):
+                    continue
+                metric = REVENUE_INCLUDING_INTERSEGMENT
             if (metric, period_type, end) in known:
                 continue
             known.add((metric, period_type, end))
@@ -1812,6 +1870,25 @@ def _read_lines(
                 end=end, scale=scale, currency=currency,
             )  # fmt: skip
     return facts, kept
+
+
+def _adds(first: Line, second: Line, total: Line) -> bool:
+    """Whether `total` is `first` plus `second` for every segment, to the table's last digit (a
+    segment with no intersegment sales prints `-` in the line between, read as nothing)."""
+    a, b, t = dict(first.members), dict(second.members), dict(total.members)
+    if len(t) < 2 or t.keys() != a.keys():
+        return False
+    return all(abs(t[k] - a[k] - b.get(k, 0.0)) <= 1 for k in t)
+
+
+def _total_of(line: Line, served: Line) -> bool:
+    """Whether `line` is the `served` revenue line with each segment's sales to the others added:
+    the same segments, none smaller, at least one larger. Intersegment sales are never negative, so
+    a line that is smaller anywhere is some other figure and is not called this."""
+    mine, theirs = dict(line.members), dict(served.members)
+    if len(mine) < 2 or mine.keys() != theirs.keys():
+        return False
+    return all(mine[k] >= theirs[k] for k in mine) and any(mine[k] > theirs[k] for k in mine)
 
 
 def _unplaced(
