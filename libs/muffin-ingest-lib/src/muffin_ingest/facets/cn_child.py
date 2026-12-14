@@ -57,12 +57,20 @@ def read(
     timeout_s: float = TIMEOUT_S,
     scan_pages: int | None = None,
     note: NoteVocabulary | None = None,
+    mops_period: str | None = None,
 ) -> CnParseResult | Unreadable:
-    """One report, read in its own child. Never raises for the report's sake."""
+    """One report, read in its own child. Never raises for the report's sake.
+
+    With `mops_period` (a fiscal year end, `2025-12-31`), the report is a Taiwanese MOPS one, read
+    by `mops_note` with `note` as its vocabulary; otherwise a CNINFO one, read by `cn_pdf`."""
     from muffin_ingest.facets import cn_pdf
 
     pages = cn_pdf.SCAN_PAGES if scan_pages is None else scan_pages
     extra = [] if note is None else [note_to_json(note)]
+    if mops_period is not None:
+        if note is None:
+            return Unreadable("a MOPS report is read only with its note vocabulary")
+        extra += [mops_period]
     try:
         done = subprocess.run(
             [*_COMMAND, str(limit_mb), str(pages), *extra],
@@ -108,6 +116,7 @@ def _main(argv: list[str]) -> int:
     """The child: limit itself, read the PDF from stdin, answer on stdout."""
     limit_mb, scan_pages = int(argv[1]), int(argv[2])
     note = note_from_json(argv[3]) if len(argv) > 3 else None
+    mops_period = argv[4] if len(argv) > 4 else None
     limit = limit_mb * 1024 * 1024
     try:
         resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
@@ -122,9 +131,14 @@ def _main(argv: list[str]) -> int:
     body = sys.stdin.buffer.read()
     payload: tuple[str, object]
     try:
-        from muffin_ingest.facets import cn_pdf
+        if mops_period is not None and note is not None:
+            from muffin_ingest.facets import mops_note
 
-        payload = ("ok", cn_pdf.segment_facts_from_pdf(body, scan_pages, note=note))
+            payload = ("ok", mops_note.segment_facts_from_pdf(body, note, mops_period))
+        else:
+            from muffin_ingest.facets import cn_pdf
+
+            payload = ("ok", cn_pdf.segment_facts_from_pdf(body, scan_pages, note=note))
     except MemoryError:
         payload = ("error", f"memory limit of {limit_mb} MB")
     except Exception as exc:  # the report, not the run: reported as unreadable

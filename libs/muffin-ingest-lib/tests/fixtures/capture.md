@@ -297,3 +297,26 @@ Each block holds no `<table>`: the note is absolutely positioned spans (`facets/
 To capture again: read the accession's report from raw (`raw_esef_filings/<LEI>.parquet`, one row
 group per document), take `esef.blocks_of(...)[0][1]` and `[dataclasses.asdict(a) for a in
 esef.anchors_of(facts)]`.
+
+## `mops_note/*.json` and `mops/list_2317.html` — Taiwan's MOPS, captured 2026-12-13
+
+Phase 6c step 8b (umbrella docs/specs/2026-12-13-taiwan-segments.md).
+
+`mops_note/*.json` holds the segment note's text items from three FY2025 annual reports
+(`202504_<code>_AI1.pdf`, filed 2026-03), as `cn_pdf.page_items` itemised them on the node, over
+each page naming the note with a figure, and the pages either side. Each file holds the report's
+page count and, per page index, `[text, x, y, end]` for every item.
+
+| file | what it pins |
+|---|---|
+| `formosa.json` | Formosa Plastics (1301): segments as columns with `調整` over `及銷除`, a `$` before a column's first figure, two figures in one item; geography in sections (`來自外部客戶收入:`, `非流動資產:`) |
+| `honhai.json` | Hon Hai (2317): year and unit in the label column's header cell, external revenue adding up before the eliminations, a product table in its own 百萬元 and a geography table in the report's 仟元 |
+| `delta.json` | Delta (2308): letter-spaced text out of visual order, a wrapped header and a wrapped row label |
+
+`mops/list_2317.html` is Hon Hai's whole report list (`t57sb01?step=1&co_id=2317&year=&mtype=A`, the
+year left blank), as MOPS served it: big5, 171 files since FY2013.
+
+To capture again: fetch the list and, for a report, post `step=9&kind=A&co_id=<code>&filename=<file>`
+and fetch the `/pdf/` link it returns (one-time). Then, in a throwaway container from the code
+location's image, dump `cn_pdf.page_items(document, i)` for each page whose text names
+`部門資訊|營運部門資訊|產品別|地區別|部門損益` beside a figure, with the pages either side.

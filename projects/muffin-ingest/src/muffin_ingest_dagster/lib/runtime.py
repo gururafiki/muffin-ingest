@@ -66,6 +66,11 @@ SEC_DATASET_RUN: dict[str, str] = {MAX_RUNTIME_SECONDS_TAG: "900"}
 #: the node, measured 2026-11-27). Thirty minutes is twice that budget.
 EDINET_RUN: dict[str, str] = {MAX_RUNTIME_SECONDS_TAG: "1800"}
 
+#: ONE MOPS RUN: ten filers' lists and the annual reports due, one request every seven seconds
+#: (MOPS refuses above ~15 a minute), bounded by its own 15-minute budget. Thirty minutes is twice
+#: that budget.
+MOPS_RUN: dict[str, str] = {MAX_RUNTIME_SECONDS_TAG: "1800"}
+
 #: ONE ESEF RUN: five filers' lists and the annual reports due, one request every eight seconds,
 #: bounded by its own 15-minute budget. Thirty minutes is twice that budget.
 XBRL_ORG_RUN: dict[str, str] = {MAX_RUNTIME_SECONDS_TAG: "1800"}
