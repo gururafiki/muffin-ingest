@@ -12,9 +12,11 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
     # Headings: the kind of the tables beneath. `調節` is NOT a skip: Formosa introduces its segment
     # table with 「營運部門資訊及調節如下」, and a reconciliation table names no segment heading.
     ("heading", r"重要客戶|主要客戶|減損|商譽", "skip", 60),
+    # `主要產品`, `地區市場`: the sections of the revenue note (IFRS 15's 收入之細分), where a
+    # one-segment company states its split.
     ("heading", r"部門資訊|營運部門|應報導部門", "business", 30),
-    ("heading", r"產品別|產品及勞務別|勞務別", "product", 20),
-    ("heading", r"地區別|地理區域", "geography", 10),
+    ("heading", r"產品別|勞務別|主要產品|產品及勞務", "product", 20),
+    ("heading", r"地區別|地理區域|地區資訊|地區財務資訊|地區市場", "geography", 10),
     # Labels: structure first, then the metrics.
     ("label", r"^其中", "subset", 130),
     ("label", r"部門間|內部收入|^內部", "skip", 120),
@@ -22,7 +24,8 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
     ("label", r"^(合計|合併|總計|合併總計|合計數)$", "total", 110),
     (
         "label",
-        r"^(調整及銷除|調整及沖銷|調整與沖銷|調節及沖銷|沖銷數|沖銷|銷除|調整|調整數)$",
+        # `調整及銷除`, `調節及銷除` (Asia Vital), `調節沖銷` (Unimicron), `沖銷數`, `調整`...
+        r"^(調整|調節)?(及|與)?(沖銷|銷除|調整|調節)數?$",
         "adjustment",
         105,
     ),
@@ -46,7 +49,8 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
         "member",
         r"台灣|臺灣|中國|大陸|香港|澳門|美國|美洲|北美|南美|中南美|亞洲|亞太|歐洲|歐美|日本|韓國|"
         r"印度|越南|泰國|新加坡|馬來西亞|印尼|菲律賓|墨西哥|巴西|加拿大|德國|英國|法國|荷蘭|"
-        r"愛爾蘭|澳洲|紐西蘭|中東|非洲|其他國家|其他地區|^國內$|^國外$|內銷|外銷",
+        r"愛爾蘭|澳洲|澳大利亞|紐西蘭|中東|非洲|大中華|東南亞|其他國家|其他地區|^國內$|^國外$|"
+        r"內銷|外銷",
         "geography",
         10,
     ),

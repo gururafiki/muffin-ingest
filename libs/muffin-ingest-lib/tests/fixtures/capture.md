@@ -312,6 +312,20 @@ page count and, per page index, `[text, x, y, end]` for every item.
 | `formosa.json` | Formosa Plastics (1301): segments as columns with `調整` over `及銷除`, a `$` before a column's first figure, two figures in one item; geography in sections (`來自外部客戶收入:`, `非流動資產:`) |
 | `honhai.json` | Hon Hai (2317): year and unit in the label column's header cell, external revenue adding up before the eliminations, a product table in its own 百萬元 and a geography table in the report's 仟元 |
 | `delta.json` | Delta (2308): letter-spaced text out of visual order, a wrapped header and a wrapped row label |
+| `mediatek.json` | MediaTek (2454): the metric on a numbered line under `2.地區別資訊`; a customer table; a unit stated only as `以新台幣仟元為單位` |
+| `chunghwa.json` | Chunghwa Telecom (2412): a header set as distributed text (`其` `他總` `計`), products nested under segments, unlabelled totals |
+| `wiwynn.json` | Wiwynn (6669): one segment; regions and products only in the revenue note (`收入之細分`), in sections naming their kind |
+| `unimicron.json` | Unimicron (3037): regions as segments with `小計` and `調節沖銷`; a caption over interest income; unlabelled totals |
+| `yageo.json`, `accton.json` | Yageo (2327), Accton (2345): revenue over two years beside non-current assets over two balance dates |
+| `fpcc.json` | FPCC (6505): the metric on an unnumbered line above the years |
+| `largan.json` | Largan (3008): `收 入` above the region table, `非流動資產` opening the next section |
+| `taiwanmobile.json` | Taiwan Mobile (3045): a distributed header with `有線電視` wrapped over `及寬頻` |
+| `asiavital.json` | Asia Vital (3017): `調節及銷除`, and a `收入` caption over `來自外部客戶收入` at the same indent |
+| `advantech.json` | Advantech (2395): a header wrapped over four lines, `(AS+` off the centre of its column |
+| `unipresident.json` | Uni-President (1216): a segment table printed in two halves; a year (`114` `年` `度`) and a metric (`收` `入`) spread across the page |
+
+The second batch (2026-12-14) is the pages the first gate read nothing in, captured the same way from
+the held reports with `cn_pdf.page_items`.
 
 `mops/list_2317.html` is Hon Hai's whole report list (`t57sb01?step=1&co_id=2317&year=&mtype=A`, the
 year left blank), as MOPS served it: big5, 171 files since FY2013.

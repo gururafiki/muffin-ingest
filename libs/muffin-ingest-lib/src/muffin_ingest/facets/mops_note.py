@@ -22,6 +22,13 @@ TWO SHAPES, measured on the FY2025 reports of Formosa Plastics, Hon Hai and Delt
     sections (Formosa: `來自外部客戶收入:` then `非流動資產:`), each ending in `合計`. Only the
     newest year's columns are read, and each block is anchored on its own total row.
 
+WHAT THE FIRST GATE MISSED (2026-12-14). Over 30 large companies' FY2025 reports, the reader
+placed a split for 9; the rest set the same two shapes in other type, each rule below written for
+one of them and tested on its pages: a metric named on the lines above a table, or only in its
+caption; totals printed with no label; headers set as distributed text, wrapped over up to four
+lines, or printed in two halves; years spread across the page; revenue beside balance dates; and
+the revenue note (`收入之細分`) where a one-segment company states its regions. After them, 28.
+
 THE UNIT. A table's own unit (`(百萬元)` in its header) applies to that table only: Hon Hai's
 product table is in millions and its geography table, which states none, in the report's 仟元. A
 `單位：…` line carries to later tables, and the report's first one is the default. A unit wrong
@@ -47,8 +54,12 @@ CURRENCY = "TWD"
 #: The axis each kind of table is written to (`market.segment_axis` rows).
 AXES = {"business": "mops:部門", "product": "mops:產品別", "geography": "mops:地區別"}
 
-#: A page worth itemising: it names the note (spaces removed) and carries a total.
-_PAGE_HINT = re.compile(r"部門資訊|營運部門|應報導部門|產品別|地區別")
+#: A page worth itemising: it names the note (spaces removed) and carries a total. A company with
+#: one segment may state its split only in the revenue note (IFRS 15's 收入之細分): Wiwynn's regions
+#: and products are there and nowhere else.
+_PAGE_HINT = re.compile(
+    r"部門資訊|營運部門|應報導部門|產品別|地區別|地區資訊|主要產品|收入之細分|客戶合約之收入"
+)
 _TOTAL_HINT = re.compile(r"合計|合併|總計")
 #: A header's total column.
 _TOTAL = re.compile(r"^(合計|合併|總計)$")
@@ -61,9 +72,18 @@ _ENUM = (
 _NOTE_HEADING = re.compile(rf"^{_ENUM}\S{{0,30}}$")
 #: A numbered heading: it ends the table above it.
 _HEADING_LINE = re.compile(rf"^{_ENUM}")
+#: A heading's level, by how it is numbered: `十四、` over `(一)` over `1.` over `(1)`.
+_LEVELS = (
+    (re.compile(r"^[一二三四五六七八九十]{1,3}\s*、"), 1),
+    (re.compile(r"^[(（]\s*[一二三四五六七八九十]{1,3}\s*[)）]"), 2),
+    (re.compile(r"^\d{1,2}\s*[、.\uff0e]"), 3),
+    (re.compile(r"^[(（]\s*\d{1,2}\s*[)）]"), 4),
+)
 #: A unit line, `單位：新台幣仟元`, and a unit in a table's own header, `(百萬元)`.
+#: Or a page's header saying it in words: MediaTek's `(金額除另予註明外,均以新台幣仟元為單位)`.
 _UNIT = re.compile(
     r"單位\s*[:：]\s*(新台幣|新臺幣|台幣|臺幣|美金|美元|人民幣|港幣)?\s*(仟元|千元|百萬元|萬元|億元|元)"
+    r"|以\s*(新台幣|新臺幣|台幣|臺幣|美金|美元|人民幣|港幣)?\s*(仟元|千元|百萬元|萬元|億元|元)\s*為單位"
 )
 _UNIT_CELL = re.compile(r"[(（]\s*(?:新台幣|新臺幣)?\s*(仟元|千元|百萬元|萬元|億元)\s*[)）]")
 _SCALE = {"元": 1.0, "仟元": 1e3, "千元": 1e3, "萬元": 1e4, "百萬元": 1e6, "億元": 1e8}
@@ -71,6 +91,8 @@ _FOREIGN = frozenset({"美金", "美元", "人民幣", "港幣"})
 #: A year: ROC (`114年`, `民國114年`) or Gregorian (`2025年`).
 _YEAR = re.compile(r"(?<!\d)(\d{2,4})\s*年")
 _YEAR_CELL = re.compile(r"^(?:民國)?(\d{2,4})\s*年(?:度)?$")
+#: A piece of a balance date set beside a header's years: `12`, `月`, `31`, `日`, `114.12.31`.
+_DATE_PIECE = re.compile(r"^(?:\d{1,2}\s*[月日]?|[月日]|\d{2,4}\.\d{1,2}\.\d{1,2})$")
 _DATE = re.compile(r"(?<!\d)\d{2,4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日")
 #: A date line that still covers a year: `114年1月1日至12月31日`, `114年度`.
 _COVERS_YEAR = re.compile(r"年\s*度|至")
@@ -83,6 +105,12 @@ _EXTERNAL = re.compile(r"來自外部客戶|外部收入|外部客戶收入|對�
 #: A money token: a figure, or a piece of one, possibly with a `$` the typesetting put before it.
 _MONEY = re.compile(r"^\(?\$?\(?-?[\d,]*(?:\.\d+)?\)?$")
 _CJK = re.compile(r"[㐀-鿿豈-﫿]")
+
+
+def _unit_scale(m: re.Match[str]) -> float | None:
+    """A unit line's scale; None for a foreign currency's."""
+    currency, unit = (m.group(1), m.group(2)) if m.group(2) else (m.group(3), m.group(4))
+    return None if currency in _FOREIGN else _SCALE[unit]
 
 
 def _year(text: str) -> int | None:
@@ -145,7 +173,10 @@ def _merged(line: list[Item]) -> list[Item]:
             gap = item.x - prev.end
             joined = prev.s + item.s
             if (
-                (prev.s == "(" and gap <= 25 and re.match(r"^-?[\d,]+(?:\.\d+)?\)$", item.s))
+                # Unimicron sets the bracket 28 pt before its figure (`(` then `72,531)`), and
+                # Chunghwa both brackets apart from it (`(` `309,622` `)`).
+                (prev.s == "(" and gap <= 45 and re.match(r"^-?[\d,]+(?:\.\d+)?\)?$", item.s))
+                or (item.s == ")" and gap <= 10 and re.match(r"^\(-?[\d,]+(?:\.\d+)?$", prev.s))
                 or (gap <= 4 and re.fullmatch(r"\d{2,4}", prev.s) and item.s in ("年", "年度"))
                 or (
                     gap <= 12
@@ -180,6 +211,8 @@ class _Column:
     centre: float
     left: float
     year: int | None = None
+    #: The name came from a sub-header line under the header, which the rows start after.
+    from_below: bool = False
 
 
 # ── Segments as columns ────────────────────────────────────────────────────────────────────────
@@ -191,6 +224,146 @@ def _labels_at(rows: Sequence[list[Item]], at: int) -> float | None:
 
 
 def _header(rows: Sequence[list[Item]], at: int) -> list[_Column] | None:
+    """The columns of a segments-as-columns header on line `at`, or None: read from its fragments
+    by place, else from its characters by the figure columns under it. Where both read it and count
+    different columns, the figures are right: Advantech's `(AS+` stands 27 pt off the centre of
+    `及其他` above it and was taken for a column of its own, which took that segment's figures."""
+    by_fragments = _header_by_fragments(rows, at)
+    by_figures = _header_by_figures(rows, at)
+    if by_fragments and by_figures and len(by_fragments) != len(by_figures):
+        return by_figures
+    return by_fragments or by_figures
+
+
+#: How far right of a figure column's right edge its header's characters may sit: a distributed
+#: label runs to its cell's edge, a few points past the right-aligned figures under it.
+_HEADER_PAD = 8.0
+
+
+def _is_year_line(line: Sequence[Item]) -> bool:
+    """A short line naming a year, any digits in it its year's: `113年度`, or Uni-President's
+    `113` `年` `度` spread across the page, whose `113` alone reads as a figure."""
+    text = text_of(line)
+    if _year(text) is None or len(text) > 24:
+        return False
+    _, used = _year_cells(line)
+    return all(id(i) in used for i in line if any(c.isdigit() for c in i.s))
+
+
+def _figure_columns(
+    rows: Sequence[list[Item]], at: int, limit: int = 8
+) -> list[tuple[float, float]]:
+    """(left, right) of each figure column in the rows under line `at`: the figures' right edges
+    clustered, each column seen in two rows at least."""
+    ends: list[tuple[float, float]] = []
+    seen = 0
+    for line in rows[at + 1 :]:
+        if seen >= limit:
+            break
+        if _is_year_line(line):
+            # Chunghwa sets `114年度` under its header, in the label column: a year line ends the
+            # scan only past the first figures, where it opens the next table (Uni-President's
+            # 2024 halves under its 2025 ones).
+            if seen:
+                break
+            continue
+        if not _has_figures(line):
+            if _HEADING_LINE.match(text_of(line)):
+                break
+            continue
+        seen += 1
+        ends += [(i.x, i.end) for i in line if _is_figure(i)]
+    clusters: list[list[tuple[float, float]]] = []
+    for x, end in sorted(ends, key=lambda e: e[1]):
+        if clusters and end - clusters[-1][-1][1] <= 10:
+            clusters[-1].append((x, end))
+        else:
+            clusters.append([(x, end)])
+    return [(min(x for x, _ in c), max(e for _, e in c)) for c in clusters if len(c) >= 2]
+
+
+def _header_by_figures(
+    rows: Sequence[list[Item]], at: int, *, total: bool = True
+) -> list[_Column] | None:
+    """A header set as distributed text, its characters spread across each cell: Chunghwa's `其`
+    and `他` stand 45 pt apart and its `他` and `總` were extracted as one item, Unimicron's `台`
+    and `灣` 24 pt apart, closer than to the next column's `大`. No gap tells a label's characters
+    from its neighbour's, so each goes to the figure column it stands over: the first whose right
+    edge, plus `_HEADER_PAD`, lies right of it. An item that fits one column goes whole, its spaces
+    kept (`and Others)`).
+
+    The lines just above, right of the label column, hold the first parts of wrapped names, up to
+    three: Taiwan Mobile's `有線電視` over `及寬頻`, Advantech's `智能系統` / `事業群` /
+    `(iSystem)`. None unless every column gets a name and, with `total`, the last is the total;
+    without it, the first half of a header printed in two (`_first_half`)."""
+    line = rows[at]
+    if _has_figures(line) or (total and not re.search(r"(合計|合併|總計)$", text_of(line))):
+        return None
+    columns = _figure_columns(rows, at)
+    if len(columns) < 3:
+        return None
+    parts = [line]
+    for back in (1, 2, 3):
+        above = rows[at - back] if at - back >= 0 else []
+        text = text_of(above)
+        if (
+            not above
+            or _has_figures(above)
+            or above[0].y > parts[0][0].y + 18
+            or _year(text) is not None
+            or text.endswith((":", "：", "。"))
+            or _HEADING_LINE.match(text)
+            or any(i.x < columns[0][0] - 30 for i in above)
+        ):
+            break
+        parts.insert(0, above)
+
+    names = _names_over(parts, columns)
+    if names is None:
+        return None
+    if not all(names) or (total and not _TOTAL.fullmatch(names[-1])):
+        return None
+    return [
+        _Column(name, (left + right) / 2, left)
+        for name, (left, right) in zip(names, columns, strict=True)
+    ]
+
+
+def _names_over(
+    parts: Sequence[Sequence[Item]], columns: Sequence[tuple[float, float]]
+) -> list[str] | None:
+    """Each figure column's name, from the items over it, top line first: an item that fits one
+    column goes whole, its spaces kept (`and Others)`); one spanning two is split into characters,
+    each to the column it stands over. Items left of the first column are the label column's. None
+    if an item stands right of every column."""
+
+    def column(centre: float) -> int | None:
+        return next(
+            (n for n, (_, right) in enumerate(columns) if centre <= right + _HEADER_PAD), None
+        )
+
+    edge = columns[0][0] - 30
+    names = [""] * len(columns)
+    for part in parts:
+        for item in part:
+            whole = column(item.x + 1)
+            if whole is not None and whole == column(item.end - 1):
+                if item.centre >= edge:
+                    names[whole] += item.s.strip()
+                continue
+            width = (item.end - item.x) / max(len(item.s), 1)
+            for k, ch in enumerate(item.s):
+                centre = item.x + width * (k + 0.5)
+                if ch.isspace() or centre < edge:
+                    continue
+                n = column(centre)
+                if n is None:
+                    return None
+                names[n] += ch
+    return names
+
+
+def _header_by_fragments(rows: Sequence[list[Item]], at: int) -> list[_Column] | None:
     """The columns of a header whose line `at` holds the total, with fragments stacked above it (up
     to two lines) and below it (one line) merged by place. None unless it names at least two
     columns besides the total, and the total is the last."""
@@ -266,7 +439,10 @@ def _ends_table(line: Sequence[Item]) -> bool:
 
 
 def _grid(
-    rows: Sequence[list[Item]], start: int, columns: Sequence[_Column]
+    rows: Sequence[list[Item]],
+    start: int,
+    columns: Sequence[_Column],
+    vocabulary: sn.NoteVocabulary,
 ) -> tuple[list[list[str]], int]:
     """The data rows under a segments-as-columns header, as `[label, cell per column]`, and the
     index of the line after them. A label set alone above its figures joins them."""
@@ -276,6 +452,8 @@ def _grid(
     i = start
     while i < len(rows):
         line = rows[i]
+        if _is_year_line(line):
+            break
         figures = [it for it in line if _is_figure(it) and it.end > label_edge]
         label = _FOOTNOTE.sub(
             "", "".join(it.s for it in line if it not in figures and it.x < label_edge)
@@ -283,7 +461,11 @@ def _grid(
         if not any(any(c.isdigit() for c in f.s) for f in figures):
             if _ends_table(line) or _header(rows, i) is not None or _years_header(rows, i):
                 break
-            if label:
+            if label.endswith((":", "：")):
+                # A caption (`部門損益包含:`) over the rows it introduces, never part of their
+                # labels: joined, Unimicron's interest income read as segment profit.
+                pending = []
+            elif label:
                 pending.append(label)
                 if len(pending) > 3:
                     break
@@ -294,7 +476,18 @@ def _grid(
             n = min(range(len(columns)), key=lambda c: abs(columns[c].centre - fig.centre))
             if abs(columns[n].centre - fig.centre) <= cn_note._REACH and not cells[n]:
                 cells[n] = fig.s
-        out.append([cn_note._ENUMERATOR.sub("", "".join(pending) + label), *cells])
+        head, own = "".join(pending), cn_note._ENUMERATOR.sub("", label)
+        if (
+            head
+            and sn._role(head, vocabulary) is not None
+            and sn._role(own, vocabulary) is not None
+        ):
+            # A CAPTION THAT NAMES A METRIC OVER A ROW THAT NAMES ONE is no first half of the
+            # row's label: Asia Vital sets `收入` over `來自外部客戶收入` at the same indent, and
+            # joined, the external line matched no metric and the gross one was served.
+            out.append([own, *cells])
+        else:
+            out.append([cn_note._ENUMERATOR.sub("", head + label), *cells])
         pending = []
         i += 1
     return out, i
@@ -303,20 +496,82 @@ def _grid(
 # ── Members as rows, years as columns ──────────────────────────────────────────────────────────
 
 
+def _year_cells(line: Sequence[Item]) -> tuple[list[Item], set[int]]:
+    """The line's year cells, and the ids of the items they were read from. A year set in pieces
+    is one cell: Uni-President spreads `114`, `年` and `度` across the width of its columns."""
+    cells: list[Item] = []
+    used: set[int] = set()
+    items = sorted(line, key=lambda i: i.x)
+    k = 0
+    while k < len(items):
+        item = items[k]
+        if _YEAR_CELL.fullmatch(item.s):
+            cells.append(item)
+            used.add(id(item))
+            k += 1
+            continue
+        group = [item]
+        if (
+            re.fullmatch(r"\d{2,4}", item.s)
+            and k + 1 < len(items)
+            and items[k + 1].s in ("年", "年度")
+        ):
+            group.append(items[k + 1])
+            if items[k + 1].s == "年" and k + 2 < len(items) and items[k + 2].s == "度":
+                group.append(items[k + 2])
+            cells.append(Item("".join(g.s for g in group), item.x, item.y, group[-1].end))
+            used.update(id(g) for g in group)
+        k += len(group)
+    return cells, used
+
+
 def _years_header(rows: Sequence[list[Item]], at: int) -> list[_Column] | None:
     """The year columns of a header line holding two or more year cells and no figure, each split
     into the metrics a sub-header under it names. None if the line is no such header."""
     line = rows[at]
-    if _has_figures(line):
+    cells, used = _year_cells(line)
+    if any(
+        _is_figure(i) and any(c.isdigit() for c in i.s)
+        for i in line
+        if id(i) not in used and not _DATE_PIECE.fullmatch(i.s)
+    ):
         return None
-    years = [i for i in line if _YEAR_CELL.fullmatch(i.s)]
+    # A YEAR'S DURATION BESIDE ITS BALANCE DATE: Yageo and Accton head revenue with `114年度`
+    # and `113年度`, and non-current assets with `114年12月31日` set in pieces. The durations are
+    # the columns; the dates are allowed beside them and never read.
+    durations = [i for i in cells if i.s.endswith("度")]
+    years = durations if len(durations) >= 2 else cells
     if len(years) < 2:
         return None
     first = min(y.x for y in years)
-    if any(i.x > first - 2 and not _YEAR_CELL.fullmatch(i.s) for i in line):
+    rest = [i for i in line if i.x > first - 2 and id(i) not in used]
+    rest += [i for i in cells if i not in years]
+    if rest and (
+        years is not durations
+        or not all(_YEAR_CELL.fullmatch(i.s) or _DATE_PIECE.fullmatch(i.s) for i in rest)
+    ):
         return None
     cols = [_Column("", y.centre, y.x, _year(i_s) if (i_s := y.s) else None) for y in years]
     below = rows[at + 1] if at + 1 < len(rows) else []
+    if (
+        below
+        and not _has_figures(below)
+        and below[0].y >= line[0].y - 24
+        and all(i.x >= first - 120 for i in below)
+    ):
+        # NAMED BY THE FIGURE COLUMNS UNDER IT, where it has them: Uni-President spaces `收` and
+        # `入` 48 pt apart over one column.
+        figures = _figure_columns(rows, at + 1)
+        names = _names_over([below], figures) if figures else None
+        if names and all(names) and len(figures) % len(cols) == 0:
+            split = [
+                _Column(_tidy(name), (lo + hi) / 2, lo, _nearest(cols, (lo + hi) / 2).year, True)
+                for name, (lo, hi) in zip(names, figures, strict=True)
+            ]
+            if all(
+                sum(1 for c in split if c.year == y.year) == len(split) // len(cols) for y in cols
+            ):
+                return split
     if (
         below
         and not _has_figures(below)
@@ -325,7 +580,7 @@ def _years_header(rows: Sequence[list[Item]], at: int) -> list[_Column] | None:
         and all(i.x >= first - 120 for i in below)
     ):
         split = [
-            _Column(_tidy(i.s), i.centre, i.x, _nearest(cols, i.centre).year)
+            _Column(_tidy(i.s), i.centre, i.x, _nearest(cols, i.centre).year, from_below=True)
             for i in sorted(below, key=lambda i: i.x)
         ]
         if all(sum(1 for s in split if s.year == c.year) == len(below) // len(cols) for c in cols):
@@ -338,6 +593,35 @@ class _Block:
     metric: str
     members: list[tuple[str, str]]
     total: tuple[str, str] | None = None
+    #: A label inside the table naming its kind (Wiwynn's `主要地區市場`, `主要產品`), read as a
+    #: heading after the table's own.
+    kind: str | None = None
+
+
+def _text_kind(text: str, vocabulary: sn.NoteVocabulary) -> str | None:
+    """The kind a heading pattern gives a short label set alone on its line, or None."""
+    return next((h.kind for h in vocabulary.headings if re.search(h.pattern, text)), None)
+
+
+def _outdented(rows: Sequence[list[Item]], at: int, by: float = 10.0) -> bool:
+    """Line `at` starts left of the next labelled row with figures by `by` points or more: a
+    section's label (Largan's `非流動資產`, Chunghwa's `個人家庭` over its products), not the first
+    half of a wrapped member, which starts level with or right of its continuation."""
+    for line in rows[at + 1 : at + 4]:
+        if not _has_figures(line):
+            continue
+        labels = [i for i in line if not _is_figure(i)]
+        return bool(labels) and rows[at][0].x <= min(i.x for i in labels) - by
+    return False
+
+
+def _adds_up(members: Sequence[tuple[str, str]], cell: str) -> bool:
+    """`cell` is the members' sum, within the table's rounding (one unit per member, one more)."""
+    total = sn.number(cell)
+    values = [sn.number(v) for _, v in members]
+    if total is None or any(v is None for v in values):
+        return False
+    return abs(sum(v for v in values if v is not None) - total) <= len(values) + 1
 
 
 def _blocks(
@@ -345,38 +629,71 @@ def _blocks(
     start: int,
     columns: Sequence[_Column],
     vocabulary: sn.NoteVocabulary,
+    *,
+    metric: str | None = None,
 ) -> tuple[list[_Block], int]:
     """The newest year's blocks under a years header, each ending at its total row, and the index
-    of the line after them. A block's metric is its section's label (`來自外部客戶收入:`) or its
-    column's sub-header (`收入`)."""
+    of the line after them. A block's metric is its section's label (`來自外部客戶收入:`), its
+    column's sub-header (`收入`), or `metric`, the one the lines above the table name.
+
+    A TOTAL ROW MAY CARRY NO LABEL: Chunghwa, Wiwynn, Unimicron, Yageo and Accton print the sum
+    under a rule with nothing beside it. A row with figures and no label closes the block when it
+    is the members' sum; any other is no row of the table.
+
+    A SECTION IS WHAT A LABEL ALONE ON ITS LINE OPENS: one ending in a colon or naming a metric
+    (`來自外部客戶收入:`), one naming a kind (Wiwynn's `主要地區市場`, `主要產品`, which keep the
+    metric), or one set left of the rows under it (Largan's `非流動資產`, Chunghwa's `個人家庭`):
+    a section naming no metric is read as none, never as the one before it. So Chunghwa's products,
+    nested under its segments with a subtotal each, are not read as one split."""
     newest = max((c.year for c in columns if c.year is not None), default=None)
     kept = [c for c in columns if c.year == newest]
     label_edge = min(c.left for c in columns) - 40
+    named = any(c.name for c in kept)
+    if not named and start > 0:
+        # A METRIC SET OVER THE YEARS (Yageo, Accton): `來自外部客戶之收入` spans the two
+        # durations and `非流動資產` the two dates beside them, on the line above the header.
+        above = rows[start - 1]
+        first = min(c.left for c in kept) if kept else 0.0
+        if (
+            not _has_figures(above)
+            and above[0].y <= rows[start][0].y + 24
+            and min(i.x for i in above) >= first - 40
+        ):
+            text = text_of(above)
+            metric = next(
+                (text[:k] for k in range(len(text), 1, -1)
+                 if sn._role(text[:k], vocabulary) not in (None, *sn.STRUCTURAL)),
+                metric,
+            )  # fmt: skip
     blocks: list[_Block] = []
     open_: dict[int, _Block] = {}
-    section: str | None = None
+    section: str | None = None if named else metric
+    kind: str | None = None
     # Past the header line, and past its metric sub-header where it has one.
-    i = start + 1 + (1 if kept and kept[0].name else 0)
+    i = start + 1 + (1 if any(c.from_below for c in kept) else 0)
     while i < len(rows):
         line = rows[i]
+        if _is_year_line(line):
+            break
         figures = [it for it in line if _is_figure(it) and any(c.isdigit() for c in it.s)]
-        label = _FOOTNOTE.sub("", "".join(it.s for it in line if it not in figures))
+        # A dash is a nil cell, never part of the label: Unimicron's `美洲` has none in assets.
+        label = _FOOTNOTE.sub("", "".join(it.s for it in line if not _is_figure(it)))
         if not figures:
             if _ends_table(line) or _header(rows, i) is not None or _years_header(rows, i):
                 break
-            name = label.rstrip(":：")
-            if name and (
+            name = cn_note._ENUMERATOR.sub("", label).rstrip(":：")
+            named_kind = _text_kind(name, vocabulary) if name and len(name) <= 12 else None
+            if named_kind is not None:
+                kind = name
+                open_ = {}
+            elif name and (
                 label.endswith((":", "："))
                 or sn._role(name, vocabulary) not in (None, *sn.STRUCTURAL)
+                or (len(name) <= 8 and _outdented(rows, i))
             ):
-                # A section opens (`來自外部客戶收入:`, `非流動資產:`): its rows are its metric's,
-                # and a section naming no metric (`非流動資產`) is read as none, never as the one
-                # before it.
                 section = name
                 open_ = {}
-                i += 1
-                continue
-            if len(label) > 40 or label.endswith("。"):
+            elif len(label) > 40 or label.endswith("。"):
                 break
             i += 1
             continue
@@ -388,12 +705,18 @@ def _blocks(
             )
             if cell is None:
                 continue
-            metric = col.name if section is None else section
-            if not metric:
-                continue
             block = open_.get(n)
+            if not label:
+                if block is not None and len(block.members) >= 2 and _adds_up(block.members, cell):
+                    block.total = ("合計", cell)
+                    blocks.append(block)
+                    del open_[n]
+                continue
+            metric_of = col.name if section is None else section
+            if not metric_of:
+                continue
             if block is None:
-                block = open_[n] = _Block(metric, [])
+                block = open_[n] = _Block(metric_of, [], kind=kind)
             if sn._role(label, vocabulary) == "total":
                 block.total = (label, cell)
                 blocks.append(block)
@@ -485,6 +808,21 @@ def _read(
     )  # fmt: skip
 
 
+def _implied(texts: Sequence[str], vocabulary: sn.NoteVocabulary) -> str | None:
+    """The metric the lines nearest a years table name when its columns name none.
+
+    A line that is a metric's label (`(1)來自外部客戶收入:`, Largan's `收 入`), else `收入` where
+    the caption speaks of revenue and of nothing else (Unimicron's `…收入餘額明細組成如下:`,
+    Yageo's `主要產品收入`). A caption naming assets too (`…收入…與非流動資產…`) implies nothing."""
+    near = texts[-4:]
+    for text in reversed(near):
+        name = cn_note._ENUMERATOR.sub("", text).rstrip(":：")
+        if sn._role(name, vocabulary) not in (None, *sn.STRUCTURAL):
+            return name
+    joined = "".join(near)
+    return "收入" if "收入" in joined and "資產" not in joined else None
+
+
 def read_page_lines(
     pages: Sequence[tuple[int, list[list[Item]]]],
     month_day: str,
@@ -492,37 +830,55 @@ def read_page_lines(
     *,
     default_scale: float | None = None,
 ) -> NoteResult:
-    """The note's duration tables across `pages` (index, lines), read in order. The heading carries
+    """The note's duration tables across `pages` (index, lines), read in order. The headings carry
     onto the next page only; a `單位` line carries to later tables, a table's own unit does not.
+
+    THE HEADINGS ARE A STACK, BY LEVEL. MediaTek opens its region table with `2.地區別資訊` and
+    then `(1)來自外部客戶收入:`, a numbered line of its own: kept as the one heading, the second
+    took the kind the first named. A heading replaces those at its level and below.
+
+    A SEGMENT TABLE CAN BE PRINTED IN TWO HALVES: Uni-President sets seven segments across the
+    page with no total, then its last three, `調整及沖銷` and `合計` under them, each half with the
+    same row labels. A half with no total is kept and joined to the next half whose labels match.
 
     ONE TABLE PER (axis, period, metric), THE LAST READ, as `cn_note` keeps."""
     out = NoteResult()
-    heading: str | None = None
+    headings: list[tuple[int, str]] = []
     carried = default_scale
     read: list[tuple[int, list[SegmentFact]]] = []
     previous: int | None = None
     for index, rows in pages:
         if previous is not None and index != previous + 1:
-            heading = None
+            headings = []
         previous = index
         before: list[str] = []
+        half: tuple[list[_Column], list[list[str]]] | None = None
         i = 0
         while i < len(rows):
             text = text_of(rows[i])
             for m in _UNIT.finditer(text):
-                carried = None if m.group(1) in _FOREIGN else _SCALE[m.group(2)]
+                carried = _unit_scale(m)
             if _NOTE_HEADING.match(text):
-                heading = text
+                level = next((n for p, n in _LEVELS if p.match(text)), len(_LEVELS) + 1)
+                headings = [(n, t) for n, t in headings if n < level] + [(level, text)]
                 before = []
+                half = None
             columns = _header(rows, i)
             years = None if columns is not None else _years_header(rows, i)
             if columns is None and years is None:
+                first = _header_by_figures(rows, i, total=False)
+                if first is not None:
+                    grid, j = _grid(rows, i + 1, first, vocabulary)
+                    if len(grid) >= 2 and all(row[0] for row in grid):
+                        half = (first, grid)
+                        i = j
+                        continue
                 if text:
                     before.append(text)
                 i += 1
                 continue
             out.tables += 1
-            texts = ([heading] if heading else []) + before[-6:]
+            texts = [t for _, t in headings] + before[-6:]
             before = []
             if columns is not None:
                 # The label column's header cell (`114年1月1日至12` / `月31日(百萬元)`) lies above
@@ -538,7 +894,11 @@ def read_page_lines(
                 ):
                     cell.append(text_of(rows[j]))
                     j += 1
-                grid, i = _grid(rows, j, columns)
+                grid, i = _grid(rows, j, columns, vocabulary)
+                if half is not None and [r[0] for r in half[1]] == [r[0] for r in grid]:
+                    columns = [*half[0], *columns]
+                    grid = [[a[0], *a[1:], *b[1:]] for a, b in zip(half[1], grid, strict=True)]
+                half = None
                 period = _period(texts + cell, month_day)
                 scale = _own_scale(texts[-2:] + cell + [c.name for c in columns]) or carried
                 if period is None:
@@ -552,7 +912,7 @@ def read_page_lines(
                 facts = _read(table, vocabulary, scale, period)
             else:
                 assert years is not None
-                blocks, i = _blocks(rows, i, years, vocabulary)
+                blocks, i = _blocks(rows, i, years, vocabulary, metric=_implied(texts, vocabulary))
                 newest = max((c.year for c in years if c.year is not None), default=None)
                 period = _period([f"{newest - 1911}年度"] if newest else texts, month_day)
                 scale = _own_scale(texts[-2:] + [c.name for c in years]) or carried
@@ -570,7 +930,7 @@ def read_page_lines(
                     table = sn.Table(
                         rows=[["", metric], *[[m, v] for m, v in block.members],
                               [block.total[0], block.total[1]]],
-                        before=texts,
+                        before=[*texts, *([block.kind] if block.kind else [])],
                     )  # fmt: skip
                     facts += _read(table, vocabulary, scale, period)
             if facts:
@@ -613,9 +973,9 @@ def default_scale(page_texts: Callable[[int], str], count: int, scan: int = 40) 
     """The report's first `單位：新台幣…` line, in its statements: the unit of every table that
     states none."""
     for index in range(min(scan, count)):
-        m = _UNIT.search(unicodedata.normalize("NFKC", page_texts(index)))
+        m = _UNIT.search(re.sub(r"\s+", "", unicodedata.normalize("NFKC", page_texts(index))))
         if m:
-            return None if m.group(1) in _FOREIGN else _SCALE[m.group(2)]
+            return _unit_scale(m)
     return None
 
 
