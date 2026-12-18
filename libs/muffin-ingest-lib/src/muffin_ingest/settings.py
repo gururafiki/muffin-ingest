@@ -91,6 +91,8 @@ CACHE_LOCATIONS: dict[str, str] = {
     # NSE's API moved to `.in` (2026-11-16: `.com/api` answers 301); its archives serve both.
     "nse": "www.nseindia.in",
     "nse-archives": "nsearchives.nseindia.com",
+    # Taiwan's MOPS document service: report lists and annual-report PDFs (Phase 6c step 8b).
+    "mops": "doc.twse.com.tw",
     "cninfo": "www.cninfo.com.cn",
     "cninfo-static": "static.cninfo.com.cn",
     "wikidata": "query.wikidata.org",

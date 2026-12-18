@@ -28,6 +28,10 @@
       "additional_deps": [],
       "blocking": false
     },
+    "mops_segment:every_mops_report_was_read": {
+      "additional_deps": [],
+      "blocking": false
+    },
     "nasdaq_earnings:nasdaq_window_is_current": {
       "additional_deps": [],
       "blocking": false
@@ -575,6 +579,37 @@
       "partitions": {
         "kind": "dynamic",
         "name": "macro_indicator"
+      },
+      "pools": [
+        "sql"
+      ],
+      "tags": {}
+    },
+    "mops_segment": {
+      "automation_condition": null,
+      "backfill_policy": {
+        "max_partitions_per_run": 10,
+        "type": "MULTI_RUN"
+      },
+      "code_version": null,
+      "deps": {
+        "raw_mops_filings": "IdentityPartitionMapping"
+      },
+      "execution_type": "MATERIALIZATION",
+      "freshness_policy": {
+        "fail_window_seconds": 3024000.0,
+        "kind": "time_window",
+        "warn_window_seconds": null
+      },
+      "group_name": "segments",
+      "io_manager_key": "io_manager",
+      "kinds": [
+        "postgres"
+      ],
+      "owners": [],
+      "partitions": {
+        "kind": "dynamic",
+        "name": "mops_filer"
       },
       "pools": [
         "sql"
@@ -1172,6 +1207,38 @@
       },
       "pools": [
         "yfinance"
+      ],
+      "tags": {}
+    },
+    "raw_mops_filings": {
+      "automation_condition": null,
+      "backfill_policy": {
+        "max_partitions_per_run": 10,
+        "type": "MULTI_RUN"
+      },
+      "code_version": null,
+      "deps": {
+        "security_mops_filer": null
+      },
+      "execution_type": "MATERIALIZATION",
+      "freshness_policy": {
+        "fail_window_seconds": 3024000.0,
+        "kind": "time_window",
+        "warn_window_seconds": null
+      },
+      "group_name": "segments",
+      "io_manager_key": "parquet_io",
+      "kinds": [
+        "mops",
+        "parquet"
+      ],
+      "owners": [],
+      "partitions": {
+        "kind": "dynamic",
+        "name": "mops_filer"
+      },
+      "pools": [
+        "mops"
       ],
       "tags": {}
     },
@@ -2270,6 +2337,29 @@
       ],
       "tags": {}
     },
+    "security_mops_filer": {
+      "automation_condition": null,
+      "backfill_policy": null,
+      "code_version": null,
+      "deps": {},
+      "execution_type": "MATERIALIZATION",
+      "freshness_policy": {
+        "fail_window_seconds": 1209600.0,
+        "kind": "time_window",
+        "warn_window_seconds": null
+      },
+      "group_name": "segments",
+      "io_manager_key": "io_manager",
+      "kinds": [
+        "postgres"
+      ],
+      "owners": [],
+      "partitions": null,
+      "pools": [
+        "sql"
+      ],
+      "tags": {}
+    },
     "security_nse_filer": {
       "automation_condition": "eager (e8e6b7c3b9df)",
       "backfill_policy": null,
@@ -2990,6 +3080,24 @@
         "name": "macro_indicator"
       }
     },
+    "mops_registry": {
+      "assets": [
+        "security_mops_filer"
+      ],
+      "ops": [],
+      "partitions": null
+    },
+    "mops_segments": {
+      "assets": [
+        "mops_segment",
+        "raw_mops_filings"
+      ],
+      "ops": [],
+      "partitions": {
+        "kind": "dynamic",
+        "name": "mops_filer"
+      }
+    },
     "nasdaq_earnings_window": {
       "assets": [
         "nasdaq_earnings",
@@ -3227,6 +3335,18 @@
       "execution_timezone": null,
       "job": "macro_daily"
     },
+    "mops_filers_floor": {
+      "cron_schedule": "35 9 * * *",
+      "default_status": "STOPPED",
+      "execution_timezone": "UTC",
+      "job": "mops_segments"
+    },
+    "mops_registry": {
+      "cron_schedule": "05 8 * * 1",
+      "default_status": "RUNNING",
+      "execution_timezone": "UTC",
+      "job": "mops_registry"
+    },
     "nasdaq_earnings_window": {
       "cron_schedule": "10 7 * * *",
       "default_status": "RUNNING",
@@ -3343,6 +3463,12 @@
         "__anonymous_asset_job_new_macro_series"
       ],
       "minimum_interval_seconds": 3600,
+      "type": "STANDARD"
+    },
+    "new_mops_filers": {
+      "default_status": "RUNNING",
+      "jobs": [],
+      "minimum_interval_seconds": 21600,
       "type": "STANDARD"
     },
     "new_nport_filings": {
