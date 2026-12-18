@@ -3,6 +3,7 @@
 No provider call: a reader change re-reads files already on disk.
 """
 
+import time
 from collections import Counter
 from datetime import date
 from typing import Any
@@ -30,6 +31,7 @@ from muffin_ingest_dagster.defs.edinet.raw import (
 from muffin_ingest_dagster.lib import segment_tables
 from muffin_ingest_dagster.lib.io_managers import RawStore
 from muffin_ingest_dagster.lib.resources import Postgres
+from muffin_ingest_dagster.lib.runtime import stop_at
 
 #: What the registry releases when a company becomes the SEC's (Phase 6c decision 2): its filer row
 #: and what was written under it, so one regulator speaks for it.
@@ -227,8 +229,11 @@ def edinet_document(
 #:   `too_large`    over a size gate: marked, unread;
 #:   `not_zip`      EDINET answered something else: left due, asked again;
 #:   `not_held`     stage 1 has not fetched it (refused or not asked yet): left due;
+#:   `unreached`    the run's time ran out first (`runtime.stop_at`): left due;
 #:   `failed`       the read or the write raised: rolled back and left due.
-SEGMENT_OUTCOMES = ("read", "no_instance", "too_large", "not_zip", "not_held", "failed")
+SEGMENT_OUTCOMES = (
+    "read", "no_instance", "too_large", "not_zip", "not_held", "unreached", "failed",
+)  # fmt: skip
 
 #: How the notes read came to: each table counted once, by `facets.segment_note`.
 NOTE_COUNTS = ("tables", "tables_read", "no_kind", "no_anchor", "no_unit", "skipped_kind")
@@ -259,6 +264,7 @@ def edinet_segment(
     A report stage 1 did not fetch, or fetched as something unrecognisable, is left due.
     """
     keys = list(context.partition_keys)
+    stop = stop_at(context)
     run_id = context.run.run_id
     stats: Counter[str] = Counter({o: 0 for o in SEGMENT_OUTCOMES})
     errors: list[str] = []
@@ -284,6 +290,9 @@ def edinet_segment(
             due = fe.filings(conn, security_ids, fetched_now)
             for filing in due:
                 stats["filings"] += 1
+                if time.time() >= stop:
+                    stats["unreached"] += 1
+                    continue
                 held = fe.held_archive(light, filing.accession)
                 if held is None:
                     stats["not_held"] += 1

@@ -3,6 +3,7 @@
 No provider call: a reader change re-reads files already on disk.
 """
 
+import time
 from collections import Counter
 from datetime import date, timedelta
 from typing import Any
@@ -18,6 +19,7 @@ from muffin_ingest_dagster.defs.segments.raw import FRESH_FLOOR
 from muffin_ingest_dagster.lib import segment_tables
 from muffin_ingest_dagster.lib.io_managers import RawStore
 from muffin_ingest_dagster.lib.resources import Postgres
+from muffin_ingest_dagster.lib.runtime import stop_at
 
 #: The registry runs weekly; a fortnight with no run is a stopped schedule.
 FRESH_TWO_WEEKS = dg.FreshnessPolicy.time_window(fail_window=timedelta(days=14))
@@ -103,8 +105,9 @@ def security_esef_filer(postgres: Postgres) -> dg.MaterializeResult[None]:
 #:   `too_large`   over the size gate: marked, unread;
 #:   `not_json`    the index answered something else: left due, asked again;
 #:   `not_held`    stage 1 has not fetched it (refused or not asked yet): left due;
+#:   `unreached`   the run's time ran out first (`runtime.stop_at`): left due;
 #:   `failed`      the parse or the write raised: rolled back and left due.
-ESEF_OUTCOMES = ("read", "absent", "too_large", "not_json", "not_held", "failed")
+ESEF_OUTCOMES = ("read", "absent", "too_large", "not_json", "not_held", "unreached", "failed")
 #: How the notes read came to, summed over the run's reports.
 NOTE_COUNTS = ("tables", "tables_read", "no_kind", "no_anchor", "no_unit", "skipped_kind")
 
@@ -135,6 +138,7 @@ def esef_segment(
     A report stage 1 did not fetch, or fetched as something unrecognisable, is left due.
     """
     keys = list(context.partition_keys)
+    stop = stop_at(context)
     run_id = context.run.run_id
     stats: Counter[str] = Counter({o: 0 for o in ESEF_OUTCOMES})
     errors: list[str] = []
@@ -184,6 +188,9 @@ def esef_segment(
         with postgres.connect() as conn:
             for filing in due:
                 stats["filings"] += 1
+                if time.time() >= stop:
+                    stats["unreached"] += 1
+                    continue
                 held = esef.held_report(light, filing.accession)
                 if held is None:
                     stats["not_held"] += 1
