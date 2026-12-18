@@ -3,6 +3,7 @@
 No provider call: a reader change re-reads files already on disk.
 """
 
+import time
 from collections import Counter
 from datetime import date, timedelta
 from typing import Any
@@ -20,6 +21,7 @@ from muffin_ingest_dagster.defs.segments.raw import FRESH_FLOOR
 from muffin_ingest_dagster.lib import segment_tables
 from muffin_ingest_dagster.lib.io_managers import RawStore
 from muffin_ingest_dagster.lib.resources import Postgres
+from muffin_ingest_dagster.lib.runtime import stop_at
 
 #: The registry runs weekly; a fortnight with no run is a stopped schedule.
 FRESH_TWO_WEEKS = dg.FreshnessPolicy.time_window(fail_window=timedelta(days=14))
@@ -104,8 +106,11 @@ def security_mops_filer(postgres: Postgres) -> dg.MaterializeResult[None]:
 #:   `too_large`   over the size gate: marked, unread;
 #:   `unreadable`  the parsing child raised, died or ran out of memory or time: marked;
 #:   `not_held`    stage 1 has not fetched it (refused or not asked yet): left due;
+#:   `unreached`   the run's time ran out first (`runtime.stop_at`): left due;
 #:   `failed`      the write raised: rolled back and left due.
-MOPS_OUTCOMES = ("read", "no_report", "too_large", "unreadable", "not_held", "failed")
+MOPS_OUTCOMES = (
+    "read", "no_report", "too_large", "unreadable", "not_held", "unreached", "failed",
+)  # fmt: skip
 
 _LIGHT = ("document", "accession", "outcome", "fetched_at", "run_id")
 
@@ -135,6 +140,7 @@ def mops_segment(
     A split whose table states a unit wrong by a factor is put right against the company's stored
     revenue (`cninfo.rescale_misstated_units`), as China's are."""
     keys = list(context.partition_keys)
+    stop = stop_at(context)
     run_id = context.run.run_id
     stats: Counter[str] = Counter({o: 0 for o in MOPS_OUTCOMES})
     errors: list[str] = []
@@ -193,6 +199,9 @@ def mops_segment(
             revenue = cn.annual_revenue(conn, filer.security_ids) if due else {}
             for filing in due:
                 stats["filings"] += 1
+                if time.time() >= stop:
+                    stats["unreached"] += 1
+                    continue
                 held = fm.held_report(light, filing.accession)
                 if held is None:
                     stats["not_held"] += 1

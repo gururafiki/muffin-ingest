@@ -3,6 +3,7 @@
 No provider call: a parser change re-reads files already on disk.
 """
 
+import time
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from datetime import date, timedelta
@@ -39,6 +40,7 @@ from muffin_ingest_dagster.defs.segments.raw import (
 from muffin_ingest_dagster.lib import segment_tables
 from muffin_ingest_dagster.lib.io_managers import RawStore
 from muffin_ingest_dagster.lib.resources import Postgres
+from muffin_ingest_dagster.lib.runtime import stop_at
 
 #: What a filing considered in a run came to. They sum to `filings`.
 #:   `read`         its instance was parsed, its rows written, and it was marked;
@@ -47,8 +49,11 @@ from muffin_ingest_dagster.lib.resources import Postgres
 #:   `unreachable`  SEC answered a server error for it on `sec_segments.DEAD_AFTER_DAYS` separate
 #:                  days: marked, nothing written or retracted;
 #:   `not_held`     stage 1 has not fetched it (refused, or not asked yet): left due;
+#:   `unreached`    the run's time ran out first (`runtime.stop_at`): left due;
 #:   `failed`       the parse or the write raised: rolled back and left due.
-SEGMENT_OUTCOMES = ("read", "no_instance", "too_large", "unreachable", "not_held", "failed")
+SEGMENT_OUTCOMES = (
+    "read", "no_instance", "too_large", "unreachable", "not_held", "unreached", "failed",
+)  # fmt: skip
 
 #: The columns that say what a filer's file holds, without a document's body.
 _LIGHT = ("accession", "document", "outcome", "fetched_at", "run_id")
@@ -96,6 +101,7 @@ def sec_segment(
     those two filings in the other order.
     """
     keys = list(context.partition_keys)
+    stop = stop_at(context)
     run_id = context.run.run_id
     light = {
         key: _by_accession(raw_store.stored_rows_for(SEC_INSTANCE, key, _LIGHT)) for key in keys
@@ -122,6 +128,9 @@ def sec_segment(
         with postgres.connect() as conn:
             for filing in filings:
                 stats["filings"] += 1
+                if time.time() >= stop:
+                    stats["unreached"] += 1
+                    continue
                 stored = light[key].get(filing.accession, [])
                 held = sec_segments.finished(stored)
                 unreachable = held is None and sec_segments.is_dead(stored)
@@ -364,6 +373,7 @@ def security_cninfo_filer(
 #:   `unreachable` CNINFO answered a server error for it on `cn.DEAD_AFTER_DAYS` separate days
 #:                 and never the PDF: marked with no rows, its earlier rows kept (2026-12-04);
 #:   `not_held`    stage 1 has not fetched it (refused, unasked, or pruned): left due;
+#:   `unreached`   the run's time ran out first (`runtime.stop_at`): left due;
 #:   `failed`      the write raised: rolled back and left due.
 CNINFO_OUTCOMES = (
     "read",
@@ -372,6 +382,7 @@ CNINFO_OUTCOMES = (
     "unreadable",
     "unreachable",
     "not_held",
+    "unreached",
     "failed",
 )
 
@@ -404,6 +415,7 @@ def cninfo_segment(
     unreadable. A report stage 1 did not fetch is left due, and a refusal never reaches here.
     """
     keys = list(context.partition_keys)
+    stop = stop_at(context)
     run_id = context.run.run_id
     stats: Counter[str] = Counter({o: 0 for o in CNINFO_OUTCOMES})
     errors: list[str] = []
@@ -466,6 +478,9 @@ def cninfo_segment(
             revenue = cn.annual_revenue(conn, filer.security_ids) if due else {}
             for filing in due:
                 stats["filings"] += 1
+                if time.time() >= stop:
+                    stats["unreached"] += 1
+                    continue
                 held = cn.held_report(light, filing.accession)
                 facts: list[segments.SegmentFact] | None = None
                 if held is None and cn.is_dead(light, filing.accession):
@@ -633,8 +648,9 @@ def security_dart_filer(
 #:   `too_large`    over the size gate: marked, unread;
 #:   `not_zip`      DART answered something else: left due, asked again;
 #:   `not_held`     stage 1 has not fetched it (refused or not asked yet): left due;
+#:   `unreached`    the run's time ran out first (`runtime.stop_at`): left due;
 #:   `failed`       the parse or the write raised: rolled back and left due.
-DART_OUTCOMES = ("read", "no_instance", "too_large", "not_zip", "not_held", "failed")
+DART_OUTCOMES = ("read", "no_instance", "too_large", "not_zip", "not_held", "unreached", "failed")
 
 #: The columns that say what a filer's file holds, without a document's body.
 _DART_LIGHT = ("document", "accession", "outcome", "fetched_at", "run_id")
@@ -664,6 +680,7 @@ def dart_segment(
     large. A report stage 1 did not fetch, or fetched as something unrecognisable, is left due.
     """
     keys = list(context.partition_keys)
+    stop = stop_at(context)
     run_id = context.run.run_id
     stats: Counter[str] = Counter({o: 0 for o in DART_OUTCOMES})
     errors: list[str] = []
@@ -710,6 +727,9 @@ def dart_segment(
         with postgres.connect() as conn:
             for filing in due:
                 stats["filings"] += 1
+                if time.time() >= stop:
+                    stats["unreached"] += 1
+                    continue
                 held = fd.held_archive(light, filing.accession)
                 if held is None:
                     stats["not_held"] += 1
@@ -795,7 +815,10 @@ def dart_segment(
 
 #: How a due result can end in stage 2. They partition `filings`, so they sum to it. `standalone`
 #: is read and wanted nothing: every company files twice, and the consolidated filing is the one.
-NSE_OUTCOMES = ("read", "standalone", "no_instance", "not_answer", "not_held", "failed")
+#: `unreached` is a result the run's time ran out before (`runtime.stop_at`), left due.
+NSE_OUTCOMES = (
+    "read", "standalone", "no_instance", "not_answer", "not_held", "unreached", "failed",
+)  # fmt: skip
 
 _NSE_LIGHT = ("document", "accession", "outcome", "fetched_at", "run_id")
 
@@ -826,6 +849,7 @@ def nse_segment(
     is left due.
     """
     keys = list(context.partition_keys)
+    stop = stop_at(context)
     run_id = context.run.run_id
     stats: Counter[str] = Counter({o: 0 for o in NSE_OUTCOMES})
     errors: list[str] = []
@@ -879,6 +903,9 @@ def nse_segment(
         with postgres.connect() as conn:
             for filing in due:
                 stats["filings"] += 1
+                if time.time() >= stop:
+                    stats["unreached"] += 1
+                    continue
                 held = fn.held_instance(light, filing.accession)
                 if held is None:
                     stats["not_held"] += 1

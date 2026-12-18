@@ -327,6 +327,22 @@ def test_a_first_visit_fetches_and_reads_only_the_annual_consolidated_reports(
     )
 
 
+def test_a_run_past_its_stop_time_reads_nothing_and_leaves_every_report_due(
+    tmp_path: Path, provider: Mops, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Stage 1 fetches; stage 2 finds its time spent (`runtime.stop_at`), so the run ends by itself
+    # with every report left due and counted, rather than being ended by Dagster mid-read.
+    monkeypatch.setattr(core, "stop_at", lambda context: 0.0)
+    instance = instance_with(DELTA, HON_HAI)
+    result = run(tmp_path, instance, [DELTA, HON_HAI])
+    assert result.success
+    stage2 = meta(result, "mops_segment")
+    assert stage2["unreached"] == stage2["filings"] == stage2["outcomes"] == 3
+    assert stage2["read"] == 0
+    assert marked() == set()
+    assert READ == []
+
+
 def test_a_second_visit_asks_nothing_while_the_list_is_young(
     tmp_path: Path, provider: Mops
 ) -> None:

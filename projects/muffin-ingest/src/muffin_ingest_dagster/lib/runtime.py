@@ -11,6 +11,11 @@ ends: venue walk `d89bb306` hung for 26.8 hours on 2026-09-21 holding the OpenFI
 below comes from that job's measured run times, 2026-09-20..10-04.
 """
 
+import math
+import time
+
+import dagster as dg
+
 # PRIVATE MODULE, IMPORTED ON PURPOSE, as `priority.py` does: a literal would keep working if
 # Dagster renamed the tag, and would then limit nothing, silently.
 from dagster._core.storage.tags import MAX_RUNTIME_SECONDS_TAG
@@ -74,3 +79,27 @@ MOPS_RUN: dict[str, str] = {MAX_RUNTIME_SECONDS_TAG: "1800"}
 #: ONE ESEF RUN: five filers' lists and the annual reports due, one request every eight seconds,
 #: bounded by its own 15-minute budget. Thirty minutes is twice that budget.
 XBRL_ORG_RUN: dict[str, str] = {MAX_RUNTIME_SECONDS_TAG: "1800"}
+
+
+#: How long before its run's limit a step starts no more work: one report's read (`cn_child` allows
+#: a document 120 s) and its write fit in it.
+STOP_MARGIN_SECONDS = 180.0
+
+
+def stop_at(context: dg.AssetExecutionContext, margin: float = STOP_MARGIN_SECONDS) -> float:
+    """The time (`time.time()`) past which a step starts no more work, so that its run ends by
+    itself rather than being ended: the run's own `dagster/max_runtime`, counted from when the run
+    started, less `margin`. Infinity for a run with no limit.
+
+    WHY. A segment lane's stage 2 reads every due report its raw holds, with no budget of its own.
+    After a parser bump that is every report of every filer in the run: CNINFO's floor runs after
+    version 25 named ~500 reports each, stage 2 ran past 30 minutes, and Dagster ended six of them
+    on 2026-12-15/16. The work done was kept (each report is marked as it is written), but every
+    such run read as a failure and fired the failed-run alert. Stopping at this time leaves the rest
+    due and counted (`unreached`), as stage 1's budget does for the requests it does not make."""
+    limit = context.run.tags.get(MAX_RUNTIME_SECONDS_TAG)
+    if limit is None:
+        return math.inf
+    record = context.instance.get_run_record_by_id(context.run.run_id)
+    started = record.start_time if record is not None and record.start_time else time.time()
+    return started + float(limit) - margin
