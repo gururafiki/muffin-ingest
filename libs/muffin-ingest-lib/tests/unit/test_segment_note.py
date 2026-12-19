@@ -1327,6 +1327,40 @@ def test_a_labelled_line_decides_the_reading_before_a_count_of_members() -> None
     assert placed == {"物流事業": 500e6, "海運事業": 400e6, "不動産事業": 100e6}
 
 
+def test_a_table_cut_above_its_figures_is_one_table() -> None:
+    """J-Oil Mills (E00434) prints its unit row, its header and its body as three HTML tables of
+    one width with nothing between. Read apart, the body had no column names and its products were
+    read as the split; stacked, its segments add up to the company's revenue."""
+    unit = _rows(("", "", "", "(単位:百万円)", "(単位:百万円)", "(単位:百万円)"))
+    header = _rows(
+        ("", "報告セグメント", "報告セグメント", "報告セグメント", "合計", "連結財務諸表計上額"),
+        ("", "油脂事業", "スペシャリティフード事業", "計", "合計", "連結財務諸表計上額"),
+    )
+    body = _rows(
+        ("売上高", "", "", "", "", ""),
+        ("家庭用油脂", "300", "-", "300", "300", "300"),
+        ("業務用油脂", "500", "-", "500", "500", "500"),
+        ("乳系PBF", "-", "200", "200", "200", "200"),
+        ("外部顧客への売上高", "800", "200", "1,000", "1,000", "1,000"),
+    )
+    html = (
+        "<p>報告セグメントごとの売上高に関する情報</p>"
+        "<p>当連結会計年度(自 2025年4月1日 至 2026年3月31日)</p>"
+        f"<table>{unit}</table><table>{header}</table><table>{body}</table>"
+    )
+    r = _one(html, _revenue(1_000e6))
+    assert r.tables == 1
+    assert _members(r) == {"油脂事業": 800e6, "スペシャリティフード事業": 200e6}
+    # A figure-less table of another width is no header of the next: a description of the
+    # segments (two columns) before the figures stays its own table.
+    described = html.replace(
+        f"<table>{unit}</table><table>{header}</table>",
+        "<table>" + _rows(("報告セグメント", "主要な製品"), ("油脂事業", "食用油")) + "</table>"
+        f"<table>{unit}</table><table>{header}</table>",
+    )
+    assert _one(described, _revenue(1_000e6)).tables == 2
+
+
 def test_kept_figures_never_decide_which_way_a_table_is_read() -> None:
     """E00250's shape: product lines as rows under segments across. Adding an adjustment column of
     dashes adds a kept figure to one reading; it must not change which reading is the split (it

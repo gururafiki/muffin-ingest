@@ -969,11 +969,37 @@ def _page_joined(found: list[Table]) -> list[Table]:
     tagged-split check's disputes, 2026-12-12)."""
     out: list[Table] = []
     for table in found:
-        if out and _continues(out[-1], table):
+        if out and _stacks(out[-1], table):
+            out[-1] = _stack(out[-1], table)
+        elif out and _continues(out[-1], table):
             out[-1] = _join(out[-1], table)
         else:
             out.append(table)
     return out
+
+
+def _stacks(first: Table, second: Table) -> bool:
+    """`second` is `first`'s body, the table cut ABOVE its figures rather than beside them: J-Oil
+    Mills (E00434) prints its unit row, its header and its body as three HTML tables, each as
+    wide as the others, with nothing between. Read alone, the body had no column names, its
+    products were read as the split, and the header named nothing (the tagged-split check's
+    disputes, 2026-12-19). `first` holds no figure; nothing but a unit line stands between."""
+    if any(text.strip() and not _UNIT_TEXT.fullmatch(clean(text)) for text in second.before):
+        return False
+    if not first.rows or not second.rows or _header_height(first.rows) != len(first.rows):
+        return False
+    return len(first.rows[0]) == len(second.rows[0]) and len(first.rows[0]) > 2
+
+
+def _stack(first: Table, second: Table) -> Table:
+    """The two as one table, `second`'s rows under `first`'s."""
+
+    def flags(f1: list[list[bool]] | None, f2: list[list[bool]] | None) -> list[list[bool]] | None:
+        return None if f1 is None or f2 is None else [*f1, *f2]
+
+    return Table(rows=[*first.rows, *second.rows], before=[*first.before, *second.before],
+                 copies=flags(first.copies, second.copies),
+                 spanned=flags(first.spanned, second.spanned))  # fmt: skip
 
 
 def _is_number_row(row: Sequence[str]) -> bool:
