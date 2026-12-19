@@ -395,6 +395,19 @@ def _caption(text: str) -> bool:
 
 #: A Japanese fiscal year named in a header: 「前連結会計年度」, 「当事業年度」.
 _FISCAL_YEAR = re.compile(r"(前|当)(連結)?(会計|事業)年度")
+#: A table's period line, set in pieces before it: 「当連結会計年度(自」「2025年4月1日」「至」
+#: 「2026年3月31日」「)」, perhaps with its unit after it.
+_PERIOD_OPENS = re.compile(r"(前|当)(?:連結)?(?:会計|事業)年度\s*[(（]\s*自")
+_PERIOD_REST = re.compile(r"[\s\d年月日至)）]*(?:[(（]\s*単位\s*[:：][^)）]*[)）])?\s*")
+
+
+def _year_half(before: Sequence[str]) -> str | None:
+    """「前」 or 「当」 when the lines before a table end with a fiscal year's period line."""
+    text = "".join(before[-8:])
+    found = list(_PERIOD_OPENS.finditer(text))
+    if not found or not _PERIOD_REST.fullmatch(text[found[-1].end() :]):
+        return None
+    return found[-1].group(1)
 
 
 def _member_text(label: str, spaced: bool) -> str:
@@ -767,7 +780,19 @@ _NOTE_MARK = re.compile(r"^(\(注|注\s*\d|※|\*)")
 #: business table (2026-12-12, two of the reports the tagged-split check disputes). Nor does it
 #: open with a particle carrying the sentence on: E31640's 「には、のれんの償却額」 stands alone
 #: between its amounts, and it skipped that filer's FY2026 table (the gate, 2026-12-12).
-_FRAGMENT = re.compile(r"^(?:[、，,]|[ぁ-ゖ]{1,3}、)|\d\s*(?:百万円|千円|億円|円)")
+#: THE CHECK OF EVERY FILER'S NEWEST REPORT FOUND EIGHT MORE (2026-12-19), each skipping the
+#: current year's business table after the prior year's footnotes:
+#:   - a piece opening with a particle: 「との差は、のれん等の償却費」,
+#:     「の主なものは、のれんの未償却残高」, and 「のれん」 alone (a heading may open with
+#:     「のれんの…」, never be the word alone);
+#:   - one opening with a conjunction: 「及びのれん償却額」;
+#:   - a numbered footnote item that is a clause,
+#:     「(1)セグメント利益の調整額の主な内容は、のれんの償却額」, or that names an adjustment,
+#:     「(4)減損損失の調整額」.
+_FRAGMENT = re.compile(
+    r"^(?:[、，,]|(?!のれん.)[ぁ-ゖ]|及び|並びに|又は)"
+    r"|\d\s*(?:百万円|千円|億円|円)|は、|の調整額$"
+)
 
 
 def _is_heading(text: str) -> bool:
@@ -1254,6 +1279,7 @@ def read_note(
         return kept
 
     found = tables(html, inline=vocabulary.spaced)
+    previous: tuple[str | None, str | None] = (None, None)
     for table in found if vocabulary.spaced else _page_joined(found):
         out.tables += 1
         seen = _printed(table, out.tables - 1)
@@ -1269,6 +1295,15 @@ def read_note(
         if detect_numbers:
             table = in_convention(table, convention_of(table))
         own = _kind(table.before, vocabulary)
+        half = None if vocabulary.spaced else _year_half(table.before)
+        if half == "当" and previous[0] == "前" and previous[1] is not None:
+            # A YEAR PAIR KEEPS ITS KIND. The current year's table, opened by
+            # 「当連結会計年度(自…」, follows the prior year's, and what stands between them is the
+            # prior table's footnotes. Three filers' footnotes run on into an impairment item
+            # (「4.報告セグメントごとの固定資産の減損損失又はのれん等に関する情報」, then a
+            # paragraph), and read as a heading it skipped the current year's business table
+            # (2026-12-19).
+            own = previous[1]
         # A KIND NAMED IN EUROPEAN PROSE IS LOCAL TO ITS TABLE. Iberdrola introduces a table of
         # non-current assets "by geographic location" and follows it with its business segments
         # under no sentence at all; carried over, the business table read as geography. The
@@ -1305,6 +1340,7 @@ def read_note(
             # 2026-12-12, cost three filers their product splits before this). A skip keeps its
             # table too: a goodwill table by segment is headed by the segments.
             table_kind = "business"
+        previous = (half, table_kind)
         if table_kind is None:
             out.no_kind += 1
             record("no_kind", None, scale)
