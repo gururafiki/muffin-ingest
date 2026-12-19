@@ -86,17 +86,16 @@ CNINFO_UNREAD_AFTER_DAYS = 7
 def every_cninfo_report_was_read(postgres: Postgres) -> dg.AssetCheckResult:
     """No full annual report has been held a week and never read, and none is behind the parser.
 
-    A WARN, NOT AN ERROR, WHILE THE EDGE'S BACKLOG DRAINS: on 2026-11-15, 30,915 full reports were
-    unread, most for two months, and an ERROR from the first evaluation would sit red for the weeks
-    the drain takes, which is how a gate stops being read. It becomes an ERROR once the backlog is
-    drained (docs/deferred/2026-11-15-the-china-segment-backlog-drains-by-backfill.md in
-    the umbrella).
+    A REPORT NEVER READ IS AN ERROR, which the Grafana check alert sees; behind the parser is a
+    WARN, since a version bump re-queues every held report. It was a WARN while the edge's backlog
+    drained (30,915 unread on 2026-11-15); on 2026-12-19 no report had been unread a week.
+    Evaluated daily by `segment_read_checks`, so a stopped floor is seen too.
     """
     with postgres.connect() as conn:
         found = cn.unread(conn, CNINFO_UNREAD_AFTER_DAYS)
     return dg.AssetCheckResult(
         passed=found.never_read == 0 and found.behind_the_parser == 0,
-        severity=dg.AssetCheckSeverity.WARN,
+        severity=(dg.AssetCheckSeverity.ERROR if found.never_read else dg.AssetCheckSeverity.WARN),
         metadata={
             "never_read": found.never_read,
             "securities": found.securities,
@@ -141,14 +140,14 @@ DART_UNREAD_AFTER_DAYS = 37
 
 @dg.asset_check(asset=DART_SEGMENT, blocking=False)
 def every_dart_filing_was_read(postgres: Postgres) -> dg.AssetCheckResult:
-    """No annual report has been held past a floor cycle and never read, and none is behind the
-    parser. A WARN while the registry's newly mapped filers drain (894 Korean equities against the
-    443 the edge had found, 2026-11-16); an ERROR once they have."""
+    """No annual report has been held past a floor cycle and never read (an ERROR), and none is
+    behind the parser (a WARN). It was a WARN while the registry's newly mapped filers drained; on
+    2026-12-19 none was unread past a floor cycle. Evaluated daily by `segment_read_checks`."""
     with postgres.connect() as conn:
         found = fd.unread(conn, DART_UNREAD_AFTER_DAYS)
     return dg.AssetCheckResult(
         passed=found.never_read == 0 and found.behind_the_parser == 0,
-        severity=dg.AssetCheckSeverity.WARN,
+        severity=(dg.AssetCheckSeverity.ERROR if found.never_read else dg.AssetCheckSeverity.WARN),
         metadata={
             "never_read": found.never_read,
             "securities": found.securities,
@@ -166,13 +165,13 @@ NSE_UNREAD_AFTER_DAYS = 37
 
 @dg.asset_check(asset=NSE_SEGMENT, blocking=False)
 def every_nse_filing_was_read(postgres: Postgres) -> dg.AssetCheckResult:
-    """No `.xml` result has been held past a floor cycle and never read, and none is behind the
-    parser."""
+    """No `.xml` result has been held past a floor cycle and never read (an ERROR), and none is
+    behind the parser (a WARN). Evaluated daily by `segment_read_checks`."""
     with postgres.connect() as conn:
         found = fn.unread(conn, NSE_UNREAD_AFTER_DAYS)
     return dg.AssetCheckResult(
         passed=found.never_read == 0 and found.behind_the_parser == 0,
-        severity=dg.AssetCheckSeverity.WARN,
+        severity=(dg.AssetCheckSeverity.ERROR if found.never_read else dg.AssetCheckSeverity.WARN),
         metadata={
             "never_read": found.never_read,
             "securities": found.securities,

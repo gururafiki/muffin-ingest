@@ -3214,6 +3214,16 @@
         "name": "sec_filer"
       }
     },
+    "segment_read_checks": {
+      "assets": [],
+      "ops": [
+        "cninfo_segment_every_cninfo_report_was_read",
+        "dart_segment_every_dart_filing_was_read",
+        "esef_segment_every_esef_filing_was_read",
+        "nse_segment_every_nse_filing_was_read"
+      ],
+      "partitions": null
+    },
     "yahoo_companies": {
       "assets": [
         "company_news",
@@ -3382,6 +3392,12 @@
       "default_status": "RUNNING",
       "execution_timezone": "UTC",
       "job": "filer_siblings"
+    },
+    "segment_read_checks_daily": {
+      "cron_schedule": "20 16 * * *",
+      "default_status": "RUNNING",
+      "execution_timezone": "UTC",
+      "job": "segment_read_checks"
     },
     "weekly_promotion_wave": {
       "cron_schedule": "17 6 * * 1",

@@ -14,13 +14,14 @@ UNREAD_AFTER_DAYS = 37
 
 @dg.asset_check(asset=ESEF_SEGMENT, blocking=False)
 def every_esef_filing_was_read(postgres: Postgres) -> dg.AssetCheckResult:
-    """No annual report has been held past a floor cycle and never read, and none is behind the
-    parser. A WARN while the first pass over the grid drains; an ERROR once it has."""
+    """No annual report has been held past a floor cycle and never read (an ERROR), and none is
+    behind the parser (a WARN). It was a WARN while the first pass over the grid drained; on
+    2026-12-19 none was unread past a floor cycle. Evaluated daily by `segment_read_checks`."""
     with postgres.connect() as conn:
         found = esef.unread(conn, UNREAD_AFTER_DAYS)
     return dg.AssetCheckResult(
         passed=found.never_read == 0 and found.behind_the_parser == 0,
-        severity=dg.AssetCheckSeverity.WARN,
+        severity=(dg.AssetCheckSeverity.ERROR if found.never_read else dg.AssetCheckSeverity.WARN),
         metadata={
             "never_read": found.never_read,
             "securities": found.securities,
