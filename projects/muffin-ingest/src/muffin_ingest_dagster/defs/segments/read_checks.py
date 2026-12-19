@@ -1,0 +1,43 @@
+"""The regulator lanes' read checks, evaluated daily whatever the lanes ran.
+
+A CHECK ON AN ASSET IS EVALUATED ONLY WHEN THE ASSET MATERIALISES, so a floor that stopped would
+also stop the check that should report it. EDINET learned this first (`edinet_read_check`,
+2026-12-04): its check last evaluated four days before anyone noticed its queue had stopped. These
+four lanes are checked the same way, in one daily job.
+"""
+
+import dagster as dg
+
+from muffin_ingest_dagster.defs.esef.checks import every_esef_filing_was_read
+from muffin_ingest_dagster.defs.segments.checks import (
+    every_cninfo_report_was_read,
+    every_dart_filing_was_read,
+    every_nse_filing_was_read,
+)
+from muffin_ingest_dagster.lib.runtime import SHORT_RUN
+
+#: THE NAME IS STATE (`tests/test_definitions_snapshot.py`).
+SEGMENT_READ_CHECKS_JOB = "segment_read_checks"
+
+#: Four queries, each a few seconds.
+segment_read_checks_job = dg.define_asset_job(
+    SEGMENT_READ_CHECKS_JOB,
+    selection=dg.AssetSelection.checks(
+        every_cninfo_report_was_read,
+        every_dart_filing_was_read,
+        every_nse_filing_was_read,
+        every_esef_filing_was_read,
+    ),
+    run_tags=SHORT_RUN,
+)
+
+
+@dg.schedule(
+    job=segment_read_checks_job,
+    cron_schedule="20 16 * * *",
+    execution_timezone="UTC",
+    default_status=dg.DefaultScheduleStatus.RUNNING,
+    description="CNINFO's, DART's, NSE's and ESEF's read checks, daily 16:20 UTC.",
+)
+def segment_read_checks_daily(context: dg.ScheduleEvaluationContext) -> dg.RunRequest:
+    return dg.RunRequest(run_key=context.scheduled_execution_time.date().isoformat())
