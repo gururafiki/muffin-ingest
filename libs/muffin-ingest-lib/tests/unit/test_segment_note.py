@@ -1379,6 +1379,9 @@ def test_a_piece_of_a_footnote_is_no_heading(fragment: str) -> None:
         ["報告セグメントの情報は、以下の通りであります。"],
         ["移行日、前連結会計年度及び当連結会計年度における当社グループの事業の種類別セグメント情報は、",
          "以下のとおりであります。"],
+        # Only the last clause introduces the table: the one before it names customers.
+        ["主要な顧客ごとの情報は記載を省略しております。なお、報告セグメントの情報は、",
+         "以下の通りであります。"],
     ],
 )  # fmt: skip
 def test_a_sentence_introducing_the_table_names_its_kind(intro: list[str]) -> None:
@@ -1391,7 +1394,7 @@ def test_a_sentence_introducing_the_table_names_its_kind(intro: list[str]) -> No
         "<tr><td>外部顧客への売上高</td><td>900</td><td>100</td><td>1,000</td></tr></table>"
     )
     assert _members(_one(html, _revenue(1_000e6))) == {"CRM事業": 900e6, "その他": 100e6}
-    footnote = html.replace(lines, "<p>2.セグメント情報の内容は、以下のとおりであります。</p>")
+    footnote = html.replace(lines, "<p>2.報告セグメントの情報は、以下のとおりであります。</p>")
     assert _one(footnote, _revenue(1_000e6)).no_kind == 1
 
 
