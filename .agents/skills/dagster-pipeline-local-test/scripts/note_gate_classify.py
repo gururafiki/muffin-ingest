@@ -4,7 +4,8 @@
 
 A fact is [axis, member, metric, period_type, end, value, partition, parent]. A difference in one
 report is one of: a move between placed and unplaced (`to_unplaced`, `to_placed`, `repartition`),
-an axis, year or value change of an otherwise equal fact, or a fact gone or added outright. Read
+an axis, year or value change of an otherwise equal fact, a fact whose key left while its metric
+and value are still read (`renamed`), or a fact gone or added outright. Read
 every LOST split and every `gone` example before shipping: the user's rule is that nothing a reader
 read is lost without a cause.
 
@@ -100,8 +101,14 @@ for doc in both:
                       if old_ok and not new_ok else "both" if new_ok else "neither"] += 1
             gone.discard(g)
             added.discard(a)
+    # A FACT GONE UNDER ITS KEY MAY STILL BE READ: a region repeated under two groups is renamed
+    # `<group><region>` once a split table's halves are joined, and a flow the old reader dated at
+    # an instant moves to its year. 849 facts left that way in one gate (2026-12-19) and every value
+    # was still read. `gone` is kept for a value the new side reads nowhere in the report.
+    kept = {(f[2], str(round(float(f[5])))) for f in new[doc].get("facts") or []}
     for g in gone:
-        note("gone", doc, g[1], g[2], g[4], g[5], g[6])
+        moved = (g[2], str(round(float(g[5])))) in kept
+        note("renamed" if moved else "gone", doc, g[0], g[1], g[2], g[3], g[4], g[5], g[6])
     for a in added:
         note("added", doc, a[1], a[2], a[4], a[5], a[6])
 
