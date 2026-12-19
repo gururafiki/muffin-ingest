@@ -42,7 +42,7 @@ import re
 import unicodedata
 from collections import Counter
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from muffin_ingest.facets import cn_note
 from muffin_ingest.facets import segment_note as sn
@@ -95,6 +95,9 @@ _YEAR_CELL = re.compile(r"^(?:民國)?(\d{2,4})\s*年(?:度)?$")
 #: A piece of a balance date set beside a header's years: `12`, `月`, `31`, `日`, `114.12.31`.
 _DATE_PIECE = re.compile(r"^(?:\d{1,2}\s*[月日]?|[月日]|\d{2,4}\.\d{1,2}\.\d{1,2})$")
 _DATE = re.compile(r"(?<!\d)\d{2,4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日")
+#: A balance date in dots, `114.12.31`: Allis Electric heads its non-current assets with it, under
+#: the revenue table. It reads as a figure, so a line of them ends a block of rows explicitly.
+_DOTTED_DATE = re.compile(r"(?<![\d.])\d{2,4}\.\d{1,2}\.\d{1,2}(?![\d.])")
 #: A date line that still covers a year: `114年1月1日至12月31日`, `114年度`.
 _COVERS_YEAR = re.compile(r"年\s*度|至")
 #: A footnote mark inside a label: `部門損益(註)`, `(註1)`.
@@ -507,6 +510,12 @@ def _year_cells(line: Sequence[Item]) -> tuple[list[Item], set[int]]:
     while k < len(items):
         item = items[k]
         if _YEAR_CELL.fullmatch(item.s):
+            # Asia Cement's FY2022 sets `111年` and `度` as two items: one cell.
+            if item.s.endswith("年") and k + 1 < len(items) and items[k + 1].s == "度":
+                cells.append(Item(item.s + "度", item.x, item.y, items[k + 1].end))
+                used.update((id(item), id(items[k + 1])))
+                k += 2
+                continue
             cells.append(item)
             used.add(id(item))
             k += 1
@@ -625,6 +634,45 @@ def _adds_up(members: Sequence[tuple[str, str]], cell: str) -> bool:
     return abs(sum(v for v in values if v is not None) - total) <= len(values) + 1
 
 
+def _metric_prefix(text: str, vocabulary: sn.NoteVocabulary) -> str | None:
+    """The longest start of `text` naming a metric: `部門收入` of `部門收入部門損益`."""
+    return next(
+        (text[:k] for k in range(len(text), 1, -1)
+         if sn._role(text[:k], vocabulary) not in (None, *sn.STRUCTURAL)),
+        None,
+    )  # fmt: skip
+
+
+def _group_names(
+    above: Sequence[Item],
+    columns: Sequence[_Column],
+    kept: Sequence[_Column],
+    vocabulary: sn.NoteVocabulary,
+) -> list[str]:
+    """The metric over each group of year columns, where a years header repeats its years.
+
+    TWO METRICS SIDE BY SIDE OVER ONE YEARS LINE: Asia Cement, Taiwan Cement and Far Eastern New
+    Century print `部門收入` and `部門損益` letter-spaced over the years `114年度 113年度 114年度
+    113年度`. Named from the whole line, both newest columns were revenue, and the profit was
+    filed as revenue beside it. Each group of columns, from one newest column to the next, takes
+    the text printed over it, split by its characters' positions (`入部` straddles the two). A
+    group naming no metric is named nothing, so its column is not read."""
+    ordered = sorted(columns, key=lambda c: c.left)
+    starts = [c.left for c in kept]
+    bounds: list[float] = []
+    for j in range(1, len(starts)):
+        before = [c for c in ordered if starts[j - 1] <= c.left < starts[j]]
+        right = max(2 * c.centre - c.left for c in before) if before else starts[j]
+        bounds.append((right + starts[j]) / 2)
+    parts = ["" for _ in kept]
+    for item in sorted(above, key=lambda i: i.x):
+        width = (item.end - item.x) / max(len(item.s), 1)
+        for n, ch in enumerate(item.s):
+            centre = item.x + width * (n + 0.5)
+            parts[sum(1 for b in bounds if centre >= b)] += ch
+    return [_metric_prefix(_tidy(part), vocabulary) or "" for part in parts]
+
+
 def _blocks(
     rows: Sequence[list[Item]],
     start: int,
@@ -660,12 +708,11 @@ def _blocks(
             and above[0].y <= rows[start][0].y + 24
             and min(i.x for i in above) >= first - 40
         ):
-            text = text_of(above)
-            metric = next(
-                (text[:k] for k in range(len(text), 1, -1)
-                 if sn._role(text[:k], vocabulary) not in (None, *sn.STRUCTURAL)),
-                metric,
-            )  # fmt: skip
+            metric = _metric_prefix(text_of(above), vocabulary) or metric
+            if len(kept) > 1:
+                names = _group_names(above, columns, kept, vocabulary)
+                kept = [replace(c, name=name) for c, name in zip(kept, names, strict=True)]
+                named = True
     blocks: list[_Block] = []
     open_: dict[int, _Block] = {}
     section: str | None = None if named else metric
@@ -674,7 +721,7 @@ def _blocks(
     i = start + 1 + (1 if any(c.from_below for c in kept) else 0)
     while i < len(rows):
         line = rows[i]
-        if _is_year_line(line):
+        if _is_year_line(line) or all(_DOTTED_DATE.fullmatch(it.s) for it in line):
             break
         figures = [it for it in line if _is_figure(it) and any(c.isdigit() for c in it.s)]
         # A dash is a nil cell, never part of the label: Unimicron's `美洲` has none in assets.

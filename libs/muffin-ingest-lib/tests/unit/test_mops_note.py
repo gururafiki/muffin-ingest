@@ -428,3 +428,48 @@ def test_a_header_wrapped_over_four_lines_names_each_column_once() -> None:
         "智能服務事業群(iService)": 7_450_490,
         "綜合服務事業及其他(AS+andOthers)": 8_706_876,
     }
+
+
+# ── Older reports (the gate over the held reports, 2026-12-19) ────────────────────────────────
+
+
+def test_a_year_set_as_two_items_is_one_year_cell() -> None:
+    # Asia Cement's FY2022 sets `111年` and `度` apart: refused as a header, the table read nothing.
+    segments = split(read("asiacement"), "部門", "revenue", "2022-12-31")
+    assert segments == {
+        "水泥部門": 64_586_624,
+        "電力部門": 16_877_447,
+        "投資部門": 837_828,
+        "工程部門": 465_916,
+        "運輸部門": 1_981_203,
+        "不銹鋼部門": 5_133_246,
+        "租賃部門": 458_239,
+    }
+    assert sum(segments.values()) == 90_340_503
+
+
+def test_two_metrics_over_one_years_line_are_read_apart() -> None:
+    # `部門收入` and `部門損益` letter-spaced over `111年度 110年度 111年度 110年度`: named from the
+    # whole line, the profit was filed as revenue beside it, two values under one key.
+    result = read("asiacement")
+    profit = split(result, "部門", "operating_income", "2022-12-31")
+    assert profit == {
+        "水泥部門": 5_464_624,
+        "電力部門": 1_970_726,
+        "投資部門": 565_415,
+        "工程部門": 64_966,
+        "運輸部門": 305_170,
+        "不銹鋼部門": -10_777,
+        "租賃部門": 211_149,
+    }
+    keys = [(f.axis, f.member_code, f.metric_code, f.period_ending) for f in result.facts]
+    assert len(keys) == len(set(keys)), "every member has one value per metric and year"
+
+
+def test_a_balance_date_in_dots_ends_the_revenue_table() -> None:
+    # Allis Electric heads its non-current assets `114.12.31` under the revenue table; with nothing
+    # ending the table there, the assets were read as a second revenue split.
+    assert split(read("allis"), "地區別", "revenue", "2025-12-31") == {
+        "台灣": 9_469_419,
+        "其他國家": 1_101_238,
+    }
