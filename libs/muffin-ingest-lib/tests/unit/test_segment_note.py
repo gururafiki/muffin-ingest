@@ -1441,6 +1441,15 @@ def test_a_year_pair_keeps_its_kind_across_the_prior_table_s_footnotes() -> None
     assert ("edinet:日本", "2026-02-28") in placed
     assert ("edinet:日本", "2025-02-28") in placed
     assert [t.outcome for t in r.printed] == ["read", "read", "skipped_kind"]
+    # NOT A PAIR WHEN THE SEGMENTS DIFFER: Nissan's current business table follows the prior
+    # year's regions, and the headings between them still count.
+    unpaired = html.replace(
+        table.format(a="700", b="300", t="1,000"),
+        table.format(a="700", b="300", t="1,000")
+        .replace("日本", "自動車")
+        .replace("中国", "販売金融"),
+    )
+    assert _one(unpaired, prior, current).printed[1].outcome == "skipped_kind"
 
 
 def _rows(*rows: tuple[str, ...]) -> str:

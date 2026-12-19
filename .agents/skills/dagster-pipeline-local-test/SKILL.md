@@ -305,6 +305,11 @@ ssh muffin 'python3 /tmp/claude-gate/nordic/note_gate_classify.py /tmp/claude-ga
   names. Symlink `base.jsonl` and `new.jsonl` to `gate_base.jsonl` and `gate_new.jsonl` first. On
   2026-12-12 the first Nordic gate lost Heineken's, Bilia's and NCC's splits and misdated AFRY's
   EBIT, every unit test green. Each had its own cause, and each became a rule with a test.
+- **Count keys holding two values in one report, on both sides.** `note_gate_classify.py` prints
+  them; a reader that is not built on `segment_note` needs its own count (Taiwan's `mops_note`
+  gate). Two values under one key is always a misread, and the writer keeps the last: Taiwan's
+  first gate found 21 of 171 reports filing segment profit under the revenue key (2026-12-19), with
+  every split present and wrong.
 - **A year move is judged by the filer's other reports**: `note_gate_classify.py` counts the new
   dates another report states with the same member, metric and value, against the old ones.
 - **Counts of splits gained and lost are not the verdict; the dating is.** A change of period type

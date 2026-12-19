@@ -1305,7 +1305,7 @@ def read_note(
         return kept
 
     found = tables(html, inline=vocabulary.spaced)
-    previous: tuple[str | None, str | None] = (None, None)
+    previous: tuple[str | None, str | None, set[str]] = (None, None, set())
     for table in found if vocabulary.spaced else _page_joined(found):
         out.tables += 1
         seen = _printed(table, out.tables - 1)
@@ -1322,13 +1322,23 @@ def read_note(
             table = in_convention(table, convention_of(table))
         own = _kind(table.before, vocabulary)
         half = None if vocabulary.spaced else _year_half(table.before)
-        if half == "当" and previous[0] == "前" and previous[1] is not None:
+        names = (
+            set() if vocabulary.spaced else _header_names(table.rows, _header_height(table.rows))
+        )
+        if (
+            half == "当"
+            and previous[0] == "前"
+            and previous[1] is not None
+            and len(names & previous[2]) * 2 >= min(len(names), len(previous[2])) > 0
+        ):
             # A YEAR PAIR KEEPS ITS KIND. The current year's table, opened by
             # 「当連結会計年度(自…」, follows the prior year's, and what stands between them is the
             # prior table's footnotes. Three filers' footnotes run on into an impairment item
             # (「4.報告セグメントごとの固定資産の減損損失又はのれん等に関する情報」, then a
             # paragraph), and read as a heading it skipped the current year's business table
-            # (2026-12-19).
+            # (2026-12-19). ONLY A PAIR: the two tables name the same segments. Nissan lays its note
+            # out year by year, and its current business table follows the prior year's 所在地別
+            # table, whose regions it does not share (the gate, 2026-12-19).
             own = previous[1]
         # A KIND NAMED IN EUROPEAN PROSE IS LOCAL TO ITS TABLE. Iberdrola introduces a table of
         # non-current assets "by geographic location" and follows it with its business segments
@@ -1369,7 +1379,7 @@ def read_note(
             # 2026-12-12, cost three filers their product splits before this). A skip keeps its
             # table too: a goodwill table by segment is headed by the segments.
             table_kind = "business"
-        previous = (half, table_kind)
+        previous = (half, table_kind, names)
         if table_kind is None:
             out.no_kind += 1
             record("no_kind", None, scale)
