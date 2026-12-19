@@ -26,7 +26,8 @@ the next phase deeply and later phases as headings in `todos.md`.
 
 **Do** — for every table, extend or replace ([data-modelling.md](data-modelling.md)): grain, keys
 and identity, units and currency, valid vs observed time, constraints, serving views, size from a
-measured bytes-per-row, RLS policy and grants for `ingest_rw`, control-table seeds.
+measured bytes-per-row, RLS policy, a `market.worker_writes()` row and its grant for each table
+`ingest_rw` writes, control-table seeds.
 **Options** — extend in place vs a new table beside the old; view vs matview; append (point in time)
 vs overwrite.
 **Spec:** DDL sketch, one-sentence grain per table, migrations, how readers are re-pointed, what

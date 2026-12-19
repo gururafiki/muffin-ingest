@@ -74,8 +74,10 @@ once; a bad model is paid on every query, every guard and every UI section that 
 
 - Declarative: edit `stack/supabase/schemas/`, generate with `supabase db diff -f <name>`. A data
   repair goes through `market.one_shot`, not a statement that re-runs.
-- `ingest_rw` needs an **RLS policy** permitting the write *and* the grant — two independent gates;
-  a correct grant can hide a missing policy.
+- `ingest_rw` writes only the tables `market.worker_writes()` names (deny by default since
+  2026-12-19). A new table a lane writes needs its row there, the grant, **and** an RLS policy
+  permitting the write: independent gates, and a correct grant can hide a missing policy. A control
+  table the lane only reads gets no row, so the worker can never rewrite its own instructions.
 - Seed every control row a writer depends on (a new `source_code`) in the same migration.
 - A new table or view is invisible over PostgREST until its schema cache reloads — the deploy signals
   it.
