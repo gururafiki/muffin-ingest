@@ -719,7 +719,26 @@ def _kind(texts: Sequence[str], vocabulary: NoteVocabulary) -> str | None:
     and is a goodwill table."""
     found: str | None = None
     ordered = sorted(vocabulary.headings, key=lambda h: h.kind != "skip")
+    pieces: list[str] = []
     for text in texts:
+        if not vocabulary.spaced and not _is_heading(text):
+            # A SENTENCE INTRODUCING THE TABLE NAMES ITS KIND, in Japan. E31896 introduces its
+            # segment table with 「報告セグメントの情報は、以下の通りであります。」 and Subaru
+            # with 「…事業の種類別セグメント情報は、」 then 「以下のとおりであります。」: the base
+            # read both only because a piece of prose broke before its full stop and passed for a
+            # heading. A
+            # sentence is joined across its pieces, and only its last clause up to the full stop
+            # is read; a footnote's numbered item introduces its own content, never the table.
+            pieces.append(text)
+            if text.endswith("。"):
+                joined = "".join(pieces)
+                pieces = []
+                sentence = joined[:-1].rsplit("。", 1)[-1] + "。"
+                if _INTRODUCES_JA.search(sentence) and not _FOOTNOTE_ITEM.match(sentence):
+                    named = next((e.kind for e in ordered if re.search(e.pattern, sentence)), None)
+                    found = named or found
+            continue
+        pieces = []
         if not _is_heading(text) or (vocabulary.max_heading and len(text) > vocabulary.max_heading):
             continue
         if vocabulary.spaced:
@@ -782,17 +801,24 @@ _NOTE_MARK = re.compile(r"^(\(注|注\s*\d|※|\*)")
 #: between its amounts, and it skipped that filer's FY2026 table (the gate, 2026-12-12).
 #: THE CHECK OF EVERY FILER'S NEWEST REPORT FOUND EIGHT MORE (2026-12-19), each skipping the
 #: current year's business table after the prior year's footnotes:
-#:   - a piece opening with a particle: 「との差は、のれん等の償却費」,
-#:     「の主なものは、のれんの未償却残高」, and 「のれん」 alone (a heading may open with
-#:     「のれんの…」, never be the word alone);
+#:   - a piece holding a topic clause: 「との差は、のれん等の償却費」,
+#:     「の主なものは、のれんの未償却残高」,
+#:     「(1)セグメント利益の調整額の主な内容は、のれんの償却額」;
+#:   - one naming an adjustment, a footnote's numbered item: 「(4)減損損失の調整額」;
 #:   - one opening with a conjunction: 「及びのれん償却額」;
-#:   - a numbered footnote item that is a clause,
-#:     「(1)セグメント利益の調整額の主な内容は、のれんの償却額」, or that names an adjustment,
-#:     「(4)減損損失の調整額」.
+#:   - 「のれん」, the word alone.
+#: NOT EVERY PIECE OPENING WITH A PARTICLE: Minebea Mitsumi's heading arrives as 「(3)外部顧客への
+#: 売上」「高」「の地域別情報」, and refused, its geography table took the business kind (the gate).
 _FRAGMENT = re.compile(
-    r"^(?:[、，,]|(?!のれん.)[ぁ-ゖ]|及び|並びに|又は)"
+    r"^(?:[、，,]|[ぁ-ゖ]{1,3}、|及び|並びに|又は|のれん$)"
     r"|\d\s*(?:百万円|千円|億円|円)|は、|の調整額$"
 )
+#: A sentence introducing the table below it: 「報告セグメントの情報は、以下の通りであります。」.
+_INTRODUCES_JA = re.compile(
+    r"以下の(?:とおり|通り)(?:であります|です|となっております|となります)?。$"
+)
+#: A footnote's numbered item: 「2.調整額は…」, 「(注)1.…」, full-width stops included.
+_FOOTNOTE_ITEM = re.compile(r"^(?:\(注|注\s*\d|※|\*|\d+\s*[.\uff0e])")
 
 
 def _is_heading(text: str) -> bool:

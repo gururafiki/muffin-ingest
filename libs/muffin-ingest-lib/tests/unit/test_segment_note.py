@@ -1368,6 +1368,31 @@ def test_a_piece_of_a_footnote_is_no_heading(fragment: str) -> None:
     assert sn._is_heading("3.主要な顧客ごとの情報")
     # A heading may open with goodwill; only the word alone is a piece.
     assert sn._is_heading("のれんの償却額及び未償却残高に関する情報")
+    # A heading's own tail may open with a particle: Minebea Mitsumi's 「…売上」「高」
+    # 「の地域別情報」.
+    assert sn._is_heading("の地域別情報")
+
+
+@pytest.mark.parametrize(
+    "intro",
+    [
+        ["報告セグメントの情報は、以下の通りであります。"],
+        ["移行日、前連結会計年度及び当連結会計年度における当社グループの事業の種類別セグメント情報は、",
+         "以下のとおりであります。"],
+    ],
+)  # fmt: skip
+def test_a_sentence_introducing_the_table_names_its_kind(intro: list[str]) -> None:
+    """E31896 and Subaru introduce the segment table with a sentence, the second split over two
+    lines. A footnote's numbered item introduces its own content and names nothing below it."""
+    lines = "".join(f"<p>{s}</p>" for s in intro)
+    html = (
+        "<p>4.セグメント情報</p>" + lines + "<p>(単位:百万円)</p><table>"
+        "<tr><td></td><td>CRM事業</td><td>その他</td><td>合計</td></tr>"
+        "<tr><td>外部顧客への売上高</td><td>900</td><td>100</td><td>1,000</td></tr></table>"
+    )
+    assert _members(_one(html, _revenue(1_000e6))) == {"CRM事業": 900e6, "その他": 100e6}
+    footnote = html.replace(lines, "<p>2.セグメント情報の内容は、以下のとおりであります。</p>")
+    assert _one(footnote, _revenue(1_000e6)).no_kind == 1
 
 
 def _period(half: str, start: str, end: str) -> str:
