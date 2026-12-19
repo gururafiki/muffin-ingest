@@ -1310,7 +1310,10 @@ def read_note(
         # block is the segment note, so a table it says nothing about is business, unless its
         # members are places (`_member_kind`).
         kind = (own or "business") if vocabulary.spaced else (own or kind)
-        scale = scale_of([*table.before, *(" ".join(r) for r in table.rows[:3])]) or scale
+        # THE WHOLE HEADER, NOT ITS FIRST THREE ROWS: E03693 states `(百万円)` under each column in
+        # its fourth header row, and every one of its tables was refused for want of a unit.
+        head = table.rows[: max(3, _header_height(table.rows))]
+        scale = scale_of([*table.before, *(" ".join(r) for r in head)]) or scale
         table_kind = kind
         if kind is not None and kind != "skip" and vocabulary.spaced:
             # A TABLE OF PLACES IS GEOGRAPHY WHATEVER ITS HEADING SAYS, in Europe. Japan's place

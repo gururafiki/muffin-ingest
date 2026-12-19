@@ -1602,3 +1602,21 @@ def test_a_member_with_no_figure_casts_no_vote() -> None:
 def test_capex_is_capex_whichever_way_and_is_spelt(label: str) -> None:
     """E00805 writes 「および」; the rule matched only 「及び」, so its capex read as assets."""
     assert sn.role_of(label, VOCABULARY) == "capital_expenditure"
+
+
+def test_a_unit_under_each_column_in_a_deep_header_scales_the_table() -> None:
+    """E03693 sets two header rows of segment names, then `(百万円)` under each column in its fourth
+    row: the first three rows alone state no unit."""
+    html = (
+        "<p>報告セグメントごとの営業収益に関する情報</p><table>"
+        + _rows(
+            ("", "", ""),
+            ("", "報告セグメント", "報告セグメント", "報告セグメント"),
+            ("", "ローン事業", "信用保証事業", "計"),
+            ("", "(百万円)", "(百万円)", "(百万円)"),
+            ("外部顧客への売上高", "600", "400", "1,000"),
+        )
+        + "</table>"
+    )
+    r = _one(html, _revenue(1_000e6))
+    assert _members(r) == {"ローン事業": 600e6, "信用保証事業": 400e6}
