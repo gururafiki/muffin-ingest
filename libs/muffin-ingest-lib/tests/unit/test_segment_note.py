@@ -1325,6 +1325,14 @@ def test_a_labelled_line_decides_the_reading_before_a_count_of_members() -> None
     placed = {f.member_code.removeprefix("edinet:"): f.value for f in r.facts
               if f.metric_code == "revenue" and f.partition_id}  # fmt: skip
     assert placed == {"物流事業": 500e6, "海運事業": 400e6, "不動産事業": 100e6}
+    # The products it overrules are kept, each at its row's total, unplaced on the product axis:
+    # a breakdown within the segments, never their split.
+    products = {f.member_code.removeprefix("edinet:"): (f.value, f.partition_id)
+                for f in r.facts if f.axis == AXES["product"]}  # fmt: skip
+    assert products == {
+        "港湾運送事業": (300e6, 0), "倉庫関連業務": (200e6, 0), "セメント船": (150e6, 0),
+        "粉体船": (100e6, 0), "内航貨物船": (120e6, 0), "外航船": (30e6, 0),
+    }  # fmt: skip
 
 
 def test_a_table_cut_above_its_figures_is_one_table() -> None:
@@ -1766,6 +1774,9 @@ def test_a_member_with_no_figure_casts_no_vote() -> None:
     placed = {f.member_code: f.value for f in r.facts
               if f.metric_code == "revenue" and f.partition_id}  # fmt: skip
     assert placed == {"edinet:建設事業": 900e6, "edinet:不動産事業": 100e6}
+    # The segments win on their own count here, overruling nothing, so no product row is added:
+    # the product rows are kept only where a labelled reading overrules the one serving them.
+    assert not [f for f in r.facts if f.axis == AXES["product"]]
 
 
 @pytest.mark.parametrize(
