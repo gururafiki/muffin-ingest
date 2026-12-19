@@ -40,6 +40,7 @@ from __future__ import annotations
 import datetime as dt
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
@@ -970,13 +971,29 @@ def candidate_pages(page_texts: Callable[[int], str], count: int) -> list[int]:
 
 
 def default_scale(page_texts: Callable[[int], str], count: int, scan: int = 40) -> float | None:
-    """The report's first `單位：新台幣…` line, in its statements: the unit of every table that
-    states none."""
+    """The unit of every table that states none: the report's first `單位：新台幣…` line in its
+    first `scan` pages, where the statements are; failing that, the unit the rest of the report
+    states most often.
+
+    THE FALLBACK IS FOR OLDER REPORTS. Delta's FY2015, FY2017 and FY2018 reports set their
+    statements' unit headings outside the text layer, so their first unit lines are the
+    schedules' (`附表一單位:新台幣仟元`), a hundred pages on and after the segment note. With the
+    first 40 pages alone, every table was refused for want of a unit (measured 2026-12-18). A tie
+    between two units, or a majority in a foreign currency, is no answer: tables then state their
+    own unit or are refused.
+    """
     for index in range(min(scan, count)):
         m = _UNIT.search(re.sub(r"\s+", "", unicodedata.normalize("NFKC", page_texts(index))))
         if m:
             return _unit_scale(m)
-    return None
+    stated: Counter[float | None] = Counter()
+    for index in range(scan, count):
+        text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", page_texts(index)))
+        stated.update(_unit_scale(m) for m in _UNIT.finditer(text))
+    ranked = stated.most_common(2)
+    if not ranked or (len(ranked) == 2 and ranked[0][1] == ranked[1][1]):
+        return None
+    return ranked[0][0]
 
 
 def read_document(
@@ -987,13 +1004,17 @@ def read_document(
 ) -> NoteResult:
     """A pdfium document's segment note."""
     pdf = document
+    texts: dict[int, str] = {}
 
     def page_text(index: int) -> str:
-        page = pdf[index]  # type: ignore[index]
-        try:
-            return str(page.get_textpage().get_text_range())
-        finally:
-            page.close()
+        # Each page's text once: finding the note and finding the unit both read every page.
+        if index not in texts:
+            page = pdf[index]  # type: ignore[index]
+            try:
+                texts[index] = str(page.get_textpage().get_text_range())
+            finally:
+                page.close()
+        return texts[index]
 
     count = len(pdf)  # type: ignore[arg-type]
     pages = [(i, lines(items_of(document, i))) for i in candidate_pages(page_text, count)]
