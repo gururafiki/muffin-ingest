@@ -361,6 +361,24 @@ def test_a_unit_stated_in_words_in_the_page_header_scales_the_table() -> None:
     assert mops_note.default_scale(lambda _: "均以美金仟元為單位", 1) is None
 
 
+def test_a_report_whose_statements_state_no_unit_takes_the_unit_the_rest_of_it_states() -> None:
+    # Delta's FY2017 report (125 pages) sets its statements' unit headings outside the text layer:
+    # its first `單位` line is a schedule's on page 103, after the segment note on page 101.
+    pages = [""] * 102 + ["附表一單位:新台幣仟元(除特別註明者外)"] * 23
+    assert mops_note.default_scale(lambda i: pages[i], len(pages)) == 1e3
+    # The first 40 pages still decide where they state a unit.
+    pages[9] = "單位：新台幣百萬元"
+    assert mops_note.default_scale(lambda i: pages[i], len(pages)) == 1e6
+    # Two units stated equally often, or a majority in a foreign currency, decide nothing.
+    tied = [""] * 50 + ["單位:新台幣仟元", "單位:新台幣元"]
+    assert mops_note.default_scale(lambda i: tied[i], len(tied)) is None
+    foreign = [""] * 50 + ["單位:美金仟元"] * 3 + ["單位:新台幣仟元"]
+    assert mops_note.default_scale(lambda i: foreign[i], len(foreign)) is None
+    # The later pages' most common unit wins over the first one they state.
+    mixed = [""] * 50 + ["單位:新台幣元"] + ["單位:新台幣仟元"] * 2
+    assert mops_note.default_scale(lambda i: mixed[i], len(mixed)) == 1e3
+
+
 def test_the_first_half_of_a_wrapped_column_name_is_read_from_the_line_above() -> None:
     # Taiwan Mobile's header is distributed (`電` `信`, `合` `計`), with `有線電視` set above
     # `及寬頻`.
