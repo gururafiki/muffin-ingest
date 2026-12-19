@@ -310,6 +310,14 @@ ssh muffin 'python3 /tmp/claude-gate/nordic/note_gate_classify.py /tmp/claude-ga
   gate). Two values under one key is always a misread, and the writer keeps the last: Taiwan's
   first gate found 21 of 171 reports filing segment profit under the revenue key (2026-12-19), with
   every split present and wrong.
+- **`renamed` is not lost, `gone` may be.** A fact whose key left while the report still reads its
+  metric and value is counted `renamed`: a region repeated under two groups becomes
+  `<group><region>` once a split table's halves are joined, and a flow once dated at an instant
+  moves to its year. On 2026-12-19, 849 facts left one gate and 832 were renamed; the 17 `gone`
+  were a total (「セグメント計」) no longer stored as a member. Read every `gone` example.
+- **A gate per rule, each against the one before**, when one branch carries several: the base of
+  the next gate is the previous gate's `new.jsonl`, so each rule's own changes are counted apart
+  and only the new side runs (six shards, ~25 minutes for 28,712 EDINET reports).
 - **A year move is judged by the filer's other reports**: `note_gate_classify.py` counts the new
   dates another report states with the same member, metric and value, against the old ones.
 - **Counts of splits gained and lost are not the verdict; the dating is.** A change of period type
