@@ -856,6 +856,36 @@ def _header_names(rows: list[list[str]], height: int) -> set[str]:
     return set()
 
 
+#: A period named in words over a year's columns: 「前連結会計年度」, 「当期」, 「前年度」.
+_PERIOD_WORD = re.compile(r"(前|当)(連結)?(会計|事業)?(年度|期)")
+
+
+def _header_paths(rows: list[list[str]], height: int) -> set[tuple[str, ...]]:
+    """Each column's header path over a half's figures, top to bottom, past its label column where
+    its rows carry labels: every naming cell, with a unit, a period and a repeat left out."""
+    start = 0 if all(label is None for label in _row_labels(rows[height:])) else 1
+    width = len(rows[0]) if rows else 0
+    paths: set[tuple[str, ...]] = set()
+    for c in range(start, width):
+        parts: list[str] = []
+        for row in rows[:height]:
+            text = clean(row[c]) if c < len(row) else ""
+            name = member_name(text) if text else ""
+            if (
+                not name
+                or _UNIT_TEXT.fullmatch(text)
+                or _units_only(text)
+                or _period_label(text)
+                or _PERIOD_WORD.search(text)
+                or (parts and parts[-1] == name)
+            ):
+                continue
+            parts.append(name)
+        if parts:
+            paths.add(tuple(parts))
+    return paths
+
+
 def _continues(first: Table, second: Table) -> bool:
     """`second` is `first` carried past a page break: nothing but a unit line stands between them,
     and their figure rows line up, by label, or by count where neither labels its rows."""
@@ -864,13 +894,19 @@ def _continues(first: Table, second: Table) -> bool:
     h1, h2 = _header_height(first.rows), _header_height(second.rows)
     if not h1 or not h2:
         return False
-    # A CONTINUATION ADDS COLUMNS: the names under which each half sets its figures are new in the
-    # second. Two whole tables, a year restated under the same names, share them (E04768). The names
-    # are the deepest header row that holds any: Kubota sets a blank 売上高 row under its segment
-    # names, and read from it both years' tables named nothing and were joined (the gate,
+    # A CONTINUATION ADDS COLUMNS: the columns under which each half sets its figures are new in the
+    # second. Two whole tables, a year restated under the same names, share them (E04768). Each
+    # column is named by its whole header: Kubota sets a blank 売上高 row under its segment names,
+    # and read from that row alone both years' tables named nothing and were joined (the gate,
     # 2026-12-12).
-    names1, names2 = _header_names(first.rows, h1), _header_names(second.rows, h2)
-    if names1 & names2:
+    # A NAME IS TOLD APART BY THE GROUPS OVER IT. A wide table split by a page break repeats a
+    # region or a subtotal under its next group: E01670 sets 日本 and 北米・南米 under 食品加工機械
+    # 製造販売事業 and again under 食品製造販売事業, E01138 a 計 under each of its two groups, and
+    # E02344 four regions under each of its businesses. Compared name by name, every half shared
+    # one, so none was joined: each half matched no tag, and E02344's 日本 was stored twice with two
+    # values (the tagged-split check's disputes and the gate's duplicate keys, 2026-12-19). A year
+    # restated under the same groups and names still shares whole paths.
+    if _header_paths(first.rows, h1) & _header_paths(second.rows, h2):
         return False
     rows1, rows2 = first.rows[h1:], second.rows[h2:]
     if not rows1 or len(rows1) != len(rows2):
