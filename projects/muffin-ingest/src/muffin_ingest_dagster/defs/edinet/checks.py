@@ -116,7 +116,7 @@ def tagged_business_splits_agree(
         with postgres.connect() as conn:
             served = fe.served_business_split(conn, accession, axis, end)
         agreement = fe.compare_business_split(
-            tagged, served.revenue, total_income=served.total_income
+            tagged, served.revenue, total_income=served.total_income, residual=served.residual
         )
         verdicts[agreement.verdict] += 1
         if agreement.verdict in ("missing", "disagree"):
