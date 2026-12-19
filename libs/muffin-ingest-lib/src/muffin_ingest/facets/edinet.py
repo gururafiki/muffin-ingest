@@ -447,7 +447,8 @@ class SplitAgreement:
     """A stored business split against the tagged one.
 
     `agree`     every stored line is a tagged line (a tagged parent beside its children may be
-                left over: Kyushu FG tags "Total Bank" beside the banks);
+                left over: Kyushu FG tags "Total Bank" beside the banks), or is the その他 line
+                beside the reportable segments, which the tags do not state;
     `missing`   the filing tags a split and we serve none for that year (Nissan, 2026-12-04;
                 Daiwa House FY2026, which stores only the prior year's columns);
     `disagree`  a stored line matches no tagged one;
@@ -462,10 +463,19 @@ class SplitAgreement:
 
 
 def compare_business_split(
-    tagged: Mapping[str, float], stored: Sequence[float], *, total_income: bool = False
+    tagged: Mapping[str, float],
+    stored: Sequence[float],
+    *,
+    total_income: bool = False,
+    residual: Sequence[float] = (),
 ) -> SplitAgreement:
     """`stored` is the served revenue split for the tagged year: the placed, top-level lines of the
-    business axis. A zero line is ignored on both sides (Yellow Hat's その他 is 0 in the note)."""
+    business axis. A zero line is ignored on both sides (Yellow Hat's その他 is 0 in the note).
+
+    `residual` holds the stored lines that are the その他 column, the businesses that are no
+    reportable segment. The tags state the reportable segments only, so such a line matching no tag
+    is no disagreement: E03176's 国内事業 and グローバル事業 agree to the yen, beside its その他
+    (2026-12-19)."""
     lines = [v for v in stored if v != 0]
     if len(tagged) < 2:
         return SplitAgreement("untagged", len(tagged), len(lines), 0)
@@ -473,13 +483,16 @@ def compare_business_split(
         verdict: Literal["missing", "other"] = "other" if total_income else "missing"
         return SplitAgreement(verdict, len(tagged), 0, 0)
     left = [v for v in tagged.values() if v != 0]
+    others = [v for v in residual if v != 0]
     unmatched = 0
     for v in lines:
         hit = next((i for i, t in enumerate(left) if abs(t - v) <= MATCH_YEN), None)
-        if hit is None:
-            unmatched += 1
-        else:
+        if hit is not None:
             left.pop(hit)
+        elif v in others:
+            others.remove(v)
+        else:
+            unmatched += 1
     return SplitAgreement(
         "agree" if unmatched == 0 else "disagree", len(tagged), len(lines), unmatched
     )
@@ -584,7 +597,7 @@ select distinct on (sf.filer_id) sf.filer_id, f.accession_number
 #: the report sees them (they all hold the same rows). Reading every placed partition named 14
 #: reports whose 連結財務諸表計上額 column sits alone in partition 2, a row no page shows.
 SERVED_BUSINESS_SPLIT = """
-select g.metric_code, g.value::float8
+select g.metric_code, g.value::float8, g.member_code
   from market.security_segment g
  where g.accession_number = %(acc)s and g.source_code = 'edinet'
    and g.axis = %(axis)s and g.period_type = 'annual' and g.period_ending = %(end)s
@@ -681,6 +694,13 @@ class Served:
 
     revenue: tuple[float, ...]
     total_income: bool
+    #: The revenue lines that are the その他 column (`RESIDUAL`), which the tags do not state.
+    residual: tuple[float, ...] = ()
+
+
+#: The その他 column of a segment table, as the reader names it: the businesses no reportable
+#: segment covers (「その他」, 「その他(注)」, 「その他の事業」).
+RESIDUAL = re.compile(r"^edinet:その他")
 
 
 def served_business_split(conn: Any, accession: str, axis: str, end: str) -> Served:
@@ -688,8 +708,9 @@ def served_business_split(conn: Any, accession: str, axis: str, end: str) -> Ser
         cur.execute(SERVED_BUSINESS_SPLIT, {"acc": accession, "axis": axis, "end": end})
         rows = cur.fetchall()
     return Served(
-        tuple(float(v) for m, v in rows if m == "revenue"),
-        any(m == "total_income" for m, _ in rows),
+        tuple(float(v) for m, v, _ in rows if m == "revenue"),
+        any(m == "total_income" for m, _, _ in rows),
+        tuple(float(v) for m, v, member in rows if m == "revenue" and RESIDUAL.match(member)),
     )
 
 

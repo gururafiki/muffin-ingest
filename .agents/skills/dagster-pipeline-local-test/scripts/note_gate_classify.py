@@ -105,7 +105,19 @@ for doc in both:
     for a in added:
         note("added", doc, a[1], a[2], a[4], a[5], a[6])
 
+def duplicated(r):
+    """Keys holding two values in one report: always a misread, and the writer keeps the last.
+    Taiwan's first gate found 21 of 171 reports filing segment profit under the revenue key
+    (2026-12-19), which no split count can see: the split exists, with the wrong numbers."""
+    values = collections.defaultdict(set)
+    for f in r.get("facts") or []:
+        values[(f[0], f[1], f[2], f[3], f[4], f[7] if len(f) > 7 else None)].add(str(f[5]))
+    return sum(1 for v in values.values() if len(v) > 1)
+
+
 print(f"reports compared {len(both)}; revenue split gained {len(gained)}, lost {len(lost)}")
+print("reports with a key holding two values: base "
+      f"{sum(1 for k in both if duplicated(base[k]))}, new {sum(1 for k in both if duplicated(new[k]))}")
 for k in lost:
     print("  LOST", k.split("/")[-1])
 for kind in sorted(tally):

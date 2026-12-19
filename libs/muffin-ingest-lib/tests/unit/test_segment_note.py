@@ -1064,9 +1064,10 @@ def test_a_skip_carried_from_the_table_before_still_wins_over_the_segments_heade
 def test_a_line_longer_than_a_heading_is_prose_where_the_header_names_no_segments() -> None:
     """Musashino's shape without its 報告セグメント header: a 70-character list of businesses
     holding 地域 comes between two business tables. Read as a heading, it made the second table
-    geography, refused for naming no place."""
+    geography, refused for naming no place. The list opens with no 「…は、」 here, which would
+    make it a sentence by itself: the length is the only thing the control half may vary."""
     prose = (
-        "当行グループは、銀行業務を中心に、リース業務、信用保証業務、地域商社業務、"
+        "当行グループ:銀行業務を中心に、リース業務、信用保証業務、地域商社業務、"
         + "ベンチャー投資業務等" * 4
     )
     assert len(prose) > 60 and "。" not in prose
@@ -1334,6 +1335,13 @@ def test_kept_figures_never_decide_which_way_a_table_is_read() -> None:
         "、のれんの償却額等",
         "には、セグメント間取引消去等△4,053百万円、のれんの償却額",
         "には、のれんの償却額",
+        # The check of every filer's newest report, 2026-12-19.
+        "(4)減損損失の調整額",
+        "との差は、のれん等の償却費",
+        "の主なものは、のれんの未償却残高",
+        "のれん",
+        "及びのれん償却額",
+        "(1)セグメント利益の調整額の主な内容は、のれんの償却額",
     ],
 )
 def test_a_piece_of_a_footnote_is_no_heading(fragment: str) -> None:
@@ -1358,6 +1366,90 @@ def test_a_piece_of_a_footnote_is_no_heading(fragment: str) -> None:
               if f.metric_code == "revenue" and f.partition_id}  # fmt: skip
     assert ("edinet:住宅", "2026-03-31") in placed
     assert sn._is_heading("3.主要な顧客ごとの情報")
+    # A heading may open with goodwill; only the word alone is a piece.
+    assert sn._is_heading("のれんの償却額及び未償却残高に関する情報")
+    # A heading's own tail may open with a particle: Minebea Mitsumi's 「…売上」「高」
+    # 「の地域別情報」.
+    assert sn._is_heading("の地域別情報")
+
+
+@pytest.mark.parametrize(
+    "intro",
+    [
+        ["報告セグメントの情報は、以下の通りであります。"],
+        ["移行日、前連結会計年度及び当連結会計年度における当社グループの事業の種類別セグメント情報は、",
+         "以下のとおりであります。"],
+        # Only the last clause introduces the table: the one before it names customers.
+        ["主要な顧客ごとの情報は記載を省略しております。なお、報告セグメントの情報は、",
+         "以下の通りであります。"],
+    ],
+)  # fmt: skip
+def test_a_sentence_introducing_the_table_names_its_kind(intro: list[str]) -> None:
+    """E31896 and Subaru introduce the segment table with a sentence, the second split over two
+    lines. A footnote's numbered item introduces its own content and names nothing below it."""
+    lines = "".join(f"<p>{s}</p>" for s in intro)
+    html = (
+        "<p>4.セグメント情報</p>" + lines + "<p>(単位:百万円)</p><table>"
+        "<tr><td></td><td>CRM事業</td><td>その他</td><td>合計</td></tr>"
+        "<tr><td>外部顧客への売上高</td><td>900</td><td>100</td><td>1,000</td></tr></table>"
+    )
+    assert _members(_one(html, _revenue(1_000e6))) == {"CRM事業": 900e6, "その他": 100e6}
+    footnote = html.replace(lines, "<p>2.報告セグメントの情報は、以下のとおりであります。</p>")
+    assert _one(footnote, _revenue(1_000e6)).no_kind == 1
+
+
+def _period(half: str, start: str, end: str) -> str:
+    """A period line set in pieces, as EDINET's HTML sets it."""
+    return f"<p>{half}連結会計年度(自</p><p>{start}</p><p>至</p><p>{end}</p><p>)</p>"
+
+
+def test_a_year_pair_keeps_its_kind_across_the_prior_table_s_footnotes() -> None:
+    """E01083, E05700 and E27043 end the prior year's footnotes with an impairment item that reads
+    as a heading, then open the current year's table with its period line. The current table is
+    the pair's second half, and keeps the business kind. A table opened by the PRIOR year's period
+    line still takes its heading: the impairment section after the pair is skipped."""
+    table = (
+        "<table><tr><td></td><td>日本</td><td>中国</td><td>連結財務諸表計上額</td></tr>"
+        "<tr><td>外部顧客への売上高</td><td>{a}</td><td>{b}</td><td>{t}</td></tr></table>"
+    )
+    impairment = (
+        "<table><tr><td></td><td>日本</td><td>中国</td><td>合計</td></tr>"
+        "<tr><td>減損損失</td><td>188</td><td>-</td><td>188</td></tr></table>"
+    )
+    html = (
+        "<p>3.報告セグメントごとの売上高に関する情報</p>"
+        + _period("前", "2024年3月1日", "2025年2月28日")
+        + "<p>(単位:百万円)</p>"
+        + table.format(a="600", b="300", t="900")
+        + "<p>(注) 1.セグメント利益は、連結財務諸表の営業利益と調整を行っております。</p>"
+        + "<p>4.報告セグメントごとの固定資産の減損損失又はのれん等に関する情報</p>"
+        + "<p>(固定資産に係る重要な減損損失)</p>"
+        + "<p>「日本」セグメントにおいて、減損損失188百万円を計上しております。</p>"
+        + _period("当", "2025年3月1日", "2026年2月28日")
+        + "<p>(単位:百万円)</p>"
+        + table.format(a="700", b="300", t="1,000")
+        + "<p>【報告セグメントごとの固定資産の減損損失に関する情報】</p>"
+        + _period("前", "2024年3月1日", "2025年2月28日")
+        + "<p>(単位:百万円)</p>"
+        + impairment
+    )
+    prior = sn.Anchor("jppfs_cor:NetSales", 900e6, "2024-03-01", "2025-02-28", None, "JPY")
+    current = sn.Anchor("jppfs_cor:NetSales", 1_000e6, "2025-03-01", "2026-02-28", None, "JPY")
+    r = _one(html, prior, current)
+    placed = {(f.member_code, f.period_ending) for f in r.facts
+              if f.metric_code == "revenue" and f.partition_id}  # fmt: skip
+    assert ("edinet:日本", "2026-02-28") in placed
+    assert ("edinet:日本", "2025-02-28") in placed
+    assert [t.outcome for t in r.printed] == ["read", "read", "skipped_kind"]
+    # NOT A PAIR WHEN THE SEGMENTS DIFFER: Nissan's current business table follows the prior
+    # year's regions, and the headings between them still count.
+    unpaired = html.replace(
+        table.format(a="700", b="300", t="1,000"),
+        table.format(a="700", b="300", t="1,000")
+        .replace("日本", "自動車")
+        .replace("中国", "販売金融"),
+    )
+    assert _one(unpaired, prior, current).printed[1].outcome == "skipped_kind"
 
 
 def _rows(*rows: tuple[str, ...]) -> str:
@@ -1547,3 +1639,21 @@ def test_a_member_with_no_figure_casts_no_vote() -> None:
 def test_capex_is_capex_whichever_way_and_is_spelt(label: str) -> None:
     """E00805 writes 「および」; the rule matched only 「及び」, so its capex read as assets."""
     assert sn.role_of(label, VOCABULARY) == "capital_expenditure"
+
+
+def test_a_unit_under_each_column_in_a_deep_header_scales_the_table() -> None:
+    """E03693 sets two header rows of segment names, then `(百万円)` under each column in its fourth
+    row: the first three rows alone state no unit."""
+    html = (
+        "<p>報告セグメントごとの営業収益に関する情報</p><table>"
+        + _rows(
+            ("", "", ""),
+            ("", "報告セグメント", "報告セグメント", "報告セグメント"),
+            ("", "ローン事業", "信用保証事業", "計"),
+            ("", "(百万円)", "(百万円)", "(百万円)"),
+            ("外部顧客への売上高", "600", "400", "1,000"),
+        )
+        + "</table>"
+    )
+    r = _one(html, _revenue(1_000e6))
+    assert _members(r) == {"ローン事業": 600e6, "信用保証事業": 400e6}

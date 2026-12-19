@@ -539,6 +539,20 @@ def test_the_served_split_is_partition_one_the_only_one_a_page_shows() -> None:
     assert "partition_id > 0" not in fe.SERVED_BUSINESS_SPLIT
 
 
+def test_the_other_column_beside_the_reportable_segments_is_no_disagreement() -> None:
+    """E03176 tags its two reportable segments; we serve them, to the yen, beside the その他 column
+    the tags do not state. Any other unmatched line still disagrees."""
+    tagged = {"Domestic": 61_126e6, "Global": 9_101e6}
+    stored = [61_126e6, 9_101e6, 3_482e6]
+    assert fe.compare_business_split(tagged, stored).verdict == "disagree"
+    assert fe.compare_business_split(tagged, stored, residual=[3_482e6]).verdict == "agree"
+    wrong = [61_126e6, 9_000e6, 3_482e6]
+    assert fe.compare_business_split(tagged, wrong, residual=[3_482e6]).verdict == "disagree"
+    assert fe.RESIDUAL.match("edinet:その他") and fe.RESIDUAL.match("edinet:その他(注)")
+    assert not fe.RESIDUAL.match("edinet:国内事業")
+    assert "g.member_code" in fe.SERVED_BUSINESS_SPLIT
+
+
 def test_a_bank_served_as_total_income_is_another_measure_not_missing() -> None:
     tagged = {"Retail": 6e9, "Corporate": 4e9}
     assert fe.compare_business_split(tagged, [], total_income=True).verdict == "other"
