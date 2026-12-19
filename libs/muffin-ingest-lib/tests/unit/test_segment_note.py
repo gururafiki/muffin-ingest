@@ -1298,6 +1298,35 @@ def test_an_unmatched_line_never_restates_a_metric_its_table_matched() -> None:
     assert {f.value for f in r.facts if f.metric_code == "depreciation"} == {30e6, 20e6}
 
 
+def test_a_labelled_line_decides_the_reading_before_a_count_of_members() -> None:
+    """E04329 sets its products down the rows inside its segment columns, and its 外部顧客への
+    売上高 row adds the segments up to the company's revenue. Read down, its shipping column names
+    more products than there are segments and equals a figure the filing tags, and it was served
+    as the company's split. The labelled row is the split."""
+    rows = _rows(
+        ("", "物流事業", "海運事業", "不動産事業", "計", "調整額", "連結財務諸表計上額"),
+        ("売上高", "", "", "", "", "", ""),
+        ("港湾運送事業", "300", "-", "-", "300", "-", "300"),
+        ("倉庫関連業務", "200", "-", "-", "200", "-", "200"),
+        ("セメント船", "-", "150", "-", "150", "-", "150"),
+        ("粉体船", "-", "100", "-", "100", "-", "100"),
+        ("内航貨物船", "-", "120", "-", "120", "-", "120"),
+        ("外航船", "-", "30", "-", "30", "-", "30"),
+        ("顧客との契約から生じる収益", "500", "400", "-", "900", "-", "900"),
+        ("その他の収益", "-", "-", "100", "100", "-", "100"),
+        ("外部顧客への売上高", "500", "400", "100", "1,000", "-", "1,000"),
+    )
+    html = f"<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p><table>{rows}</table>"
+    # The shipping column equals a figure the filing tags under a revenue concept of its own.
+    shipping = sn.Anchor(
+        "jppfs_cor:ShippingBusinessRevenue", 400e6, "2025-04-01", "2026-03-31", None, "JPY"
+    )
+    r = _one(html, _revenue(1_000e6), shipping)
+    placed = {f.member_code.removeprefix("edinet:"): f.value for f in r.facts
+              if f.metric_code == "revenue" and f.partition_id}  # fmt: skip
+    assert placed == {"物流事業": 500e6, "海運事業": 400e6, "不動産事業": 100e6}
+
+
 def test_kept_figures_never_decide_which_way_a_table_is_read() -> None:
     """E00250's shape: product lines as rows under segments across. Adding an adjustment column of
     dashes adds a kept figure to one reading; it must not change which reading is the split (it
