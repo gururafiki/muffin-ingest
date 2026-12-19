@@ -1614,6 +1614,39 @@ def test_halves_repeating_a_name_under_another_group_are_one_table() -> None:
     assert _one(restated, _revenue(1_000e6)).tables == 2
 
 
+def test_a_subtotal_under_a_section_label_is_that_section_s_line() -> None:
+    """E02213 states its external revenue as 「小 計」 under the figure-less section label
+    「外部顧客に対する売上高」, its contract and other revenue between them. A subtotal names no
+    metric, so the line was never read and the business table placed no revenue."""
+    rows = _rows(
+        ("", "自動車", "金融", "計", "調整額", "合 計"),
+        ("売上高", "", "", "", "", ""),
+        ("外部顧客に対する売上高", "", "", "", "", ""),
+        ("顧客との契約から生じる収益", "880", "20", "900", "-", "900"),
+        ("その他の収益", "20", "80", "100", "-", "100"),
+        ("小 計", "900", "100", "1,000", "-", "1,000"),
+        ("セグメント間の内部売上高", "8", "4", "12", "△12", "-"),
+        ("計", "908", "104", "1,012", "△12", "1,000"),
+        ("その他の項目", "", "", "", "", ""),
+        ("小計", "5", "1", "6", "-", "6"),
+    )
+    html = f"<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p><table>{rows}</table>"
+    r = _one(html, _revenue(1_000e6))
+    assert _members(r) == {"自動車": 900e6, "金融": 100e6}
+    # A figure-less row naming no metric closes the section: the subtotal under 「その他の項目」
+    # stays a subtotal rather than becoming a second revenue line.
+    by_column, _ = sn._lines(sn.tables(html)[0], VOCABULARY)
+    assert [line.label for line in by_column] == [
+        "顧客との契約から生じる収益",
+        "その他の収益",
+        "外部顧客に対する売上高",
+        "セグメント間の内部売上高",
+        "計",
+        "その他の項目",
+        "小計",
+    ]
+
+
 def test_two_whole_tables_with_a_blank_row_under_their_names_are_not_joined() -> None:
     """Kubota sets a blank 売上高 row under its segment names in each year's table. Read from that
     row, both tables named nothing, so they passed for two halves of one table and were joined."""

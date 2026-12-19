@@ -1108,6 +1108,9 @@ def _lines(table: Table, vocabulary: NoteVocabulary) -> tuple[list[Line], list[L
         split_rows = _continued(split_rows)
     row_names = _names([parts for parts, _ in split_rows], spaced)
 
+    if not spaced:
+        row_names = _sections_closed(rows[:head], split_rows, row_names, vocabulary)
+
     def row_label(i: int) -> tuple[str, str | None]:
         """A row's name and role (structural on any part, else the name's own)."""
         parts = split_rows[i][0]
@@ -1160,6 +1163,37 @@ def _lines(table: Table, vocabulary: NoteVocabulary) -> tuple[list[Line], list[L
                            periods=_side_by_side(members),
                            adjustments=_merged(adjustments)))  # fmt: skip
     return by_column, by_row
+
+
+def _sections_closed(
+    header: Sequence[Sequence[str]],
+    split_rows: Sequence[tuple[list[str], list[tuple[int, float]]]],
+    names: list[str],
+    vocabulary: NoteVocabulary,
+) -> list[str]:
+    """A SUBTOTAL CLOSES THE SECTION ABOVE IT, in Japan. E02213 states its external revenue as
+    「小 計」 under a section label 「外部顧客に対する売上高」 carrying no figure, with its contract
+    and other revenue between them; E01545 sets its products there. A subtotal has no metric of
+    its own, so the line was never read and both business tables placed no revenue (the
+    tagged-split check's disputes, 2026-12-19). A row labelled only as a subtotal takes the label
+    of the figure-less row nearest above it when that row names a metric; a figure-less row naming
+    none (「その他の項目」) closes the section."""
+    section: str | None = None
+    for row in header:
+        first = clean(row[0]) if row else ""
+        if first:
+            role = _role(first, vocabulary)
+            section = first if role is not None and role not in STRUCTURAL else None
+    out = list(names)
+    for i, (parts, values) in enumerate(split_rows):
+        if not values:
+            if parts:
+                role = _role(names[i], vocabulary)
+                section = names[i] if role is not None and role not in STRUCTURAL else None
+            continue
+        if section is not None and parts and _role(names[i], vocabulary) == "subtotal":
+            out[i] = section
+    return out
 
 
 def _continued(
