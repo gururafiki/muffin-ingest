@@ -1572,13 +1572,90 @@ def test_a_geography_table_split_with_no_row_labels_is_one_table() -> None:
     assert placed == {"日本", "北米", "中国", "その他"}
 
 
+def test_halves_repeating_a_name_under_another_group_are_one_table() -> None:
+    """E01670 sets its regions under 食品加工機械製造販売事業 in one HTML table and again, with a
+    小計 each, under 食品製造販売事業 in the next. Compared name by name the halves shared 日本,
+    北米・南米 and 小計 and were never joined; neither added up to the company, and E02344's 日本
+    was stored twice with two values. Joined, each region is named by its group and the six add up
+    to the company's revenue."""
+    left = _rows(
+        # A group spans its columns, and the parser repeats it in each, as E01670's header reads.
+        ("", "食品加工機械製造販売事業", "食品加工機械製造販売事業", "食品加工機械製造販売事業"),
+        ("", "日本", "北米・南米", "小計"),
+        ("売上高", "", "", ""),
+        ("外部顧客への売上高", "300", "200", "500"),
+        ("セグメント利益", "40", "20", "60"),
+    )
+    right = _rows(
+        ("", "食品製造販売事業", "食品製造販売事業", "食品製造販売事業", "合計"),
+        ("", "北米・南米", "日本", "小計", "合計"),
+        ("売上高", "", "", "", ""),
+        ("外部顧客への売上高", "450", "50", "500", "1,000"),
+        ("セグメント利益", "30", "10", "40", "100"),
+    )
+    html = (
+        "<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p>"
+        f"<table>{left}</table><table>{right}</table>"
+    )
+    r = _one(html, _revenue(1_000e6))
+    assert r.tables == 1
+    placed = {f.member_code.removeprefix("edinet:"): f.value for f in r.facts
+              if f.metric_code == "revenue" and f.partition_id}  # fmt: skip
+    assert placed == {
+        "食品加工機械製造販売事業日本": 300e6,
+        "食品加工機械製造販売事業北米・南米": 200e6,
+        "食品製造販売事業北米・南米": 450e6,
+        "食品製造販売事業日本": 50e6,
+    }
+    keys = [(f.axis, f.member_code, f.metric_code, f.period_ending) for f in r.facts]
+    assert len(keys) == len(set(keys)), "no key holds two values"
+    # The same groups and names restated: two tables, as before.
+    restated = html.replace(f"<table>{right}</table>", f"<table>{left}</table>")
+    assert _one(restated, _revenue(1_000e6)).tables == 2
+
+
+def test_a_subtotal_under_a_section_label_is_that_section_s_line() -> None:
+    """E02213 states its external revenue as 「小 計」 under the figure-less section label
+    「外部顧客に対する売上高」, its contract and other revenue between them. A subtotal names no
+    metric, so the line was never read and the business table placed no revenue."""
+    rows = _rows(
+        ("", "自動車", "金融", "計", "調整額", "合 計"),
+        ("売上高", "", "", "", "", ""),
+        ("外部顧客に対する売上高", "", "", "", "", ""),
+        ("顧客との契約から生じる収益", "880", "20", "900", "-", "900"),
+        ("その他の収益", "20", "80", "100", "-", "100"),
+        ("小 計", "900", "100", "1,000", "-", "1,000"),
+        ("セグメント間の内部売上高", "8", "4", "12", "△12", "-"),
+        ("計", "908", "104", "1,012", "△12", "1,000"),
+        ("その他の項目", "", "", "", "", ""),
+        ("小計", "5", "1", "6", "-", "6"),
+    )
+    html = f"<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p><table>{rows}</table>"
+    r = _one(html, _revenue(1_000e6))
+    assert _members(r) == {"自動車": 900e6, "金融": 100e6}
+    # A figure-less row naming no metric closes the section: the subtotal under 「その他の項目」
+    # stays a subtotal rather than becoming a second revenue line.
+    by_column, _ = sn._lines(sn.tables(html)[0], VOCABULARY)
+    assert [line.label for line in by_column] == [
+        "顧客との契約から生じる収益",
+        "その他の収益",
+        "外部顧客に対する売上高",
+        "セグメント間の内部売上高",
+        "計",
+        "その他の項目",
+        "小計",
+    ]
+
+
 def test_two_whole_tables_with_a_blank_row_under_their_names_are_not_joined() -> None:
     """Kubota sets a blank 売上高 row under its segment names in each year's table. Read from that
     row, both tables named nothing, so they passed for two halves of one table and were joined."""
 
     def year(label: str, a: str, b: str, t: str) -> str:
+        # The year spans the columns, and the parser repeats it in each: a period named in words
+        # is no group, or the two years' columns would differ by it and be joined as halves.
         return _rows(
-            ("", label, "", ""),
+            ("", label, label, label),
             ("", "機械", "水・環境", "連結"),
             ("売上高", "", "", ""),
             ("外部顧客への売上高", a, b, t),
