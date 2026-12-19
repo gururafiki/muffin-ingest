@@ -7,7 +7,9 @@ database — never with "should work".
 
 1. **Schema, additive.** Edit `muffin-deployment/stack/supabase/schemas/`, generate with
    `supabase db diff -f <name>`. Seed every control row a writer needs (a new `source_code`) in the
-   same migration; add the RLS policy and grants for `ingest_rw`. Nothing reads the new tables yet.
+   same migration. Add the RLS policy, and list each table the lane writes in
+   `market.worker_writes()` with its grant: `market` grants `ingest_rw` no write by default (since
+   2026-12-19). Nothing reads the new tables yet.
 2. **Library** (`libs/muffin-ingest-lib`, no Dagster): the provider adapter (fetch returns what the
    vendor sent; classify outcomes), the facet parser and normaliser, derivations.
 3. **Project** (`projects/muffin-ingest`): assets in `defs/<family>/` by stage, shared helpers from
