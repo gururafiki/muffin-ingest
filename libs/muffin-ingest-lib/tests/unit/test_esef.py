@@ -1197,10 +1197,15 @@ def test_two_years_side_by_side_keep_one_figure_per_group_item_and_a_flow_a_peri
     read = _nordic(html, _flow(ebit, 14e6), _flow(ebit, 12e6, 2022), contract_assets)
     placed = {(f.member_code, f.period_type, f.period_ending): f.value
               for f in read.facts if f.partition_id}  # fmt: skip
+    # Each year's columns are read as a table of their own (`_year_tables`), so the prior year,
+    # which once only cast its group item into the current year's adjustment, now reconciles too.
     assert placed == {("x:Alpha", "annual", "2023-12-31"): 12e6,
-                      ("x:Beta", "annual", "2023-12-31"): 8e6}  # fmt: skip
-    kept = {f.member_code: f.value for f in read.facts if not f.partition_id}
-    assert kept == {"x:Koncern gemensamt": -6e6}
+                      ("x:Beta", "annual", "2023-12-31"): 8e6,
+                      ("x:Alpha", "annual", "2022-12-31"): 10e6,
+                      ("x:Beta", "annual", "2022-12-31"): 7e6}  # fmt: skip
+    kept = {(f.member_code, f.period_ending): f.value for f in read.facts if not f.partition_id}
+    assert kept == {("x:Koncern gemensamt", "2023-12-31"): -6e6,
+                    ("x:Koncern gemensamt", "2022-12-31"): -5e6}  # fmt: skip
 
 
 def _report_of(html: str, **tags: float) -> bytes:
@@ -1250,3 +1255,30 @@ def test_a_line_s_tag_decides_between_revenue_and_total_income() -> None:
     html = _table([["", "Alpha", "Beta", "Summa"], ["Summa intäkter", "60", "40", "100"]])
     read = esef.read_report(_report_of(html, Revenue=100e6, InterestRevenueExpense=1e6), VOCABULARY)
     assert {f.metric_code for f in read.note.facts if f.partition_id} == {"revenue"}
+
+
+def test_two_years_under_each_column_group_read_as_one_table_per_year() -> None:
+    """Nordea prints each segment as two columns, `2024 | 2023 3` (a footnote after the prior
+    year), its name set once over the pair. Read as one table, each name fell on whichever year's
+    column it sat over, and the members of two years were added together (2026-12-20)."""
+    rows = [["", "", "Alpha", "Beta", "", "", "Total"],
+            ["EUR m", "2025", "2024 3", "2025", "2024 3", "2025", "2024 3"],
+            ["Chiffre d'affaires", "60", "50", "40", "30", "100", "80"]]  # fmt: skip
+    anchors = (
+        *ANCHORS,
+        sn.Anchor("ifrs-full:Revenue", 80e6, "2024-01-01", "2024-12-31", None, "EUR"),
+    )
+    read = sn.read_note(_table(rows), anchors, SPACED, axis_prefix="x:", axes=AXES,
+                        detect_numbers=True, infer_scale=True)  # fmt: skip
+    got = {(str(f.period_ending), f.member_code): f.value for f in read.facts if f.partition_id}
+    assert got == {
+        ("2025-12-31", "x:Alpha"): 60e6,
+        ("2025-12-31", "x:Beta"): 40e6,
+        ("2024-12-31", "x:Alpha"): 50e6,
+        ("2024-12-31", "x:Beta"): 30e6,
+    }
+    # One group of three years is a table of years, not of pairs (ASML), and stays whole.
+    whole = sn._year_tables(
+        sn.Table(rows=[["", "2023", "2024", "2025"], ["Europe", "1", "2", "3"]])
+    )
+    assert len(whole) == 1

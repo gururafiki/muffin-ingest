@@ -1031,6 +1031,99 @@ def _is_year_row(row: Sequence[str]) -> bool:
     return len(figures) >= 2 or any(c.strip() and number(c) is None for c in row[1:])
 
 
+#: A year heading one column of a pair, with any footnote marker after it: Nordea heads each
+#: segment's two columns `2024 | 2023 3`.
+_COLUMN_YEAR = re.compile(r"^((?:19|20)\d\d)(?:\s?[\d¹²³⁴⁵⁶⁷⁸⁹*]{1,2}\)?)?$")
+
+
+def _year_tables(table: Table) -> list[Table]:
+    """A table that sets two years under each column group, as one table per year.
+
+    NORDEA PRINTS EACH SEGMENT AS TWO COLUMNS, `2024` and `2023`, its name set once over the pair
+    (the Swedish edition of its FY2024 report). Read as one table, each name fell on whichever
+    year's column it sat over: Personal Banking's 2023 operating profit (2,182 m EUR) was filed as
+    2024 beside Business Banking's 2024 figure, and once its total-income line was read, the whole
+    table was dated 2023 and displaced the FY2023 report's own figures (2026-12-20). Split, each
+    year's columns read as an ordinary table and add up to that year's tagged total income
+    (12,084 m and 11,743 m).
+
+    Only a header row naming years in pairs splits: every non-empty cell after the label columns is
+    a year, a year repeats, and at least one group holds two years. A table heading its columns
+    `2023 | 2024 | 2025` (ASML) is one group and is left alone, as is one repeating a single year
+    over every column (Inditex). A column with no year that holds anything leaves the table whole.
+    The printed table is unchanged; only its reading splits."""
+    rows = table.rows
+    width = len(rows[0]) if rows else 0
+    for r in range(min(len(rows) - 1, 8)):
+        years: dict[int, str] = {}
+        other = False
+        for c in range(1, width):
+            cell = rows[r][c].strip()
+            if not cell:
+                continue
+            m = _COLUMN_YEAR.match(cell)
+            if m is None:
+                other = True
+                break
+            years[c] = m.group(1)
+        if other or len(years) < 4 or len(set(years.values())) < 2:
+            continue
+        first = min(years)
+        groups: list[list[int]] = []
+        for c in range(first, width):
+            if c not in years:
+                if any(row[c].strip() for row in rows):
+                    return [table]
+                continue
+            if not groups or years[c] in {years[g] for g in groups[-1]}:
+                groups.append([c])
+            else:
+                groups[-1].append(c)
+        if len(groups) < 2 or max(len(g) for g in groups) < 2:
+            return [table]
+        label = list(range(first))
+
+        def joined(row: Sequence[str], cols: Sequence[int]) -> str:
+            parts: list[str] = []
+            for c in cols:
+                text = row[c].strip()
+                if text and (not parts or parts[-1] != text):
+                    parts.append(text)
+            return " ".join(parts)
+
+        header = [[*(row[c] for c in label), *(joined(row, g) for g in groups)] for row in rows[:r]]
+
+        # Whether a group's header cell repeats the group before it: the parser's own span flag
+        # where it has one, else the same text running across the boundary. Joined, Nordea's
+        # `segment` under two neighbouring groups is two cells, not a span (a blank column stood
+        # between them).
+        spans: list[list[bool]] = []
+        for i in range(r):
+            flags = [False] * len(label) + [False]
+            for at in range(1, len(groups)):
+                start, before = groups[at][0], groups[at - 1][-1]
+                if table.copies is not None:
+                    flags.append(table.copies[i][start])
+                else:
+                    cell = rows[i][start].strip()
+                    flags.append(bool(cell) and cell == rows[i][before].strip())
+            spans.append(flags)
+        order = list(dict.fromkeys(years[c] for g in groups for c in g))
+        out: list[Table] = []
+        for year in order:
+            data = [
+                [
+                    *(row[c] for c in label),
+                    *(next((row[c] for c in g if years[c] == year), "") for g in groups),
+                ]
+                for row in rows[r + 1 :]
+            ]
+            copies = [*spans, *([False] * len(row) for row in data)]
+            out.append(Table(rows=[*header, *data], before=table.before, copies=copies))
+        return out
+    return [table]
+
+
 def _is_header_row(row: Sequence[str], spaced: bool) -> bool:
     return not _is_number_row(row) or (spaced and _is_year_row(row))
 
@@ -1375,7 +1468,7 @@ def read_note(
     placed: set[tuple[str, str, str, str]] = set()
     later: list[tuple[Table, str, float | None, str | None, int]] = []
 
-    def attempt(
+    def attempt_one(
         table: Table, table_kind: str, scale: float | None, hint: str | None, *, by_tag: bool
     ) -> tuple[list[SegmentFact], bool]:
         """The table's facts, and whether a geography reading was refused for no place."""
@@ -1407,6 +1500,22 @@ def read_note(
             if any(f.partition_id for f in facts):
                 return facts, refused
         return [], refused
+
+    def attempt(
+        table: Table, table_kind: str, scale: float | None, hint: str | None, *, by_tag: bool
+    ) -> tuple[list[SegmentFact], bool]:
+        """`attempt_one` over each year of a table that sets two years per column group
+        (`_year_tables`, Europe only)."""
+        parts = _year_tables(table) if vocabulary.spaced else [table]
+        if len(parts) == 1:
+            return attempt_one(table, table_kind, scale, hint, by_tag=by_tag)
+        facts: list[SegmentFact] = []
+        refused = False
+        for part in parts:
+            part_facts, part_refused = attempt_one(part, table_kind, scale, hint, by_tag=by_tag)
+            facts += part_facts
+            refused = refused or part_refused
+        return facts, refused
 
     def keep(facts: list[SegmentFact]) -> list[SegmentFact]:
         """THE FIRST TABLE TO STATE A SPLIT KEEPS IT. LVMH restates its business lines in a
