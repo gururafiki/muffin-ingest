@@ -969,11 +969,37 @@ def _page_joined(found: list[Table]) -> list[Table]:
     tagged-split check's disputes, 2026-12-12)."""
     out: list[Table] = []
     for table in found:
-        if out and _continues(out[-1], table):
+        if out and _stacks(out[-1], table):
+            out[-1] = _stack(out[-1], table)
+        elif out and _continues(out[-1], table):
             out[-1] = _join(out[-1], table)
         else:
             out.append(table)
     return out
+
+
+def _stacks(first: Table, second: Table) -> bool:
+    """`second` is `first`'s body, the table cut ABOVE its figures rather than beside them: J-Oil
+    Mills (E00434) prints its unit row, its header and its body as three HTML tables, each as
+    wide as the others, with nothing between. Read alone, the body had no column names, its
+    products were read as the split, and the header named nothing (the tagged-split check's
+    disputes, 2026-12-19). `first` holds no figure; nothing but a unit line stands between."""
+    if any(text.strip() and not _UNIT_TEXT.fullmatch(clean(text)) for text in second.before):
+        return False
+    if not first.rows or not second.rows or _header_height(first.rows) != len(first.rows):
+        return False
+    return len(first.rows[0]) == len(second.rows[0]) and len(first.rows[0]) > 2
+
+
+def _stack(first: Table, second: Table) -> Table:
+    """The two as one table, `second`'s rows under `first`'s."""
+
+    def flags(f1: list[list[bool]] | None, f2: list[list[bool]] | None) -> list[list[bool]] | None:
+        return None if f1 is None or f2 is None else [*f1, *f2]
+
+    return Table(rows=[*first.rows, *second.rows], before=[*first.before, *second.before],
+                 copies=flags(first.copies, second.copies),
+                 spanned=flags(first.spanned, second.spanned))  # fmt: skip
 
 
 def _is_number_row(row: Sequence[str]) -> bool:
@@ -1612,6 +1638,12 @@ def _read_table(
                     to_rounding=to_rounding, by_tag=by_tag)
         for lines in (by_column, by_row)
     ]  # fmt: skip
+    # Whether each reading's split comes from a line labelled as its metric, read before the
+    # geography rule below narrows `pairs`.
+    labelled = {
+        id(core): _labelled_split(core, lines, vocabulary)
+        for (core, _), lines in zip(pairs, (by_column, by_row), strict=True)
+    }
     if vocabulary.members and kind == "geography":
         # A CROSS-TAB READS BOTH WAYS: countries as rows, segments as columns, and both totals
         # reconcile. A geography table's split is the one whose members are places.
@@ -1634,6 +1666,7 @@ def _read_table(
         if not places and any(core for core, _ in pairs) and no_place:
             return [], True
         pairs = places or pairs
+
     # The reading naming the most members; the first of equals, as columns are read first.
     #
     # A MEMBER WITH NO FIGURE CASTS NO VOTE (2026-12-12). E00250 sets its segments across and its
@@ -1642,10 +1675,31 @@ def _read_table(
     # and the company was served as its construction column (which equals its tagged contract
     # revenue) with real-estate leasing at 0, in place of its two segments. A dash still stands as
     # a figure of the reading chosen; it only does not decide the choice.
-    core, kept = max(
-        pairs, key=lambda p: len({f.member_code for f in p[0] if f.value}), default=([], [])
-    )
+    #
+    # A READING WHOSE SPLIT A LABELLED LINE STATES BEFORE ONE THAT EARNED ITS METRIC BY VALUE, in
+    # Japan. E04329 sets its products down the rows inside its segment columns, and its
+    # 外部顧客への売上高 row adds its four segments up to the company's revenue. Read down, its
+    # shipping column (eleven products, five with a figure) equals a figure the filing tags, and
+    # outnumbering the segments it was served as the company's split; E01652, E31216 and E00434
+    # the same way, products or sales offices for segments (the tagged-split check's disputes,
+    # 2026-12-19). A row labelled as its metric is the filing saying what the line is; a column
+    # named for a segment that happens to equal a tag is a coincidence of value.
+    def votes(p: tuple[list[SegmentFact], list[SegmentFact]]) -> tuple[bool, int]:
+        named = labelled.get(id(p[0]), False) and not vocabulary.spaced
+        return named, len({f.member_code for f in p[0] if f.value})
+
+    core, kept = max(pairs, key=votes, default=([], []))
     return [*core, *kept] if core else [], False
+
+
+def _labelled_split(
+    core: Sequence[SegmentFact], lines: Sequence[Line], vocabulary: NoteVocabulary
+) -> bool:
+    """A placed metric of the reading is one a line of it is labelled with (外部顧客への売上高
+    for revenue): the filing names the line, rather than its sum equalling a tag."""
+    placed = {f.metric_code for f in core if f.partition_id}
+    named = {_metric(line.label, (), vocabulary) for line in lines if len(line.members) >= 2}
+    return bool(placed & named)
 
 
 def _places(facts: Sequence[SegmentFact], prefix: str, vocabulary: NoteVocabulary) -> int:
