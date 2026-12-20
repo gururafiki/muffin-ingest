@@ -285,6 +285,38 @@ def test_a_plain_figure_takes_the_split_before_a_qualified_one_stated_first() ->
     )
     assert placed(out) == {"mkl:InsuranceMember": 700, "mkl:MarkelVenturesMember": 300}
     assert (BIZ, "mkl:OtherMember", None, f"{BENCH}={CONTRACTS}", 107) in kept(out)
+    # A cross-tab stated only under the benchmark is summed back by parent BEFORE that rule, or the
+    # parent it adds up to looks unstated: Markel FY2024's product lines inside `mkl:OtherMember`
+    # (97m + 10m) became a synthetic Other of 107m, and the split {MarkelVentures, Investing,
+    # Other} won over Insurance and Reinsurance.
+    out = segment_facts_from(
+        instance(
+            [
+                fact(REV, 1_000),
+                fact(REV, 700, {BIZ: "mkl:InsuranceMember"}),
+                fact(REV, 300, {BIZ: "mkl:MarkelVenturesMember"}),
+                fact(REV, 593, {BIZ: "mkl:InvestingMember"}),
+                fact(REV, 107, {BIZ: "mkl:OtherMember", BENCH: CONTRACTS}),
+                fact(
+                    REV,
+                    97,
+                    {PROD: "mkl:ManagementFeesMember", BIZ: "mkl:OtherMember", BENCH: CONTRACTS},
+                ),
+                fact(
+                    REV, 10, {PROD: "mkl:ServicesMember", BIZ: "mkl:OtherMember", BENCH: CONTRACTS}
+                ),
+            ]
+        ),
+        axes,
+        CONCEPTS,
+    )
+    assert {f.member_code: f.value for f in out if f.axis == BIZ and f.partition_id} == {
+        "mkl:InsuranceMember": 700,
+        "mkl:MarkelVenturesMember": 300,
+    }
+    assert not any(
+        f.axis == BIZ and f.member_code == "mkl:OtherMember" and not f.qualifiers for f in out
+    )
     # Where an axis and period carry only yielding figures, they are the split (MSC's countries).
     out = segment_facts_from(
         instance(
