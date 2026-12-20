@@ -138,6 +138,10 @@ class SegmentFact:
     reconciled_to: float | None
     partition_id: int
     qualifiers: str = ""
+    #: The provider of a figure the reader COMPUTED rather than read, where it differs from the
+    #: filing's (`cninfo-computed`: a bank's segment revenue summed from the components its note
+    #: prints, the user's decision 2026-12-20). None: the filing's own source.
+    source_code: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1619,7 +1623,7 @@ def segment_rows(
                 "parent_member": f.parent_member,
                 "reconciled_to": None if f.reconciled_to is None else _numeric(f.reconciled_to),
                 "accession_number": accession,
-                "source_code": source,
+                "source_code": f.source_code or source,
                 "as_of": as_of,
                 "qualifiers": f.qualifiers,
             }

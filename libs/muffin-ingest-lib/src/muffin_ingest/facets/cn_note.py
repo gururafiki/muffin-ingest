@@ -358,6 +358,9 @@ def leading_year(line: Sequence[Item]) -> int | None:
 
 
 _MONTH_DAY = re.compile(r"\d{1,2}月\d{1,2}日")
+#: A year, or a date, alone on the line under a header (`_header`'s caller).
+_LONE_YEAR = re.compile(r"((?:19|20)\d{2})年(?:度)?(?:\(续\))?")
+_LONE_DATE = re.compile(r"(?:19|20)\d{2}年\d{1,2}月\d{1,2}日")
 
 
 def _years_below(
@@ -518,10 +521,24 @@ def read_page_lines(
             at = i
             stated = leading_year(lines[i])
             columns, used, year, instant = _years_below(lines, i, columns)
+            # A LONE YEAR UNDER THE HEADER names the table's year: Agricultural Bank prints `2025年`
+            # and `2024年` on the line below its segment names, and read as a label it ran into the
+            # first row (`2025年利息净收入`) while the notes' running header, `截至2025年12月31日止
+            # 年度`, dated both tables 2025 (measured 2026-12-20). A lone date there is a balance
+            # sheet's.
+            below: int | None = None
+            if used == 0 and i + 1 < len(lines):
+                under = text_of(lines[i + 1])
+                if lone := _LONE_YEAR.fullmatch(under):
+                    below, used = int(lone.group(1)), 1
+                elif _LONE_DATE.fullmatch(under):
+                    instant, used = True, 1
             rows, i = _grid(lines, i + 1 + used, columns)
             texts = ([heading] if heading else []) + before[-6:]
             if stated is not None:
                 texts.append(f"{stated}年度")
+            if below is not None:
+                texts.append(f"{below}年度")
             names = [c.name for c in columns]
             # A TABLE RUN ONTO THE NEXT PAGE UNDER ITS HEADER REPEATED: Bank of Changsha's prior
             # year opens page 218 with `项目 公司业务 … 合计` and no period above it, so its segment
@@ -566,6 +583,8 @@ def read_page_lines(
                 columns = [columns[c] for c in keep]
                 rows = [[row[0], *(row[1 + c] for c in keep)] for row in rows]
             table = sn.Table(rows=[["", *(c.name for c in columns)], *rows], before=texts)
+            computed = _with_computed_revenue(table, vocabulary)
+            table = computed or table
             anchors = _anchors(table, vocabulary, scale, period)
             # A TABLE UNDER A GEOGRAPHY HEADING (`(2) 地区信息`) is a geographic disclosure, never
             # the operating segments, and stays unread. Only a table of places under the note's
@@ -576,6 +595,11 @@ def read_page_lines(
             facts = sn.read_grid(
                 table, anchors, vocabulary, scale=scale, axes=axes, prefix=PREFIX, to_rounding=True
             )
+            if computed is not None:
+                facts = [
+                    replace(f, source_code=COMPUTED) if f.metric_code == "revenue" else f
+                    for f in facts
+                ]
             if facts:
                 if defaulted:
                     guessed.append(len(read))
@@ -608,6 +632,53 @@ def read_page_lines(
             out.facts += kept
             out.pages.append(index + 1)
     return out
+
+
+#: The provider of a segment revenue the reader computed from the components a bank's note prints
+#: (a `market.data_source` row, computed from `cninfo`).
+COMPUTED = "cninfo-computed"
+#: The components of a bank's 营业收入 as its income statement lists them (CAS): a note that prints
+#: these and no 营业收入 row states its revenue in parts. A trailing `/(支出)` or `(损失)` names the
+#: sign, not the line.
+_BANK_COMPONENT = re.compile(
+    r"^(利息净收入|净利息收入|手续费及佣金净收入|净手续费及佣金收入|投资(?:净)?(?:收益|损益)|其他收益"
+    r"|公允价值变动(?:净)?(?:收益|损益)|汇兑(?:净)?(?:收益|损益)|其他业务收入|资产处置(?:收益|损益))$"
+)
+#: The two components a bank's note must print, in either word order (`净利息收入`, 9900006641).
+_NET_INTEREST = frozenset({"利息净收入", "净利息收入"})
+_NET_FEES = frozenset({"手续费及佣金净收入", "净手续费及佣金收入"})
+#: Its closing bracket may be lost to the next item (`利息净收入/ (支出`, Agricultural Bank 2024).
+_SIGN_NOTE = re.compile(r"\s*/?\s*\(\s*(?:支出|损失|净损失|净支出|亏损)\s*\)?$")  # text is NFKC
+
+
+def _with_computed_revenue(table: sn.Table, vocabulary: sn.NoteVocabulary) -> sn.Table | None:
+    """The table with a 营业收入 row summed from its components, where a bank's note prints them and
+    no revenue row: Agricultural Bank, Postal Savings and Bank of Chongqing (the user's decision,
+    2026-12-20: compute it, keep it only where it reconciles, mark it computed). None when the table
+    states its revenue, or is not a bank's (net interest and net fee income are both required, and
+    three components at least). The components stay as printed in the note table."""
+    rows = table.rows[1:]
+    if any(sn.role_of(r[0], vocabulary) == "revenue" for r in rows if r):
+        return None
+    parts = [r for r in rows if r and _BANK_COMPONENT.match(_SIGN_NOTE.sub("", r[0]))]
+    names = {_SIGN_NOTE.sub("", r[0]) for r in parts}
+    if (
+        len(parts) < 3
+        or not names & _NET_INTEREST
+        or not names & _NET_FEES
+        or len(names) < len(parts)
+    ):
+        return None
+    width = len(table.rows[0])
+    sums: list[str] = []
+    for c in range(1, width):
+        values = [sn.number(r[c]) if c < len(r) and r[c] else None for r in parts]
+        if all(v is None for v in values):
+            sums.append("")
+            continue
+        total = sum(v or 0.0 for v in values)
+        sums.append(str(int(total)) if float(total).is_integer() else repr(total))
+    return sn.Table(rows=[*table.rows, ["营业收入", *sums]], before=table.before)
 
 
 #: Labels naming a company's revenue from OUTSIDE it: where a table states one, a gross row
