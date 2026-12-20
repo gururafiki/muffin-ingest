@@ -37,13 +37,15 @@ import datetime as dt
 import re
 import unicodedata
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from muffin_ingest.facets import segment_note as sn
 from muffin_ingest.facets.segments import SegmentFact
 
 #: The axis a note's operating segments are written to (a `market.segment_axis` row).
 NOTE_AXIS = "cninfo:经营分部"
+#: Where a regional table's facts wait until the note is read (`read_page_lines`): never stored.
+_REGIONS = "cninfo:经营分部#regions"
 PREFIX = "cninfo:"
 
 #: A page worth itemising: it names the note and carries a total column. A quick text scan finds
@@ -56,7 +58,7 @@ _TOTAL_HINT = re.compile(r"合\s*计|总\s*计")
 #: sentence that merely names a segment is no heading.
 _NOTE_HEADING = re.compile(
     r"^\s*(?:[（(]?\s*(?:\d{1,3}|[一二三四五六七八九十]{1,3}|[a-z]{1,2}|[ivx]{1,4})\s*[)）、.\uff0e]\s*)*"
-    r"(?:\d{1,3}\s*)?(分部报告|分部信息|(?:业务|地区)?经营分部|业务分部|地区分部|报告分部的财务信息)"
+    r"(?:\d{1,3}\s*)?(分部报告|分部信息|(?:业务|地区)?经营分部|业务分部|地区分部|报告分部的财务信息|分部报告的财务信息)"
     r"\s*(?:[（(]\s*续\s*[)）]|[-—]\s*续)?\s*[:：]?\s*$"
 )
 #: The next note of the statements (`61 关联方关系及其交易`, `六、合并范围`): the segment
@@ -86,6 +88,13 @@ _UNIT_BARE = re.compile(
 _UNIT_PRESENTED = re.compile(
     r"以\s*(人民币|港币|美元)?\s*(亿元|千万元|百万元|万元|千元|元)\s*列示"
 )
+#: The unit in the notes' RUNNING HEADER, after the year it covers: Bank of Suzhou's
+#: `财务报表附注(续) 2025年度 人民币元` on every note page. Unread, a `百万元` stated for an MD&A table
+#: 175 pages earlier carried to its segment note and made its operating income a millionfold too
+#: large (measured 2026-12-20).
+_UNIT_RUNNING = re.compile(
+    r"年度\s*(人民币|港币|美元)\s*(亿元|千万元|百万元|万元|千元|元)(?![\u4e00-\u9fff])"
+)
 _SCALE = {"元": 1, "千元": 1e3, "万元": 1e4, "百万元": 1e6, "千万元": 1e7, "亿元": 1e8}
 #: The year a table states. A month after it makes it a date (a balance sheet), unless the line
 #: also says it covers the year (`年度`, `截至该日止年度`, Bank of China's `2025 年 12 月 31 日及
@@ -106,6 +115,16 @@ _ENUMERATOR = re.compile(
 _NIL = frozenset({"-", "\u2013", "\u2014", "\uff0d", "\u2015"})
 #: A footnote mark alone on a line (`（1）`), drawn between rows.
 _MARK = re.compile(r"^[（(]?\s*\d{1,2}\s*[)）]?$")
+#: A rule drawn as text between a table's sections (`------`, Bank of Shanghai): no label. Read as
+#: one, it ran into the next row's (`------营业收入合计`), and no row of the table named a metric
+#: (measured 2026-12-20).
+_RULE = re.compile(r"^[-\u2010-\u2015\u2500\u2501_=\uff3f\uff0d]{3,}$")
+#: One Han character: a letter-spaced word's piece.
+_HAN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
+#: A table named by the period it covers rather than a year: `(1) 本期数`, `(2) 上年同期数` (Bank
+#: of Changsha, measured 2026-12-20). The current period is the report's own year.
+_THIS_PERIOD = re.compile(r"^(?:本期|本年度?|本报告期)(?:数|金额|发生额|累计数)?[:：]?$")
+_LAST_PERIOD = re.compile(r"^(?:上期|上年度?|上年同期|上期同期)(?:数|金额|发生额|累计数)?[:：]?$")
 
 #: How far apart two baselines may be and still be one row: a third of a 10 pt line, above the
 #: 1.92 pt PetroChina draws between a label and its figures, well below a row's ~12 pt.
@@ -171,8 +190,12 @@ def _lines(items: Sequence[Item]) -> list[list[Item]]:
 
 def _joined(line: list[Item]) -> list[Item]:
     """A figure set in pieces made one item, while each piece is flush against the last and the
-    whole still reads as a figure."""
+    whole still reads as a figure; and a LETTER-SPACED word made one, each character drawn as an
+    item of its own no more than a character and a half from the last (Bank of Changsha's `合` `计`,
+    9 pt apart over a 9 pt glyph: read apart, its total column was no total and the table was never
+    seen, measured 2026-12-20)."""
     out: list[Item] = []
+    spaced: list[bool] = []
     for item in line:
         prev = out[-1] if out else None
         if (
@@ -183,8 +206,19 @@ def _joined(line: list[Item]) -> list[Item]:
             and _PIECE.match(prev.s + item.s)
         ):
             out[-1] = Item(prev.s + item.s, prev.x, prev.y, item.end)
+            spaced[-1] = False
+            continue
+        one = len(item.s) == 1 and bool(_HAN.match(item.s))
+        if (
+            prev is not None
+            and one
+            and spaced[-1]
+            and 0 <= item.x - prev.end <= 1.5 * (item.end - item.x)
+        ):
+            out[-1] = Item(prev.s + item.s, prev.x, prev.y, item.end)
             continue
         out.append(item)
+        spaced.append(one)
     return out
 
 
@@ -224,7 +258,10 @@ def _header(lines: Sequence[list[Item]], at: int) -> list[_Column] | None:
     """The columns of a header ending on line `at`: the line holding the total label, with the
     fragments stacked above it (up to two lines) merged by place. None unless it names at least
     two columns besides the total."""
-    line = lines[at]
+    # A YEAR IN THE LABEL COLUMN names the table's period (`2024 年度` left of Hua Xia Bank's
+    # regions, measured 2026-12-20), and is no column: it is left out here and read by
+    # `leading_year`.
+    line = lines[at][len(_leading_year_items(lines[at])) :]
     if not any(_TOTAL_HINT.fullmatch(i.s) for i in line) or any(_is_figure(i) for i in line):
         return None
     total = next(i for i in line if _TOTAL_HINT.fullmatch(i.s))
@@ -243,10 +280,13 @@ def _header(lines: Sequence[list[Item]], at: int) -> list[_Column] | None:
         # labels, directly over its header, and read as fragments it became part of every column
         # name, the total's included (measured 2026-12-20).
         caption = text_of(above)
+        named = _ENUMERATOR.sub("", caption)
         if (
             _YEAR.search(caption)
+            or _THIS_PERIOD.match(named)
+            or _LAST_PERIOD.match(named)
             or caption.endswith(("：", ":", "。"))
-            or any(p.search(caption) for p in (_UNIT, _UNIT_BARE, _UNIT_PRESENTED))
+            or any(p.search(caption) for p in (_UNIT, _UNIT_BARE, _UNIT_PRESENTED, _UNIT_RUNNING))
         ):
             break
         above = [i for i in above if i.s not in ("项目", "项 目")]
@@ -295,6 +335,27 @@ def _header(lines: Sequence[list[Item]], at: int) -> list[_Column] | None:
 
 
 _YEAR_CELL = re.compile(r"((?:19|20)\d{2})(?:年度?)?")
+
+
+def _leading_year_items(line: Sequence[Item]) -> list[Item]:
+    """The items of a year at the start of a header line (`2024` `年度`), with at least two more
+    items after them: the year, not the line, when the line is a header."""
+    out: list[Item] = []
+    for item in line:
+        if not out and _YEAR_CELL.fullmatch(item.s):
+            out.append(item)
+        elif out and item.s in ("年", "年度", "度") and len(out) == 1:
+            out.append(item)
+        else:
+            break
+    return out if out and len(line) - len(out) >= 3 else []
+
+
+def leading_year(line: Sequence[Item]) -> int | None:
+    """The year a header line states in its label column, or None."""
+    items = _leading_year_items(line)
+    m = _YEAR_CELL.fullmatch(items[0].s) if items else None
+    return int(m.group(1)) if m else None
 _MONTH_DAY = re.compile(r"\d{1,2}月\d{1,2}日")
 
 
@@ -337,6 +398,12 @@ def _period(texts: Sequence[str], fy_end: str) -> tuple[str, str] | None:
     None for a date alone (a balance sheet) or no year at all."""
     month_day = fy_end[4:]
     for text in reversed(texts):
+        named = _ENUMERATOR.sub("", text)
+        if _THIS_PERIOD.match(named) or _LAST_PERIOD.match(named):
+            year = int(fy_end[:4]) - (1 if _LAST_PERIOD.match(named) else 0)
+            end = dt.date.fromisoformat(f"{year}{month_day}")
+            start = dt.date.fromisoformat(f"{year - 1}{month_day}") + dt.timedelta(days=1)
+            return start.isoformat(), end.isoformat()
         years = _YEAR.findall(text)
         if not years:
             continue
@@ -363,6 +430,9 @@ def _grid(
         text = text_of(line)
         figures = [it for it in line if _is_figure(it) and it.end > label_edge]
         label = "".join(it.s for it in line if it not in figures and it.x < label_edge)
+        if _RULE.match(text):
+            i += 1
+            continue
         if not figures:
             if _MARK.match(text):
                 i += 1
@@ -406,6 +476,10 @@ def read_page_lines(
     scale = default_scale
     read: list[tuple[int, list[SegmentFact]]] = []
     previous: int | None = None
+    #: The last table's column names and the lines that named its period, for a continuation.
+    shown: tuple[list[str], list[str]] | None = None
+    #: The tables read under a year taken from the report rather than the page (`read` indices).
+    guessed: list[int] = []
     for index, lines in pages:
         # The heading carries onto the NEXT page only: across a gap it would carry from the
         # accounting policies (`23 分部报告`) to an unrelated table hundreds of pages on. The unit
@@ -413,6 +487,7 @@ def read_page_lines(
         # segment note.
         if previous is not None and index != previous + 1:
             heading = None
+            shown = None
         previous = index
         before: list[str] = []
         i = 0
@@ -422,6 +497,7 @@ def read_page_lines(
                 *_UNIT.finditer(text),
                 *_UNIT_BARE.finditer(text),
                 *_UNIT_PRESENTED.finditer(text),
+                *_UNIT_RUNNING.finditer(text),
             ]:
                 scale = None if m.group(1) in ("港币", "美元") else _SCALE[m.group(2)]
             if _NOTE_HEADING.match(text):
@@ -436,13 +512,46 @@ def read_page_lines(
                 i += 1
                 continue
             out.tables += 1
+            at = i
+            stated = leading_year(lines[i])
             columns, used, year, instant = _years_below(lines, i, columns)
             rows, i = _grid(lines, i + 1 + used, columns)
             texts = ([heading] if heading else []) + before[-6:]
+            if stated is not None:
+                texts.append(f"{stated}年度")
+            names = [c.name for c in columns]
+            # A TABLE RUN ONTO THE NEXT PAGE UNDER ITS HEADER REPEATED: Bank of Changsha's prior
+            # year opens page 218 with `项目 公司业务 … 合计` and no period above it, so its segment
+            # profit was refused for want of a year (measured 2026-12-20). A header among a page's
+            # first lines, naming the columns of the table just read and nothing on the page above
+            # it naming a period, continues that table's period.
+            if (
+                shown is not None
+                and at < 4
+                and names == shown[0]
+                and year is None
+                and _period(texts, fy_end) is None
+                and not any(_YEAR.search(t) for t in before)
+            ):
+                texts = shown[1]
+            shown = (names, texts)
             before = []
             if instant:
                 continue
             period = _period(texts if year is None else [f"{year}年度"], fy_end)
+            # A NOTE THAT STATES ONE YEAR AND NEVER NAMES IT: Changshu Rural Commercial Bank's
+            # segment table sits under `2、分部信息` with only its unit above it, and the report
+            # carries no prior-year table (measured 2026-12-20). A table under the note's heading,
+            # naming no year, no period and no date, states the report's own year; where two such
+            # tables share a note, which is which cannot be told, and neither is read (below).
+            defaulted = (
+                period is None
+                and heading is not None
+                and stated is None
+                and not any(_DATE.search(t) for t in texts)
+            )
+            if defaulted:
+                period = _period([f"{fy_end[:4]}年度"], fy_end)
             if period is None:
                 out.no_year += 1
                 continue
@@ -456,11 +565,30 @@ def read_page_lines(
             table = sn.Table(rows=[["", *(c.name for c in columns)], *rows], before=texts)
             anchors = _anchors(table, vocabulary, scale, period)
             facts = sn.read_grid(
-                table, anchors, vocabulary, scale=scale, axes={"business": NOTE_AXIS},
+                table, anchors, vocabulary, scale=scale,
+                axes={"business": NOTE_AXIS, "geography": _REGIONS},
                 prefix=PREFIX, to_rounding=True,
             )  # fmt: skip
             if facts:
+                if defaulted:
+                    guessed.append(len(read))
                 read.append((index, facts))
+    if len(guessed) > 1:
+        out.no_year += len(guessed)
+        read = [entry for n, entry in enumerate(read) if n not in guessed]
+    # REGIONAL OPERATING SEGMENTS ARE THE SEGMENTS WHERE A BANK REPORTS NO OTHER (the user's
+    # decision, 2026-12-20): Hua Xia, Qilu and most city banks manage by region (`京津冀地区`,
+    # `长三角地区`), and their segment note states no business split at all. Such a split is filed
+    # on the operating-segment axis, as the note files it. A regional table beside a business one
+    # (Postal Savings, China Construction Bank) is where the bank earns, and the business split
+    # stands: a regional table is taken only for a (period, metric) no business table states.
+    business = {(f.period_ending, f.metric_code) for _, fs in read for f in fs if f.axis != _REGIONS}
+    read = [
+        (index, [replace(f, axis=NOTE_AXIS) if f.axis == _REGIONS else f for f in fs])
+        for index, fs in read
+        if all(f.axis != _REGIONS or (f.period_ending, f.metric_code) not in business for f in fs)
+    ]
+    read = [(index, fs) for index, fs in read if fs]
     last: dict[tuple[str, str], int] = {}
     for n, (_, facts) in enumerate(read):
         for f in facts:
@@ -561,4 +689,33 @@ def read_document(
 
     count = len(pdf)  # type: ignore[arg-type]
     pages = [(i, _lines(_items(items_of(document, i)))) for i in candidate_pages(page_text, count)]
-    return read_page_lines(pages, fy_end, vocabulary)
+    result = read_page_lines(pages, fy_end, vocabulary)
+    if result.no_unit and pages:
+        # A UNIT STATED ONCE FOR ALL THE NOTES, before the segment note's pages: Bank of Jiangsu
+        # states `人民币千元` with its statements and never on the note's pages, so all four of its
+        # note tables were refused for want of a unit (measured 2026-12-20). The nearest statement
+        # before the note is the notes' own.
+        scale = unit_before(page_text, pages[0][0])
+        if scale is not None:
+            result = read_page_lines(pages, fy_end, vocabulary, default_scale=scale)
+    return result
+
+
+#: How far before the segment note to look for the unit the notes are stated in.
+_UNIT_REACH = 200
+
+
+def unit_before(page_text: Callable[[int], str], first: int) -> float | None:
+    """The scale of the last unit statement on the nearest page before `first` that states one;
+    None when that statement is in another currency, or none is found within `_UNIT_REACH`."""
+    for index in range(first - 1, max(-1, first - 1 - _UNIT_REACH), -1):
+        text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", page_text(index)))
+        found = [
+            m
+            for pattern in (_UNIT, _UNIT_BARE, _UNIT_PRESENTED, _UNIT_RUNNING)
+            for m in pattern.finditer(text)
+        ]
+        if found:
+            last = max(found, key=lambda m: m.start())
+            return None if last.group(1) in ("港币", "美元") else _SCALE[last.group(2)]
+    return None
