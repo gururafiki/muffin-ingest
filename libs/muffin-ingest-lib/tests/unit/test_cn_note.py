@@ -596,11 +596,14 @@ def test_one_table_naming_no_year_states_the_report_s_and_two_state_neither() ->
 
 
 def test_a_unit_stated_once_before_the_note_is_the_notes_unit() -> None:
-    """Bank of Jiangsu states `人民币千元` with its statements and never on the note's pages."""
-    texts = {3: "单位:人民币千元", 8: "其他内容", 9: "分部报告"}
+    """Bank of Jiangsu states its unit for all the notes once, and never on the note's pages."""
+    texts = {3: "(除特别注明外,金额单位为人民币千元)", 8: "其他内容", 9: "分部报告"}
     assert cn_note.unit_before(lambda i: texts.get(i, ""), 10) == 1e3
-    texts[8] = "金额单位:港币百万元"
+    texts[8] = "(除另有注明外,金额单位:港币百万元)"
     assert cn_note.unit_before(lambda i: texts.get(i, ""), 10) is None
     # A per-share label's unit is that figure's, not the notes' (Ping An).
-    texts[8] = "金额单位:人民币百万元 基本每股收益(人民币元) 5.54"
+    texts[8] = "(除特别注明外,金额单位为人民币百万元) 基本每股收益(人民币元) 5.54"
     assert cn_note.unit_before(lambda i: texts.get(i, ""), 10) == 1e6
+    # A table's own unit is not the notes' (Guosheng): the notes-wide statement further back is.
+    texts[8] = "单位:万元 项目 期末账面价值"
+    assert cn_note.unit_before(lambda i: texts.get(i, ""), 10) == 1e3

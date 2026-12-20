@@ -721,9 +721,23 @@ def per_share(text: str, at: int) -> bool:
     return "每股" in text[max(0, at - 10) : at]
 
 
+#: A unit stated for ALL the notes: `除特别注明外`, `除另有注明外`, `除另有说明外` before it.
+_NOTES_WIDE = re.compile(r"除(?:特别|另有|非另有)?(?:注明|说明|指明)(?:者)?外")
+
+
+def notes_wide(text: str, at: int) -> bool:
+    """Whether a unit statement at `at` is made for every note: after `除…外` within 15 characters.
+    A table's own `单位:万元` is not: Guosheng's segment note is in yuan with cents, and the 万元
+    of a structured-entity table 22 pages earlier made it ten thousand times too large (measured
+    2026-12-20)."""
+    return bool(_NOTES_WIDE.search(text[max(0, at - 15) : at + 1]))
+
+
 def unit_before(page_text: Callable[[int], str], first: int) -> float | None:
-    """The scale of the last unit statement on the nearest page before `first` that states one;
-    None when that statement is in another currency, or none is found within `_UNIT_REACH`."""
+    """The scale of the last NOTES-WIDE unit statement on the nearest page before `first` that
+    states one: the notes' running header (`_UNIT_RUNNING`), a presented unit (`以…列示`), or a
+    unit after `除特别注明外`. None when that statement is in another currency, or none is found
+    within `_UNIT_REACH`."""
     for index in range(first - 1, max(-1, first - 1 - _UNIT_REACH), -1):
         text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", page_text(index)))
         found = [
@@ -731,6 +745,7 @@ def unit_before(page_text: Callable[[int], str], first: int) -> float | None:
             for pattern in (_UNIT, _UNIT_BARE, _UNIT_PRESENTED, _UNIT_RUNNING)
             for m in pattern.finditer(text)
             if not per_share(text, m.start())
+            and (pattern in (_UNIT_PRESENTED, _UNIT_RUNNING) or notes_wide(text, m.start()))
         ]
         if found:
             last = max(found, key=lambda m: m.start())
