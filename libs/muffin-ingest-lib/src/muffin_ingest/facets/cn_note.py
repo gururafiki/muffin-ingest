@@ -82,16 +82,14 @@ _UNIT = re.compile(
 _UNIT_BARE = re.compile(
     r"[（(]\s*(人民币|港币|美元)\s*(亿元|千万元|百万元|万元|千元|元)\s*[)）,，]"
 )
-#: The unit as the notes PRESENT the figures, with no `单位`: China Construction Bank's running header
-#: `(除特别注明外,以人民币百万元列示)` (measured 2026-12-20; its eight note tables were each refused
-#: for want of a unit).
-_UNIT_PRESENTED = re.compile(
-    r"以\s*(人民币|港币|美元)?\s*(亿元|千万元|百万元|万元|千元|元)\s*列示"
-)
+#: The unit as the notes PRESENT the figures, with no `单位`: China Construction Bank's running
+#: header `(除特别注明外,以人民币百万元列示)` (measured 2026-12-20; its eight note tables were each
+#: refused for want of a unit).
+_UNIT_PRESENTED = re.compile(r"以\s*(人民币|港币|美元)?\s*(亿元|千万元|百万元|万元|千元|元)\s*列示")
 #: The unit in the notes' RUNNING HEADER, after the year it covers: Bank of Suzhou's
-#: `财务报表附注(续) 2025年度 人民币元` on every note page. Unread, a `百万元` stated for an MD&A table
-#: 175 pages earlier carried to its segment note and made its operating income a millionfold too
-#: large (measured 2026-12-20).
+#: `财务报表附注(续) 2025年度 人民币元` on every note page. Unread, a `百万元` stated for an MD&A
+#: table 175 pages earlier carried to its segment note and made its operating income a millionfold
+#: too large (measured 2026-12-20).
 _UNIT_RUNNING = re.compile(
     r"年度\s*(人民币|港币|美元)\s*(亿元|千万元|百万元|万元|千元|元)(?![\u4e00-\u9fff])"
 )
@@ -343,9 +341,9 @@ def _leading_year_items(line: Sequence[Item]) -> list[Item]:
     items after them: the year, not the line, when the line is a header."""
     out: list[Item] = []
     for item in line:
-        if not out and _YEAR_CELL.fullmatch(item.s):
-            out.append(item)
-        elif out and item.s in ("年", "年度", "度") and len(out) == 1:
+        if (not out and _YEAR_CELL.fullmatch(item.s)) or (
+            out and item.s in ("年", "年度", "度") and len(out) == 1
+        ):
             out.append(item)
         else:
             break
@@ -357,6 +355,8 @@ def leading_year(line: Sequence[Item]) -> int | None:
     items = _leading_year_items(line)
     m = _YEAR_CELL.fullmatch(items[0].s) if items else None
     return int(m.group(1)) if m else None
+
+
 _MONTH_DAY = re.compile(r"\d{1,2}月\d{1,2}日")
 
 
@@ -500,6 +500,8 @@ def read_page_lines(
                 *_UNIT_PRESENTED.finditer(text),
                 *_UNIT_RUNNING.finditer(text),
             ]:
+                if per_share(text, m.start()):
+                    continue
                 scale = None if m.group(1) in ("港币", "美元") else _SCALE[m.group(2)]
             if _NOTE_HEADING.match(text):
                 heading = text
@@ -587,7 +589,9 @@ def read_page_lines(
     # on the operating-segment axis, as the note files it. A regional table beside a business one
     # (Postal Savings, China Construction Bank) is where the bank earns, and the business split
     # stands: a regional table is taken only for a (period, metric) no business table states.
-    business = {(f.period_ending, f.metric_code) for _, fs in read for f in fs if f.axis != _REGIONS}
+    business = {
+        (f.period_ending, f.metric_code) for _, fs in read for f in fs if f.axis != _REGIONS
+    }
     read = [
         (index, [replace(f, axis=NOTE_AXIS) if f.axis == _REGIONS else f for f in fs])
         for index, fs in read
@@ -710,6 +714,13 @@ def read_document(
 _UNIT_REACH = 200
 
 
+def per_share(text: str, at: int) -> bool:
+    """A unit set after a per-share label states that figure's unit, never the notes': Ping An's
+    `基本每股收益(人民币元)` on the page before its segment note made its revenue a millionfold too
+    small (measured 2026-12-20)."""
+    return "每股" in text[max(0, at - 10) : at]
+
+
 def unit_before(page_text: Callable[[int], str], first: int) -> float | None:
     """The scale of the last unit statement on the nearest page before `first` that states one;
     None when that statement is in another currency, or none is found within `_UNIT_REACH`."""
@@ -719,6 +730,7 @@ def unit_before(page_text: Callable[[int], str], first: int) -> float | None:
             m
             for pattern in (_UNIT, _UNIT_BARE, _UNIT_PRESENTED, _UNIT_RUNNING)
             for m in pattern.finditer(text)
+            if not per_share(text, m.start())
         ]
         if found:
             last = max(found, key=lambda m: m.start())

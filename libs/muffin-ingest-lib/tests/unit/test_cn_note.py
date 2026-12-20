@@ -521,8 +521,8 @@ def test_a_year_in_the_label_column_of_the_header_names_the_table_s_year() -> No
     page = [
         line(780, ("金额单位:人民币百万元", 90)),
         line(760, ("分部信息", 90)),
-        line(680, ("2024", 90), ("年度", 120), ("公司业务", 220), ("个人业务", 300), ("资金业务", 380),
-             ("合计", 460)),
+        line(680, ("2024", 90), ("年度", 120), ("公司业务", 220), ("个人业务", 300),
+             ("资金业务", 380), ("合计", 460)),
         line(660, ("营业收入", 90), ("60", 230), ("30", 310), ("10", 390), ("100", 465)),
     ]  # fmt: skip
     result = cn_note.read_page_lines([(0, page)], FY, rules.vocabulary())
@@ -601,3 +601,6 @@ def test_a_unit_stated_once_before_the_note_is_the_notes_unit() -> None:
     assert cn_note.unit_before(lambda i: texts.get(i, ""), 10) == 1e3
     texts[8] = "金额单位:港币百万元"
     assert cn_note.unit_before(lambda i: texts.get(i, ""), 10) is None
+    # A per-share label's unit is that figure's, not the notes' (Ping An).
+    texts[8] = "金额单位:人民币百万元 基本每股收益(人民币元) 5.54"
+    assert cn_note.unit_before(lambda i: texts.get(i, ""), 10) == 1e6
