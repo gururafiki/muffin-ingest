@@ -56,7 +56,7 @@ _TOTAL_HINT = re.compile(r"合\s*计|总\s*计")
 #: sentence that merely names a segment is no heading.
 _NOTE_HEADING = re.compile(
     r"^\s*(?:[（(]?\s*(?:\d{1,3}|[一二三四五六七八九十]{1,3}|[a-z]{1,2}|[ivx]{1,4})\s*[)）、.\uff0e]\s*)*"
-    r"(?:\d{1,3}\s*)?(分部报告|分部信息|经营分部|业务分部|报告分部的财务信息)"
+    r"(?:\d{1,3}\s*)?(分部报告|分部信息|(?:业务|地区)?经营分部|业务分部|地区分部|报告分部的财务信息)"
     r"\s*(?:[（(]\s*续\s*[)）]|[-—]\s*续)?\s*[:：]?\s*$"
 )
 #: The next note of the statements (`61 关联方关系及其交易`, `六、合并范围`): the segment
@@ -79,6 +79,12 @@ _UNIT = re.compile(
 #: `（人民币百万元，百分比除外）`): China Merchants Bank states its unit no other way near the note.
 _UNIT_BARE = re.compile(
     r"[（(]\s*(人民币|港币|美元)\s*(亿元|千万元|百万元|万元|千元|元)\s*[)）,，]"
+)
+#: The unit as the notes PRESENT the figures, with no `单位`: China Construction Bank's running header
+#: `(除特别注明外,以人民币百万元列示)` (measured 2026-12-20; its eight note tables were each refused
+#: for want of a unit).
+_UNIT_PRESENTED = re.compile(
+    r"以\s*(人民币|港币|美元)?\s*(亿元|千万元|百万元|万元|千元|元)\s*列示"
 )
 _SCALE = {"元": 1, "千元": 1e3, "万元": 1e4, "百万元": 1e6, "千万元": 1e7, "亿元": 1e8}
 #: The year a table states. A month after it makes it a date (a balance sheet), unless the line
@@ -232,8 +238,16 @@ def _header(lines: Sequence[list[Item]], at: int) -> list[_Column] | None:
         above = lines[at - back]
         if any(_is_figure(i) for i in above) or line[0].y + 30 < above[0].y:
             break
-        # A year line or a sentence spanning the page is no header fragment.
-        if _YEAR.search(text_of(above)) or text_of(above).endswith(("：", ":", "。")):
+        # A year line or a sentence spanning the page is no header fragment, and nor is the unit's
+        # caption: Agricultural Bank sets `(除另有注明外,金额单位均为人民币百万元)` right of the row
+        # labels, directly over its header, and read as fragments it became part of every column
+        # name, the total's included (measured 2026-12-20).
+        caption = text_of(above)
+        if (
+            _YEAR.search(caption)
+            or caption.endswith(("：", ":", "。"))
+            or any(p.search(caption) for p in (_UNIT, _UNIT_BARE, _UNIT_PRESENTED))
+        ):
             break
         above = [i for i in above if i.s not in ("项目", "项 目")]
         if labels_at is not None and any(i.x <= labels_at + 5 for i in above):
@@ -404,7 +418,11 @@ def read_page_lines(
         i = 0
         while i < len(lines):
             text = text_of(lines[i])
-            for m in [*_UNIT.finditer(text), *_UNIT_BARE.finditer(text)]:
+            for m in [
+                *_UNIT.finditer(text),
+                *_UNIT_BARE.finditer(text),
+                *_UNIT_PRESENTED.finditer(text),
+            ]:
                 scale = None if m.group(1) in ("港币", "美元") else _SCALE[m.group(2)]
             if _NOTE_HEADING.match(text):
                 heading = text
