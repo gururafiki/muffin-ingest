@@ -776,6 +776,27 @@ def segment_facts_from(
         if c.rest and c.rest != first.rest:
             keep_qualified(c)
 
+    # …AND ON AN AXIS AND PERIOD WITH PLAIN FIGURES, A YIELDING ONE TAKES NO PART AT ALL: it
+    # measures something else (revenue from contracts with customers, a concentration country).
+    # Markel FY2024 adds `mkl:OtherMember` (107m, stated only under the benchmark) to its six plain
+    # business lines, and the search then found a subset leaving out Insurance and Reinsurance;
+    # IBM's concentration countries displaced its three regions (measured 2026-12-20). Where an
+    # axis and period carry only yielding figures (MSC's countries) they are the split.
+    plain = {
+        (c.axis, c.parent_member, c.metric_code, c.period_type, c.period_ending)
+        for c in unique
+        if not c.rest
+    }
+    taking_part: list[_Candidate] = []
+    for c in unique:
+        if yields(c.rest) and (
+            (c.axis, c.parent_member, c.metric_code, c.period_type, c.period_ending) in plain
+        ):
+            keep_qualified(c)
+        else:
+            taking_part.append(c)
+    unique = taking_part
+
     marginals = _marginals(unique)
     synthetic = set(marginals)
     unique.extend(marginals)

@@ -268,6 +268,36 @@ def test_a_plain_figure_takes_the_split_before_a_qualified_one_stated_first() ->
         (BIZ, "mkl:MarkelVenturesMember", None, f"{BENCH}={CONTRACTS}", 555_042),
         (BIZ, "us-gaap:AllOtherSegmentsMember", None, f"{BENCH}={CONTRACTS}", 26_390),
     } <= kept(out)
+    # A yielding figure with no plain twin, on an axis with plain figures, takes no part: Markel
+    # FY2024's `mkl:OtherMember` stated only under the benchmark.
+    out = segment_facts_from(
+        instance(
+            [
+                fact(REV, 1_000),
+                fact(REV, 700, {BIZ: "mkl:InsuranceMember"}),
+                fact(REV, 300, {BIZ: "mkl:MarkelVenturesMember"}),
+                fact(REV, 107, {BIZ: "mkl:OtherMember", BENCH: CONTRACTS}),
+                fact(REV, 193, {BIZ: "mkl:InvestingMember"}),
+            ]
+        ),
+        axes,
+        CONCEPTS,
+    )
+    assert placed(out) == {"mkl:InsuranceMember": 700, "mkl:MarkelVenturesMember": 300}
+    assert (BIZ, "mkl:OtherMember", None, f"{BENCH}={CONTRACTS}", 107) in kept(out)
+    # Where an axis and period carry only yielding figures, they are the split (MSC's countries).
+    out = segment_facts_from(
+        instance(
+            [
+                fact(REV, 1_000),
+                fact(REV, 950, {GEO: "country:US", BENCH: CONTRACTS}),
+                fact(REV, 50, {GEO: "country:CA", BENCH: CONTRACTS}),
+            ]
+        ),
+        [*axes, AxisSpec(GEO, "geography", 50)],
+        CONCEPTS,
+    )
+    assert placed(out) == {"country:US": 950, "country:CA": 50}
     # A qualifier that does not yield keeps document order (Chevron's gross segment revenue).
     out = segment_facts_from(
         instance(
