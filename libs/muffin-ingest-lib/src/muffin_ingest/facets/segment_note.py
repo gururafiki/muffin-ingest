@@ -1527,23 +1527,7 @@ def read_note(
             out.no_anchor -= 1
             out.facts += facts
             out.printed[at] = replace(out.printed[at], outcome="read")
-    if not vocabulary.spaced:
-        out.facts = _placed_first(out.facts)
     return out
-
-
-def _placed_first(facts: list[SegmentFact]) -> list[SegmentFact]:
-    """ONE KEY, ONE VALUE: a figure kept unplaced gives way to a placed one under the same key.
-    A segment table's product rows are kept at their row totals, and a product table further on
-    may place the same products for the same year; the writer keeps whichever row comes last, so
-    two values under one key are decided here, where it is known which one is a split."""
-
-    def key(f: SegmentFact) -> tuple[str, str, str, str, str, str | None]:
-        return (f.axis, f.member_code, f.metric_code, f.period_type, str(f.period_ending),
-                f.parent_member)  # fmt: skip
-
-    placed = {key(f) for f in facts if f.partition_id}
-    return [f for f in facts if f.partition_id or key(f) not in placed]
 
 
 def _names_segments(table: Table, vocabulary: NoteVocabulary) -> bool:
@@ -1649,7 +1633,7 @@ def _read_table(
 ) -> tuple[list[SegmentFact], bool]:
     """The table's split, and whether a geography table was refused because no reading of it is
     of places. `by_tag` lets a line take its total from a tagged figure (`_total_by_tag`).
-    `product_axis` receives the product rows above a labelled revenue line (`_product_rows`)."""
+    `product_axis` receives the product rows a labelled reading overrules (`_product_rows`)."""
     by_column, by_row = _lines(table, vocabulary)
     # A READING'S KEPT FIGURES NEVER VOTE (2026-12-12): the adjustments and unmatched lines kept
     # beside a split outnumbered E00250's product lines and turned its table the other way. Which
@@ -1665,7 +1649,7 @@ def _read_table(
         id(core): _labelled_split(core, lines, vocabulary)
         for (core, _), lines in zip(pairs, (by_column, by_row), strict=True)
     }
-    by_column_pair = pairs[0]
+    by_column_pair, by_row_pair = pairs
     if vocabulary.members and kind == "geography":
         # A CROSS-TAB READS BOTH WAYS: countries as rows, segments as columns, and both totals
         # reconcile. A geography table's split is the one whose members are places.
@@ -1715,16 +1699,15 @@ def _read_table(
         product_axis is not None
         and kind == "business"
         and core is by_column_pair[0]
+        and votes(by_row_pair)[1] > votes(by_column_pair)[1]
         and labelled.get(id(core), False)
         and not vocabulary.spaced
     ):
-        # THE PRODUCT ROWS ABOVE A LABELLED REVENUE LINE ARE KEPT, on the product axis, each at
-        # its row's total. The filing states them (E04329's 港湾運送事業 ¥9,655 m): a segment table
-        # disaggregating its revenue by product within each segment. Until the labelled line
-        # decided the reading, four filers were served these rows as their business split, and
-        # read the other way they were stored nowhere (the gate, 2026-12-19). The user's rule: a
-        # rule decides the split, never what is kept. Unplaced: a breakdown within the segments,
-        # never their split.
+        # THE PRODUCT ROWS A LABELLED READING OVERRULES ARE KEPT, on the product axis, each at its
+        # row's total: the filing states them (E04329's 港湾運送事業 ¥9,655 m), and the reading that
+        # used to serve them as the split named the shipping column's cell for every product, so
+        # a logistics product stood at 0. The user's rule: a rule decides the split, never what is
+        # kept. Unplaced: they are a breakdown within the segments, not a split of the company.
         kept = [*kept, *_product_rows(by_column, core, vocabulary, scale, product_axis, prefix)]
     return [*core, *kept] if core else [], False
 
@@ -1737,20 +1720,15 @@ def _product_rows(
     axis: str,
     prefix: str,
 ) -> list[SegmentFact]:
-    """The rows above the revenue line that name no metric, each at its total, for the period
-    of the split's revenue. A row with no total (a section label) states nothing. The scan stops
-    at a line labelled revenue or at the line the split was read from, which a tag may have
-    chosen with no label (E02643's 外部顧客からの収益, `RevenueIFRS`)."""
-    placed = [f for f in core if f.metric_code == "revenue" and f.partition_id]
-    if not placed:
+    """The rows above the labelled revenue line that name no metric, each at its total, for the
+    period of the split's revenue. A row with no total (a section label) states nothing."""
+    revenue = next((f for f in core if f.metric_code == "revenue" and f.partition_id), None)
+    if revenue is None:
         return []
-    revenue = placed[0]
-    served = {(f.member_code, f.value) for f in placed if f.value}
     members: list[tuple[str, float]] = []
     for line in lines:
         role = _role(line.label, vocabulary)
-        cells = {(f"{prefix}{_member_text(n, False)}", v * scale) for n, v in line.members if v}
-        if role == "revenue" or (cells and cells == served):
+        if role == "revenue":
             break
         if role is None and line.label and line.total is not None:
             members.append((member_name(line.label), line.total))

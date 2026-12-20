@@ -308,16 +308,6 @@ def _members(r: sn.NoteRead, metric: str = "revenue") -> dict[str, float]:
     }
 
 
-def _business(r: sn.NoteRead, metric: str = "revenue") -> dict[str, float]:
-    """The business axis alone: a segment table's product rows are kept beside it, unplaced on
-    the product axis at their row totals (`_product_rows`)."""
-    return {
-        f.member_code.removeprefix("edinet:"): f.value
-        for f in r.facts
-        if f.metric_code == metric and not _adjustment(f) and f.axis == AXES["business"]
-    }
-
-
 #: EduLab's shape: a 報告セグメント group header over the segments and their 計, and the 連結
 #: column's label set with spaces and a footnote. Read before its normalisation, the 連結 column was
 #: a member and revenue counted twice.
@@ -710,7 +700,7 @@ def test_a_line_labelled_revenue_is_served_before_a_product_row_equal_to_a_tag()
         30e6, "2025-04-01", "2026-03-31", None, "JPY",
     )  # fmt: skip
     r = _one(html, _revenue(1_000e6), product)
-    assert _business(r) == {"物流事業": 600e6, "海運事業": 370e6, "その他事業": 30e6}
+    assert _members(r) == {"物流事業": 600e6, "海運事業": 370e6, "その他事業": 30e6}
     assert _members(r, "revenue_including_intersegment") == {
         "物流事業": 605e6, "海運事業": 370e6, "その他事業": 31e6,
     }  # fmt: skip
@@ -737,9 +727,7 @@ def test_a_line_on_its_metric_s_own_tag_is_served_before_a_labelled_line_on_anot
         "jpigp_cor:TotalTradingTransactionsIFRS", 923e6, "2025-04-01", "2026-03-31", None, "JPY"
     )
     r = _one(html, revenue, volume)
-    assert _business(r) == {"ホームライフ事業": 300e6, "電力事業": 439e6}
-    # The line served by its tag is the split, never a product row kept beside it.
-    assert not [f for f in r.facts if f.axis == AXES["product"]]
+    assert _members(r) == {"ホームライフ事業": 300e6, "電力事業": 439e6}
 
 
 def test_a_segment_table_under_honda_s_headings_has_its_kind() -> None:
@@ -1347,31 +1335,6 @@ def test_a_labelled_line_decides_the_reading_before_a_count_of_members() -> None
     }  # fmt: skip
 
 
-def test_a_placed_figure_wins_its_key_over_one_kept_unplaced() -> None:
-    """A segment table's product rows are kept at their row totals; a product table further on
-    places the same products for the same year. One key holds one value: the placed one."""
-    segments = _rows(
-        ("", "物流事業", "海運事業", "計", "連結財務諸表計上額"),
-        ("売上高", "", "", "", ""),
-        ("港湾運送事業", "600", "-", "600", "600"),
-        ("セメント船", "-", "400", "400", "400"),
-        ("外部顧客への売上高", "600", "400", "1,000", "1,000"),
-    )
-    products = _rows(
-        ("", "港湾運送事業", "セメント船", "合計"), ("外部顧客への売上高", "590", "410", "1,000")
-    )
-    html = (
-        "<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p>"
-        f"<table>{segments}</table>"
-        "<p>1.製品及びサービスごとの情報</p><p>(単位:百万円)</p>"
-        f"<table>{products}</table>"
-    )
-    r = _one(html, _revenue(1_000e6))
-    product = [(f.member_code, f.value, f.partition_id) for f in r.facts
-               if f.axis == AXES["product"]]  # fmt: skip
-    assert sorted(product) == [("edinet:セメント船", 410e6, 1), ("edinet:港湾運送事業", 590e6, 1)]
-
-
 def test_a_table_cut_above_its_figures_is_one_table() -> None:
     """J-Oil Mills (E00434) prints its unit row, its header and its body as three HTML tables of
     one width with nothing between. Read apart, the body had no column names and its products were
@@ -1395,7 +1358,7 @@ def test_a_table_cut_above_its_figures_is_one_table() -> None:
     )
     r = _one(html, _revenue(1_000e6))
     assert r.tables == 1
-    assert _business(r) == {"油脂事業": 800e6, "スペシャリティフード事業": 200e6}
+    assert _members(r) == {"油脂事業": 800e6, "スペシャリティフード事業": 200e6}
     # A figure-less table of another width is no header of the next: a description of the
     # segments (two columns) before the figures stays its own table.
     described = html.replace(
@@ -1740,7 +1703,7 @@ def test_a_subtotal_under_a_section_label_is_that_section_s_line() -> None:
     )
     html = f"<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p><table>{rows}</table>"
     r = _one(html, _revenue(1_000e6))
-    assert _business(r) == {"自動車": 900e6, "金融": 100e6}
+    assert _members(r) == {"自動車": 900e6, "金融": 100e6}
     # A figure-less row naming no metric closes the section: the subtotal under 「その他の項目」
     # stays a subtotal rather than becoming a second revenue line.
     by_column, _ = sn._lines(sn.tables(html)[0], VOCABULARY)
@@ -1811,15 +1774,9 @@ def test_a_member_with_no_figure_casts_no_vote() -> None:
     placed = {f.member_code: f.value for f in r.facts
               if f.metric_code == "revenue" and f.partition_id}  # fmt: skip
     assert placed == {"edinet:建設事業": 900e6, "edinet:不動産事業": 100e6}
-    # The kinds of work above the labelled revenue line are figures the filing states: kept on the
-    # product axis at their row totals, unplaced.
-    products = {f.member_code: (f.value, f.partition_id)
-                for f in r.facts if f.axis == AXES["product"]}  # fmt: skip
-    assert products == {
-        "edinet:土木工事": (600e6, 0),
-        "edinet:建築工事": (300e6, 0),
-        "edinet:不動産賃貸": (100e6, 0),
-    }
+    # The segments win on their own count here, overruling nothing, so no product row is added:
+    # the product rows are kept only where a labelled reading overrules the one serving them.
+    assert not [f for f in r.facts if f.axis == AXES["product"]]
 
 
 @pytest.mark.parametrize(
