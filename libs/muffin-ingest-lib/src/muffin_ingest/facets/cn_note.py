@@ -318,6 +318,7 @@ def _header(lines: Sequence[list[Item]], at: int) -> list[_Column] | None:
         and below[0].y >= line[0].y - 14
         and not any(_is_figure(i) for i in below)
         and not _YEAR.search(text_of(below))
+        and not _RULE.match(text_of(below))
     ):
         under = [_nearest(out, i.centre) for i in below]
         if all(abs(c.centre - i.centre) <= _STACK for c, i in zip(under, below, strict=True)):
@@ -564,11 +565,15 @@ def read_page_lines(
                 rows = [[row[0], *(row[1 + c] for c in keep)] for row in rows]
             table = sn.Table(rows=[["", *(c.name for c in columns)], *rows], before=texts)
             anchors = _anchors(table, vocabulary, scale, period)
+            # A TABLE UNDER A GEOGRAPHY HEADING (`(2) 地区信息`) is a geographic disclosure, never
+            # the operating segments, and stays unread. Only a table of places under the note's
+            # own heading may be a bank's regional segments (below).
+            axes = {"business": NOTE_AXIS}
+            if sn._kind(texts, vocabulary) != "geography":
+                axes["geography"] = _REGIONS
             facts = sn.read_grid(
-                table, anchors, vocabulary, scale=scale,
-                axes={"business": NOTE_AXIS, "geography": _REGIONS},
-                prefix=PREFIX, to_rounding=True,
-            )  # fmt: skip
+                table, anchors, vocabulary, scale=scale, axes=axes, prefix=PREFIX, to_rounding=True
+            )
             if facts:
                 if defaulted:
                     guessed.append(len(read))
