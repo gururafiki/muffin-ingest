@@ -723,36 +723,58 @@ def segment_facts_from(
     # counted twice inside its own partition. A SECOND FACT THAT DIFFERS IN ITS QUALIFIERS is a
     # different figure (an intersegment column beside the external one): the first in document
     # order takes part in the split, as it always has, and the other is kept under its qualifiers.
-    seen: dict[str, _Candidate] = {}
+    # A QUALIFIER AXIS AT NEGATIVE PRIORITY YIELDS to a plain figure, whatever the order: a
+    # concentration benchmark is the concentration note's device, and Markel states its Markel
+    # Ventures revenue plainly (578,756k) and again under `RevenueFromContractWithCustomerMember`
+    # (555,042k), the qualified one first. Taking the first placed the narrower figure and dropped
+    # the plain one outright (measured 2026-12-20). Other qualifiers keep document order: Chevron's
+    # `ConsolidationItemsAxis` segment revenue is gross of intersegment sales, comes first, and is
+    # the split the stock page labels as the filing's own total. The yielding one is kept under
+    # its qualifiers.
+    seen: dict[str, int] = {}
     unique: list[_Candidate] = []
+
+    def yields(rest: str) -> bool:
+        return bool(rest) and all(
+            priority_of_axis.get(pair.split("=", 1)[0], 0) < 0 for pair in rest.split(";")
+        )
+
+    def keep_qualified(c: _Candidate) -> None:
+        kept.append(
+            SegmentFact(
+                axis=c.axis,
+                member_code=c.member_code,
+                metric_code=c.metric_code,
+                period_type=c.period_type,
+                period_start=c.period_start,
+                period_ending=c.period_ending,
+                value=c.value,
+                currency=c.currency,
+                parent_axis=c.parent_axis,
+                parent_member=c.parent_member,
+                reconciled_to=None,
+                partition_id=0,
+                qualifiers=c.rest,
+            )
+        )
+
     for c in candidates:
         k = (
             f"{c.axis}|{c.member_code}|{c.parent_member or ''}|{c.metric_code}|"
             f"{c.period_type}|{c.period_ending}"
         )
-        first = seen.get(k)
-        if first is None:
-            seen[k] = c
+        at = seen.get(k)
+        if at is None:
+            seen[k] = len(unique)
             unique.append(c)
             continue
+        first = unique[at]
+        if yields(first.rest) and not c.rest:
+            unique[at] = c
+            keep_qualified(first)
+            continue
         if c.rest and c.rest != first.rest:
-            kept.append(
-                SegmentFact(
-                    axis=c.axis,
-                    member_code=c.member_code,
-                    metric_code=c.metric_code,
-                    period_type=c.period_type,
-                    period_start=c.period_start,
-                    period_ending=c.period_ending,
-                    value=c.value,
-                    currency=c.currency,
-                    parent_axis=c.parent_axis,
-                    parent_member=c.parent_member,
-                    reconciled_to=None,
-                    partition_id=0,
-                    qualifiers=c.rest,
-                )
-            )
+            keep_qualified(c)
 
     marginals = _marginals(unique)
     synthetic = set(marginals)

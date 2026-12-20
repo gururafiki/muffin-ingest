@@ -236,6 +236,59 @@ def test_a_second_column_for_a_member_is_kept_under_its_own_qualifiers() -> None
     assert len(out) == 3
 
 
+BENCH = "us-gaap:ConcentrationRiskByBenchmarkAxis"
+CONTRACTS = "us-gaap:RevenueFromContractWithCustomerMember"
+
+
+def test_a_plain_figure_takes_the_split_before_a_qualified_one_stated_first() -> None:
+    """Markel's Q2-2018 10-Q states each segment's revenue plainly and again under an open
+    concentration benchmark (revenue from contracts with customers), the qualified one FIRST. Each
+    set reconciles to its own total, so only the rule decides: first in document order placed the
+    benchmark figures and dropped the plain ones outright."""
+    axes = [*AXES, AxisSpec(BENCH, "qualifier", -1)]
+    out = segment_facts_from(
+        instance(
+            [
+                fact(REV, 628_193),
+                fact(REV, 581_432, {BENCH: CONTRACTS}),
+                fact(REV, 555_042, {BIZ: "mkl:MarkelVenturesMember", BENCH: CONTRACTS}),
+                fact(REV, 26_390, {BIZ: "us-gaap:AllOtherSegmentsMember", BENCH: CONTRACTS}),
+                fact(REV, 578_756, {BIZ: "mkl:MarkelVenturesMember"}),
+                fact(REV, 49_437, {BIZ: "us-gaap:AllOtherSegmentsMember"}),
+            ]
+        ),
+        axes,
+        CONCEPTS,
+    )
+    assert placed(out) == {
+        "mkl:MarkelVenturesMember": 578_756,
+        "us-gaap:AllOtherSegmentsMember": 49_437,
+    }
+    assert {
+        (BIZ, "mkl:MarkelVenturesMember", None, f"{BENCH}={CONTRACTS}", 555_042),
+        (BIZ, "us-gaap:AllOtherSegmentsMember", None, f"{BENCH}={CONTRACTS}", 26_390),
+    } <= kept(out)
+    # A qualifier that does not yield keeps document order (Chevron's gross segment revenue).
+    out = segment_facts_from(
+        instance(
+            [
+                fact(REV, 628_193),
+                fact(REV, 581_432, {BENCH: CONTRACTS}),
+                fact(REV, 555_042, {BIZ: "mkl:MarkelVenturesMember", BENCH: CONTRACTS}),
+                fact(REV, 26_390, {BIZ: "us-gaap:AllOtherSegmentsMember", BENCH: CONTRACTS}),
+                fact(REV, 578_756, {BIZ: "mkl:MarkelVenturesMember"}),
+                fact(REV, 49_437, {BIZ: "us-gaap:AllOtherSegmentsMember"}),
+            ]
+        ),
+        [*AXES, AxisSpec(BENCH, "qualifier", 0)],
+        CONCEPTS,
+    )
+    assert placed(out) == {
+        "mkl:MarkelVenturesMember": 555_042,
+        "us-gaap:AllOtherSegmentsMember": 26_390,
+    }
+
+
 def test_three_segment_axes_keep_the_finest_two_and_the_rest_as_qualifiers() -> None:
     region = "x:RegionAxis"
     axes = [*AXES, AxisSpec(region, "geography", 10)]
