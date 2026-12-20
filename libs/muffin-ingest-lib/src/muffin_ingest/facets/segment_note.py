@@ -77,6 +77,10 @@ class NoteVocabulary:
     spaced: bool = False
     #: A line longer than this is prose, not a heading (0: no bound). See `edinet.MAX_HEADING`.
     max_heading: int = 0
+    #: The concept a line adds up to names its metric when that is revenue or a bank's total
+    #: income, over the line's label (`_concept_decides`). Europe only: its labels are ambiguous
+    #: across industries, and a Japanese label (業務粗利益) is not.
+    concept_decides: bool = False
 
 
 STRUCTURAL = frozenset({"total", "adjustment", "subtotal", "subset", "skip"})
@@ -1300,6 +1304,31 @@ def _close(a: float, b: float, slack: float) -> bool:
     return abs(a - b) <= max(1.0, min(slack, abs(b) * 0.0005))
 
 
+#: The label roles a line's tag may overrule (`_concept_decides`), and the metrics it may give.
+_OVERRULED = frozenset({"revenue", "total_income", "operating_income"})
+_DECIDED_BY_CONCEPT = frozenset({"revenue", "total_income"})
+
+
+def _concept_decides(
+    labelled: str | None, summed: Sequence[Anchor], vocabulary: NoteVocabulary
+) -> str | None:
+    """The metric the line's own tag names, where it overrules the label: None otherwise.
+
+    A LABEL IS AMBIGUOUS ACROSS INDUSTRIES, THE TAG IS NOT. `Summa intäkter` is EQT's revenue and
+    Handelsbanken's total income; `Operating income` is ABN AMRO's total income and an industrial's
+    operating profit. The line whose figures add up to the filing's tagged `Revenue` is revenue,
+    and the one adding up to `RevenueAndOperatingIncome` is the bank's total income, whatever the
+    label says (measured over every held ESEF report, 2026-12-20: five revenue splits read as total
+    income by label alone, EQT's among them). An operating profit tag gives no metric here, so an
+    industrial's `Operating income` stays operating income."""
+    if not vocabulary.concept_decides or labelled not in _OVERRULED or not summed:
+        return None
+    by_concept = _metric("", summed, vocabulary)
+    if by_concept in _DECIDED_BY_CONCEPT and by_concept != labelled:
+        return by_concept
+    return None
+
+
 def _metric(label: str, anchors: Sequence[Anchor], vocabulary: NoteVocabulary) -> str | None:
     """The line's metric: its label first, then the matched anchors' concept names."""
     role = _role(label, vocabulary)
@@ -1879,7 +1908,8 @@ def _read_lines(
         # A LINE NAMED BY NO LABEL OF ITS OWN must earn its metric by arithmetic: its members sum
         # to a fact whose concept names that metric. A total cell alone is any 計 in the table.
         summed = [a for a in hits if _close(member_sum, a.value, sum_slack)] or tagged
-        metric = labelled or _metric(line.label, summed, vocabulary)
+        metric = _concept_decides(labelled, summed, vocabulary) or labelled
+        metric = metric or _metric(line.label, summed, vocabulary)
         if tagged and metric != _metric("", tagged, vocabulary):
             # A total found by its tag must be the tag of the line's own metric: a revenue line
             # whose last column happens to equal the tagged other income is not other income.

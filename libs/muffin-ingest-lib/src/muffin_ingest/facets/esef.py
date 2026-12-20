@@ -23,7 +23,7 @@ import datetime as dt
 import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from muffin_ingest.facets import positioned, segments
@@ -52,6 +52,12 @@ class Vocabulary:
     blocks: tuple[str, ...]
     axes: Mapping[str, str]
     parser_version: int
+    #: The note vocabulary for a BANK's report (`bank_concept` rules first), and the concepts whose
+    #: presence makes a report a bank's (`bank_signal`). `RevenueAndOperatingIncome` is DNB's total
+    #: income and SCA's and De'Longhi's revenue; only DNB tags its net interest income
+    #: (`InterestRevenueExpense`) and net fee income, measured over seven reports 2026-12-20.
+    bank_note: sn.NoteVocabulary | None = None
+    bank_signals: tuple[str, ...] = ()
 
 
 def build_vocabulary(
@@ -71,17 +77,27 @@ def build_vocabulary(
         if kind in axis_by_kind:
             raise ValueError(f"two {REGULATOR} axes of kind {kind}: {axis_by_kind[kind]}, {axis}")
         axis_by_kind[kind] = axis
+    note = sn.NoteVocabulary(
+        headings=tuple(sn.Heading(p, r) for p, r in by_rule["heading"]),
+        labels=tuple(sn.Label(p, r) for p, r in by_rule["label"]),
+        members=tuple(sn.Heading(p, r) for p, r in by_rule.get("member", [])),
+        concepts=tuple((r, p) for p, r in by_rule.get("concept", [])),
+        spaced=True,
+        concept_decides=True,
+    )
+    bank_concepts = tuple((r, p) for p, r in by_rule.get("bank_concept", []))
+    signals = tuple(p for p, _ in by_rule.get("bank_signal", []))
     return Vocabulary(
-        note=sn.NoteVocabulary(
-            headings=tuple(sn.Heading(p, r) for p, r in by_rule["heading"]),
-            labels=tuple(sn.Label(p, r) for p, r in by_rule["label"]),
-            members=tuple(sn.Heading(p, r) for p, r in by_rule.get("member", [])),
-            concepts=tuple((r, p) for p, r in by_rule.get("concept", [])),
-            spaced=True,
-        ),
+        note=note,
         blocks=tuple(p for p, _ in by_rule["block"]),
         axes=axis_by_kind,
         parser_version=parser_version,
+        bank_note=(
+            replace(note, concepts=bank_concepts + note.concepts)
+            if bank_concepts and signals
+            else None
+        ),
+        bank_signals=signals,
     )
 
 
@@ -167,12 +183,23 @@ def load(body: bytes) -> Mapping[str, Mapping[str, Any]]:
     return facts if isinstance(facts, dict) else {}
 
 
+def is_bank(anchors: Sequence[sn.Anchor], signals: Sequence[str]) -> bool:
+    """Whether the report states a bank's figures: a non-zero undimensioned fact under a
+    `bank_signal` concept."""
+    return any(a.value and any(re.search(p, a.local_name) for p in signals) for a in anchors)
+
+
 def read_report(body: bytes, vocabulary: Vocabulary) -> ReportRead:
     """A report's segment note read against its own figures: the first of its blocks, in the
     vocabulary's order, that places a split. Schneider files two blocks holding the same table,
     and reading both would union one split twice."""
     facts = load(body)
     anchors = anchors_of(facts)
+    note_vocabulary = (
+        vocabulary.bank_note
+        if vocabulary.bank_note is not None and is_bank(anchors, vocabulary.bank_signals)
+        else vocabulary.note
+    )
     first: ReportRead | None = None
     for concept, text in blocks_of(facts, vocabulary.blocks):
         # A NOTE TAGGED AS A CONVERTED PAGE holds no table, only positioned spans (Novo Nordisk,
@@ -182,7 +209,7 @@ def read_report(body: bytes, vocabulary: Vocabulary) -> ReportRead:
         note = sn.read_note(
             text,
             anchors,
-            vocabulary.note,
+            note_vocabulary,
             axis_prefix=PREFIX,
             axes=dict(vocabulary.axes),
             detect_numbers=True,
