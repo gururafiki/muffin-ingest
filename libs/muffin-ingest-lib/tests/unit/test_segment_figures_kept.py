@@ -24,7 +24,7 @@ from muffin_ingest.facets.segments import (
     segment_facts_from,
 )
 
-from .test_segments import AXES, BIZ, CONCEPTS, PROD, REV, YEAR, fact, instance
+from .test_segments import AXES, BIZ, CONCEPTS, PROD, Q_END, REV, YEAR, fact, instance
 
 CI = "srt:ConsolidationItemsAxis"
 OPS = "us-gaap:OperatingSegmentsMember"
@@ -330,6 +330,41 @@ def test_a_plain_figure_takes_the_split_before_a_qualified_one_stated_first() ->
         CONCEPTS,
     )
     assert placed(out) == {"country:US": 950, "country:CA": 50}
+    # A split of yielding figures places only itself: Rayonier AM's concentration countries (five,
+    # revenue) once set the axis's split, and its long-lived assets (Canada, France and the US,
+    # reconciling on their own) kept the US alone.
+    lla = "NoncurrentAssets"
+    out = segment_facts_from(
+        instance(
+            [
+                fact(REV, 1_000),
+                *(
+                    fact(REV, v, {GEO: m, BENCH: CONTRACTS})
+                    for m, v in (
+                        ("country:US", 500),
+                        ("country:CN", 200),
+                        ("country:JP", 150),
+                        ("country:KR", 100),
+                        ("x:OtherMember", 50),
+                    )
+                ),
+                fact(lla, 1_907, instant=Q_END),
+                fact(lla, 906, {GEO: "country:CA"}, instant=Q_END),
+                fact(lla, 209, {GEO: "country:FR"}, instant=Q_END),
+                fact(lla, 792, {GEO: "country:US"}, instant=Q_END),
+            ]
+        ),
+        [*axes, AxisSpec(GEO, "geography", 50)],
+        [*CONCEPTS, ConceptSpec("long_lived_assets", lla, 100)],
+    )
+    assert {
+        f.member_code for f in out if f.metric_code == "long_lived_assets" and f.partition_id
+    } == {
+        "country:CA",
+        "country:FR",
+        "country:US",
+    }
+    assert len([f for f in out if f.metric_code == "revenue" and f.partition_id]) == 5
     # A qualifier that does not yield keeps document order (Chevron's gross segment revenue).
     out = segment_facts_from(
         instance(

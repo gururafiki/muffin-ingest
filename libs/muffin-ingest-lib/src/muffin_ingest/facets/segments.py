@@ -842,6 +842,7 @@ def segment_facts_from(
 
         best_map: dict[str, int] | None = None
         best_placed = 0
+        own_map: dict[str, dict[str, int]] = {}
         # THE SPLIT IS SHARED ACROSS THE GROUP; THE TARGET IS NOT. A fiscal-year end is also Q4's
         # end, and stamping one bucket's target on the group handed quarters the year's revenue
         # (3,021 of 11,211 flat revenue splits, measured 2026-09-04).
@@ -873,10 +874,29 @@ def segment_facts_from(
             if kind_of.get(cands[0].axis) != "geography":
                 placement = _one_kind(cands, target, placement, places)
             target_by_bucket[bucket_key] = target
+            # A BUCKET OF YIELDING FIGURES PLACES ONLY ITSELF. A concentration note's countries
+            # measure revenue only, and as the axis's shared split they were applied to its plain
+            # figures: Rayonier AM's long-lived assets (Canada, France, US and other, 1,907m,
+            # reconciling) were left with the US alone (the gate, 2026-12-20).
+            if all(yields(c.rest) for c in cands):
+                own_map[bucket_key] = placement
+                continue
             placed = sum(1 for p in placement.values() if p > 0)
             if placed > best_placed:
                 best_placed = placed
                 best_map = placement
+
+        def mapped(
+            c: _Candidate,
+            own_map: dict[str, dict[str, int]] = own_map,
+            best_map: dict[str, int] | None = best_map,
+        ) -> int:
+            """The candidate's partition: its own bucket's where that bucket yields, else the
+            axis's shared split."""
+            own = own_map.get(_key(c.metric_code, c.period_type, c.period_start, c.period_ending))
+            if own is not None:
+                return own.get(c.member_code, 0)
+            return 0 if best_map is None else best_map.get(c.member_code, 0)
 
         # A RESIDUAL ALONE IS NOT A SPLIT. A bucket holding only some of `best_map`'s members
         # inherits the partition anyway, and when those are all residual the leftovers wear the
@@ -885,7 +905,7 @@ def segment_facts_from(
         # reconciliation (segment profit never does): a partition needs one non-residual member.
         real_members: set[str] = set()
         for c in group:
-            p = 0 if best_map is None else best_map.get(c.member_code, 0)
+            p = mapped(c)
             if p > 0 and c.member_code not in residuals:
                 real_members.add(
                     f"{_key(c.metric_code, c.period_type, c.period_start, c.period_ending)}|{p}"
@@ -899,7 +919,7 @@ def segment_facts_from(
         # only, for the same reason as the target rule above.
         revenue_sums: dict[str, list[float]] = {}
         for c in group:
-            p = 0 if best_map is None else best_map.get(c.member_code, 0)
+            p = mapped(c)
             if p > 0 and c.metric_code == "revenue":
                 revenue_sums.setdefault(
                     f"{_key(c.metric_code, c.period_type, c.period_start, c.period_ending)}|{p}", []
@@ -907,7 +927,7 @@ def segment_facts_from(
         non_positive = {k for k, values in revenue_sums.items() if not _add_up(values) > 0}
 
         for c in group:
-            inherited = 0 if best_map is None else best_map.get(c.member_code, 0)
+            inherited = mapped(c)
             bucket_key = _key(c.metric_code, c.period_type, c.period_start, c.period_ending)
             partition_id = (
                 0
