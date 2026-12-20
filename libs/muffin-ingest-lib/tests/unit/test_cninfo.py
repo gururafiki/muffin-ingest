@@ -420,3 +420,31 @@ def test_an_error_is_filed_per_day_and_a_report_dies_on_its_third_day() -> None:
     other = f"{PDF_URL}X"
     assert cn.server_error_days([_error("2026-12-01", other)], PDF_URL) == []
     assert cn.held_report(rows, PDF_URL) is None, "an error is not a report held"
+
+
+def test_a_computed_revenue_split_stands_only_where_it_is_the_company_s_revenue() -> None:
+    """A bank's segment revenue summed from the components its note prints (Agricultural Bank
+    FY2025: 725,306 m) is kept where it is the year's stated revenue, and dropped otherwise, with a
+    stated figure of another metric beside it untouched (the user's rule, 2026-12-20)."""
+    from dataclasses import replace
+
+    axis = "cninfo:经营分部"
+    computed = [
+        replace(_fact(axis, "cninfo:公司银行业务", 263_574e6), computed=True),
+        replace(_fact(axis, "cninfo:个人银行业务", 383_297e6), computed=True),
+        replace(_fact(axis, "cninfo:资金运营业务", 52_055e6), computed=True),
+        replace(_fact(axis, "cninfo:其他业务", 26_380e6), computed=True),
+    ]
+    profit = _fact(axis, "cninfo:公司银行业务", 90_000e6, metric="operating_income")
+    facts = [*computed, profit]
+    out, dropped = cn.keep_computed_revenue(facts, {date(2025, 12, 31): 725_306e6})
+    assert (out, dropped) == (facts, 0)
+    # 1% off the stated revenue: not the company's revenue, so nothing computed stands.
+    out, dropped = cn.keep_computed_revenue(facts, {date(2025, 12, 31): 732_600e6})
+    assert (out, dropped) == ([profit], 4)
+    # No stated revenue for the year: no evidence, nothing computed stands.
+    out, dropped = cn.keep_computed_revenue(facts, {date(2024, 12, 31): 725_306e6})
+    assert (out, dropped) == ([profit], 4)
+    # A split read as printed is never judged by this rule.
+    printed = [_fact(axis, "cninfo:公司银行业务", 1.0)]
+    assert cn.keep_computed_revenue(printed, {}) == (printed, 0)

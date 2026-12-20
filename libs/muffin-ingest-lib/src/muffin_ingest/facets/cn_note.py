@@ -597,8 +597,7 @@ def read_page_lines(
             )
             if computed is not None:
                 facts = [
-                    replace(f, source_code=COMPUTED) if f.metric_code == "revenue" else f
-                    for f in facts
+                    replace(f, computed=True) if f.metric_code == "revenue" else f for f in facts
                 ]
             if facts:
                 if defaulted:
@@ -634,9 +633,6 @@ def read_page_lines(
     return out
 
 
-#: The provider of a segment revenue the reader computed from the components a bank's note prints
-#: (a `market.data_source` row, computed from `cninfo`).
-COMPUTED = "cninfo-computed"
 #: The components of a bank's 营业收入 as its income statement lists them (CAS): a note that prints
 #: these and no 营业收入 row states its revenue in parts. A trailing `/(支出)` or `(损失)` names the
 #: sign, not the line.

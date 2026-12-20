@@ -607,3 +607,56 @@ def test_a_unit_stated_once_before_the_note_is_the_notes_unit() -> None:
     # A table's own unit is not the notes' (Guosheng): the notes-wide statement further back is.
     texts[8] = "单位:万元 项目 期末账面价值"
     assert cn_note.unit_before(lambda i: texts.get(i, ""), 10) == 1e3
+
+
+def _bank_page(*rows: tuple[str, str, str, str, str]) -> Lines:
+    return [
+        line(780, ("金额单位为人民币百万元", 90)),
+        line(740, ("八、分部报告", 90)),
+        line(700, ("2025年度", 300)),
+        line(680, ("公司银行业务", 220), ("个人银行业务", 300), ("资金业务", 380), ("合计", 460)),
+        *(
+            line(660 - 20 * i, (label, 90), (a, 230), (b, 310), (c, 390), (t, 465))
+            for i, (label, a, b, c, t) in enumerate(rows)
+        ),
+    ]
+
+
+def test_a_bank_s_segment_revenue_printed_as_components_is_summed_and_marked_computed() -> None:
+    """Agricultural Bank, Postal Savings and Bank of Chongqing print net interest, net fees and
+    investment income by segment and no 营业收入 row. The user's decision (2026-12-20): sum them,
+    mark the sum computed, and keep it only where it reconciles (stage 2,
+    `cninfo.keep_computed_revenue`). A `/(支出)` naming the sign is no part of the line's name, and
+    the other word order (`净利息收入`, 9900006641) is the same line."""
+    page = _bank_page(
+        ("利息净收入/(支出)", "40", "20", "5", "65"),
+        ("净手续费及佣金收入", "10", "8", "2", "20"),
+        ("投资收益", "5", "2", "8", "15"),
+    )
+    result = cn_note.read_page_lines([(0, page)], FY, rules.vocabulary())
+    assert split(result, "revenue", FY) == {"公司银行业务": 55, "个人银行业务": 30, "资金业务": 15}
+    assert {f.computed for f in result.facts if f.metric_code == "revenue"} == {True}
+    # Without net fee income it is no bank's revenue in parts, and nothing is summed.
+    page = _bank_page(("利息净收入", "40", "20", "5", "65"), ("投资收益", "5", "2", "8", "15"),
+                      ("其他收益", "1", "1", "1", "3"))  # fmt: skip
+    result = cn_note.read_page_lines([(0, page)], FY, rules.vocabulary())
+    assert split(result, "revenue", FY) == {}
+
+
+def test_a_lone_year_under_the_header_names_the_table_s_year() -> None:
+    """Agricultural Bank prints `2024年` on the line under its segment names, and read as a label it
+    ran into the first row while the report's year dated the table 2025 (2026-12-20)."""
+    page = [
+        line(780, ("金额单位为人民币百万元", 90)),
+        line(740, ("八、分部报告", 90)),
+        line(680, ("公司银行业务", 220), ("个人银行业务", 300), ("资金业务", 380), ("合计", 460)),
+        line(668, ("2024年", 300)),
+        line(650, ("营业收入", 90), ("60", 230), ("30", 310), ("10", 390), ("100", 465)),
+    ]
+    result = cn_note.read_page_lines([(0, page)], FY, rules.vocabulary())
+    assert split(result, "revenue", "2024-12-31") == {
+        "公司银行业务": 60,
+        "个人银行业务": 30,
+        "资金业务": 10,
+    }
+    assert split(result, "revenue", FY) == {}

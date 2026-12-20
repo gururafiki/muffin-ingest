@@ -689,6 +689,42 @@ def rescale_misstated_units(
     return out, factor_of
 
 
+#: How close a computed revenue split must come to the company's stated revenue to be kept.
+COMPUTED_REVENUE_TOLERANCE = 0.005
+
+
+def keep_computed_revenue(
+    facts: Sequence[SegmentFact], revenue: Mapping[date, float]
+) -> tuple[list[SegmentFact], int]:
+    """Facts with every COMPUTED revenue split kept only where it is the company's revenue, and how
+    many computed figures were dropped.
+
+    A bank's note can print its segment revenue as components (net interest, net fees, investment
+    income) with no 营业收入 row, and the reader sums them (`cn_note._with_computed_revenue`). The
+    sum always reconciles to the table's own summed total, so that proves nothing: the user's rule
+    (2026-12-20) is that a computed split stands only where its placed total is within
+    `COMPUTED_REVENUE_TOLERANCE` of the year's stated annual revenue. A year with no stated revenue
+    keeps nothing computed. The components stay printed in the note table either way."""
+    totals: dict[tuple[str, str], float] = {}
+    for f in facts:
+        if f.computed and f.partition_id > 0 and f.parent_member is None:
+            key = (f.axis, f.period_ending)
+            totals[key] = totals.get(key, 0.0) + f.value
+    kept_keys = set()
+    for (axis, ending), total in totals.items():
+        stated = _revenue_for(revenue, ending)
+        if stated and abs(total - stated) <= COMPUTED_REVENUE_TOLERANCE * stated:
+            kept_keys.add((axis, ending))
+    out: list[SegmentFact] = []
+    dropped = 0
+    for f in facts:
+        if f.computed and (f.axis, f.period_ending) not in kept_keys:
+            dropped += 1
+            continue
+        out.append(f)
+    return out, dropped
+
+
 # ── The segment note's vocabulary ──────────────────────────────────────────────────────────────
 
 #: `market.segment_note_rule` rows of the note reader (`cn_note`), in the order it tries them.
