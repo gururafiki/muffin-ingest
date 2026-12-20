@@ -1,10 +1,16 @@
 """NSE (National Stock Exchange of India): one company's annual results, and a filing's XBRL.
 
-Two requests, measured 2026-11-16 from the node:
+Three requests, measured 2026-11-16 and 2026-12-20 from the node:
 
   * a company's RESULTS LIST (`api/corporates-financial-results?symbol=&period=Annual`), ~30 KB of
     JSON in 0.2-0.3 s, one row per result with its `xbrl` link. NSE answers an unknown symbol with
     `[]` and HTTP 200;
+  * a company's INTEGRATED FILINGS (`api/integrated-filing-results?symbol=&type=Integrated Filing-
+    Financials`). SEBI moved results to the integrated filing from the quarter ended March 2025,
+    and the results list stops there: on 2026-12-20 its newest annual result, for every company,
+    was FY2024. One row per quarter's filing, consolidated and standalone apart, with its `xbrl`
+    link (taxonomy `in-capmkt`). `{"data", "size", "page", "totalCount"}`, 20 rows a page unless
+    `size` says otherwise; `size=100` returned a company's whole history in one request;
   * a filing's INSTANCE on the archives host, 46-109 KB, immutable, cached for a year.
 
 THE API MOVED TO `www.nseindia.in`. Measured 2026-11-16: `www.nseindia.com/api/...` answers 301 to
@@ -132,6 +138,38 @@ def filings(symbol: str, timeout_s: float = 30.0) -> Answer:
         "User-Agent": NSE_UA,
         "Accept": "application/json",
         "Referer": f"{site}/companies-listing/corporate-filings-financial-results",
+        **({"Cookie": cookie} if cookie else {}),
+    }
+    return _get(url, headers, timeout_s, provider="nse")
+
+
+#: The integrated filing type that carries results; the other is `Integrated Filing- Governance`.
+INTEGRATED_FINANCIALS = "Integrated Filing- Financials"
+#: Rows asked for in one integrated-filings request: a company files about eight a year.
+INTEGRATED_PAGE = 100
+
+
+def integrated_filings(symbol: str, timeout_s: float = 30.0) -> Answer:
+    """A company's integrated financial filings, fresh: the `nse` location is not cached."""
+    site = _site()
+    cookie = _cookies(min(15.0, timeout_s))
+    import httpx
+
+    url = str(
+        httpx.URL(
+            f"{site}/api/integrated-filing-results",
+            params={
+                "index": "equities",
+                "symbol": symbol,
+                "type": INTEGRATED_FINANCIALS,
+                "size": INTEGRATED_PAGE,
+            },
+        )
+    )
+    headers = {
+        "User-Agent": NSE_UA,
+        "Accept": "application/json",
+        "Referer": f"{site}/companies-listing/corporate-integrated-filing",
         **({"Cookie": cookie} if cookie else {}),
     }
     return _get(url, headers, timeout_s, provider="nse")

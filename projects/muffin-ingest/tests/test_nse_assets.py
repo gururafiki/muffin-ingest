@@ -1,9 +1,10 @@
 """The segments family's India lane, end to end through Dagster.
 
-NSE is faked at the provider (`nse.filings`, `nse.instance`), so the lane's own choice of what to
-fetch runs and each test counts the requests a run made. The normaliser and parser are REAL, over
-Reliance's and Axis Bank's real instances (`fixtures/nse/`). The database is a fake that HOLDS
-`security_filing` and its marks: a result a run reads stops being due.
+NSE is faked at the provider (`nse.filings`, `nse.integrated_filings`, `nse.instance`), so the
+lane's own choice of what to fetch runs and each test counts the requests a run made. The
+normaliser and parser are REAL, over Reliance's and Axis Bank's real instances (`fixtures/nse/`).
+The database is a fake that HOLDS `security_filing` and its marks: a result a run reads stops
+being due.
 """
 
 from __future__ import annotations
@@ -68,6 +69,14 @@ LISTS: dict[str, bytes] = {
 }
 
 
+#: Reliance's integrated filings (captured 2026-12-20) and its FY2026 consolidated instance, filed
+#: as SEBI's integrated filing (taxonomy `in-capmkt`).
+REL_INTEGRATED = (FIXTURES / "nse" / "nse_integrated_RELIANCE.json").read_bytes()
+REL_FY2026 = ARCHIVES + "INTEGRATED_FILING_INDAS_1658776_24042026105714_WEB.xml"
+REL_FY2025 = ARCHIVES + "INTEGRATED_FILING_INDAS_1425445_25042025095716_WEB.xml"
+NO_INTEGRATED = b'{"data": [], "size": 100, "page": -1, "totalCount": 0}'
+
+
 class Nse:
     """Answers by request. A request with no answer is a test asking for something it did not
     expect."""
@@ -75,6 +84,9 @@ class Nse:
     def __init__(self) -> None:
         self.lists: dict[str, tuple[int, bytes] | Exception] = {
             k: (200, v) for k, v in LISTS.items()
+        }
+        self.integrated: dict[str, tuple[int, bytes] | Exception] = {
+            k: (200, NO_INTEGRATED) for k in LISTS
         }
         self.instances: dict[str, tuple[int, bytes] | Exception] = {
             k: (200, v) for k, v in BODIES.items()
@@ -89,6 +101,15 @@ class Nse:
         if isinstance(answer, Exception):
             raise answer
         return nse.Answer(_document(f"list:{symbol}", answer[1]), answer[0])
+
+    def integrated_filings(self, symbol: str, timeout_s: float = 30.0) -> nse.Answer:
+        self.calls.append(f"integrated {symbol}")
+        answer = self.integrated.get(symbol)
+        if answer is None:
+            raise AssertionError(f"unexpected integrated list: {symbol}")
+        if isinstance(answer, Exception):
+            raise answer
+        return nse.Answer(_document(f"integrated:{symbol}", answer[1]), answer[0])
 
     def instance(self, link: str, timeout_s: float = 60.0) -> nse.Answer:
         assert link == nse.canonical(link), f"asked on the wrong host: {link}"
@@ -118,6 +139,7 @@ def _document(url: str, body: bytes) -> Document:
 def provider(monkeypatch: pytest.MonkeyPatch) -> Iterator[Nse]:
     fake = Nse()
     monkeypatch.setattr(nse, "filings", fake.filings)
+    monkeypatch.setattr(nse, "integrated_filings", fake.integrated_filings)
     monkeypatch.setattr(nse, "instance", fake.instance)
     yield fake
 
@@ -176,10 +198,16 @@ class Cursor:
                     filed = min(date.fromisoformat(r["filing_date"]) for r in rows)
                     self.rows.append((acc, filed, unread or None, [r["security_id"] for r in rows]))
         elif "from market.segment_axis" in text:
-            self.rows = [
-                (a["axis"], a["kind"], a["priority"], a["required_member"])
-                for a in VOCABULARY["axes"]
+            # The integrated filing's axes, as muffin-deployment's control rows add them.
+            axes = [
+                *VOCABULARY["axes"],
+                *(
+                    {**a, "axis": a["axis"].replace("in-bse-fin:", "in-capmkt:")}
+                    for a in VOCABULARY["axes"]
+                    if a["axis"].startswith("in-bse-fin:")
+                ),
             ]
+            self.rows = [(a["axis"], a["kind"], a["priority"], a["required_member"]) for a in axes]
         elif "from market.xbrl_concept" in text:
             self.rows = [
                 (c["metric_code"], c["concept"], c["priority"], None, None)
@@ -301,10 +329,16 @@ def test_a_first_visit_files_each_xml_result_and_reads_the_consolidated_one(
     normalised and parsed; the standalone one is read, wanted nothing, and is marked."""
     result = run(tmp_path, instance_with("AXISBANK", "RELIANCE"), ["AXISBANK", "RELIANCE"])
     assert result.success
-    assert provider.calls[:2] == ["list AXISBANK", "list RELIANCE"]
-    assert sorted(provider.calls[2:]) == sorted(link.rsplit("/", 1)[1] for link in BODIES)
+    assert provider.calls[:4] == [
+        "list AXISBANK",
+        "integrated AXISBANK",
+        "list RELIANCE",
+        "integrated RELIANCE",
+    ]
+    assert sorted(provider.calls[4:]) == sorted(link.rsplit("/", 1)[1] for link in BODIES)
     fetched = meta(result, "raw_nse_filings")
     assert (fetched["requested"], fetched["list_outcomes"], fetched["list_answered"]) == (2, 2, 2)
+    assert (fetched["integrated_outcomes"], fetched["integrated_answered"]) == (2, 2)
     assert (fetched["instances_named"], fetched["instance_outcomes"]) == (3, 3)
     wrote = meta(result, "nse_segment")
     assert (wrote["filings"], wrote["outcomes"], wrote["read"], wrote["standalone"]) == (3, 3, 2, 1)
@@ -426,6 +460,7 @@ def test_a_refusal_stops_the_run_and_marks_nothing_unasked(tmp_path: Path, provi
     assert result.success
     fetched = meta(result, "raw_nse_filings")
     assert (fetched["list_refused"], fetched["list_unasked"], fetched["list_outcomes"]) == (1, 1, 2)
+    assert (fetched["integrated_unasked"], fetched["integrated_outcomes"]) == (2, 2)
     assert provider.calls == ["list AXISBANK"]
     assert marked() == set()
 
@@ -448,3 +483,43 @@ def test_a_filer_the_registry_does_not_hold_is_not_asked(tmp_path: Path, provide
     assert result.success
     assert provider.calls == []
     assert meta(result, "raw_nse_filings")["list_not_askable"] == 1
+
+
+def test_results_since_march_2025_come_from_the_integrated_filings(
+    tmp_path: Path, provider: Nse
+) -> None:
+    """SEBI moved results to the integrated filing from the quarter ended March 2025, and the
+    results list stops there. Reliance's integrated filings name its FY2025 and FY2026 results;
+    both are filed, and FY2026's split is named and placed, adding up to its `SegmentRevenue`."""
+    provider.integrated["RELIANCE"] = (200, REL_INTEGRATED)
+    provider.instances[REL_FY2026] = (
+        200,
+        (FIXTURES / "nse" / REL_FY2026.rsplit("/", 1)[1]).read_bytes(),
+    )
+    provider.instances[REL_FY2025] = (404, b"")
+    result = run(tmp_path, instance_with("RELIANCE"), ["RELIANCE"])
+    assert result.success
+    assert provider.calls[:2] == ["list RELIANCE", "integrated RELIANCE"]
+    assert provider.calls[2:4] == [
+        REL_FY2026.rsplit("/", 1)[1],
+        REL_FY2025.rsplit("/", 1)[1],
+    ], "newest first"
+    assert {acc for _, acc in FILING_ROWS} == {REL_CONS, REL_STAND, REL_FY2026, REL_FY2025}
+    assert FILING_ROWS[("s-in2", REL_FY2026)]["report_date"] == "2026-03-31"
+    assert FILING_ROWS[("s-in2", REL_FY2026)]["filing_date"] == "2026-04-24"
+    assert marked() == {REL_CONS, REL_STAND, REL_FY2026, REL_FY2025}
+    year = {
+        r["member_code"]: (int(r["value"]), r["partition_id"])
+        for r in segment_rows()
+        if r["accession_number"] == REL_FY2026
+        and r["metric_code"] == "revenue"
+        and r["period_type"] == "annual"
+        and not r["parent_member"]
+    }
+    assert year == {
+        "nse:OilToChemicalsO2CMember": (6_624_010_000_000, 1),
+        "nse:OilAndGasMember": (238_610_000_000, 1),
+        "nse:RetailMember": (3_710_850_000_000, 1),
+        "nse:DigitalServicesMember": (1_761_640_000_000, 1),
+        "nse:OthersMember": (805_220_000_000, 1),
+    }

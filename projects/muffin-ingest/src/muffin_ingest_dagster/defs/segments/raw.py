@@ -905,7 +905,10 @@ NSE_INSTANCE_OUTCOMES = (
     kinds={"nse", "parquet"},
     freshness_policy=FRESH_FLOOR,
     metadata={"merge_on": list(fn.MERGE_ON), "compression": "zstd"},
-    description="Each NSE filer's annual results list and the instances not yet read.",
+    description=(
+        "Each NSE filer's annual results list, its integrated filings, and the instances not yet "
+        "read."
+    ),
 )
 def raw_nse_filings(
     context: AssetExecutionContext, config: NseRun, postgres: Postgres, raw_store: RawStore
@@ -931,6 +934,7 @@ def raw_nse_filings(
     stats: Counter[str] = Counter(
         {
             **{f"list_{o}": 0 for o in NSE_LIST_OUTCOMES},
+            **{f"integrated_{o}": 0 for o in NSE_LIST_OUTCOMES},
             **{f"instance_{o}": 0 for o in NSE_INSTANCE_OUTCOMES},
         }
     )
@@ -939,39 +943,54 @@ def raw_nse_filings(
     deadline = time.monotonic() + config.budget_seconds
     stopped: str | None = None
 
+    # TWO LISTS PER FILER: the results list holds the annual results to FY2024, and the integrated
+    # filings every result since SEBI moved them there (the quarter ended March 2025). Each is
+    # asked, kept fresh and counted on its own (`list_*`, `integrated_*`, each summing to
+    # `requested`).
+    asks = (
+        ("list", "filings", nse.filings, fn.list_row),
+        ("integrated", fn.INTEGRATED, nse.integrated_filings, fn.integrated_row),
+    )
     listed: dict[str, list[fn.Filed]] = {}
     for key in keys:
         if key not in found:
             stats["list_not_askable"] += 1
+            stats["integrated_not_askable"] += 1
             continue
-        held_list = fn.newest_list(
-            raw_store.stored_rows_where(NSE_FILINGS, key, {"document": "filings"})
-        )
-        if held_list is not None and _younger_than(held_list, now, config.list_max_age_days):
-            stats["list_fresh"] += 1
-            listed[key] = fn.parse_filings(bytes(held_list["body"])) or []
-            continue
-        if stopped is None and time.monotonic() >= deadline:
-            stopped = "the time budget is spent"
-        if stopped is not None:
-            stats["list_unasked"] += 1
-            continue
-        try:
-            answer = nse.filings(key)
-        except nse.NseRefused as exc:
-            stats["list_refused"] += 1
-            stopped = f"NSE refused us ({exc})"
-            continue
-        except nse.NseTransport:
-            stats["list_transport"] += 1
-            continue
-        row = fn.list_row(answer, run_id=run_id)
-        rows.append(row)
-        placed[id(row)] = key
-        stats[f"list_{row['outcome']}"] += 1
-        if row["outcome"] == "answered":
-            listed[key] = fn.parse_filings(answer.document.body) or []
-        time.sleep(config.pace_seconds)
+        bodies: dict[str, bytes] = {}
+        for prefix, document, ask, as_row in asks:
+            held_list = fn.newest_list(
+                raw_store.stored_rows_where(NSE_FILINGS, key, {"document": document}), document
+            )
+            if held_list is not None and _younger_than(held_list, now, config.list_max_age_days):
+                stats[f"{prefix}_fresh"] += 1
+                bodies[prefix] = bytes(held_list["body"])
+                continue
+            if stopped is None and time.monotonic() >= deadline:
+                stopped = "the time budget is spent"
+            if stopped is not None:
+                stats[f"{prefix}_unasked"] += 1
+                continue
+            try:
+                answer = ask(key)
+            except nse.NseRefused as exc:
+                stats[f"{prefix}_refused"] += 1
+                stopped = f"NSE refused us ({exc})"
+                continue
+            except nse.NseTransport:
+                stats[f"{prefix}_transport"] += 1
+                continue
+            row = as_row(answer, run_id=run_id)
+            rows.append(row)
+            placed[id(row)] = key
+            stats[f"{prefix}_{row['outcome']}"] += 1
+            if row["outcome"] == "answered":
+                bodies[prefix] = answer.document.body
+                if prefix == "integrated" and fn.integrated_incomplete(answer.document.body):
+                    stats["integrated_incomplete"] += 1
+            time.sleep(config.pace_seconds)
+        if bodies:
+            listed[key] = fn.results(bodies.get("list"), bodies.get("integrated"))
 
     with postgres.connect() as conn:
         named = [f.link for filed in listed.values() for f in filed]
@@ -1047,10 +1066,13 @@ def raw_nse_filings(
         {
             "requested": len(keys),
             "list_outcomes": sum(stats[f"list_{o}"] for o in NSE_LIST_OUTCOMES),
+            "integrated_outcomes": sum(stats[f"integrated_{o}"] for o in NSE_LIST_OUTCOMES),
+            "integrated_incomplete": stats["integrated_incomplete"],
             "instances_named": stats["instances_named"],
             "instance_outcomes": sum(stats[f"instance_{o}"] for o in NSE_INSTANCE_OUTCOMES),
             "bytes": stats["bytes"],
             **{f"list_{o}": stats[f"list_{o}"] for o in NSE_LIST_OUTCOMES},
+            **{f"integrated_{o}": stats[f"integrated_{o}"] for o in NSE_LIST_OUTCOMES},
             **{f"instance_{o}": stats[f"instance_{o}"] for o in NSE_INSTANCE_OUTCOMES},
         }
     )
