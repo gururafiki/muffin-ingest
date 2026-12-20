@@ -7,6 +7,10 @@ Fixtures captured 2026-11-16 from the node (`fixtures/nse/`):
   * three instances through http-cache's `nse-archives` location: Reliance FY2024 consolidated and
     standalone (`INDAS_*`), Axis Bank FY2024 consolidated (`BANKING_*`, the bank taxonomy).
 
+Fixtures captured 2026-12-20, the integrated filings SEBI moved results to from the quarter ended
+March 2025 (`api/integrated-filing-results`, `size=100`): the lists of Reliance, Maruti Suzuki and
+ABB India (a December year), and Reliance's FY2026 consolidated instance (taxonomy `in-capmkt`).
+
 `expected_*.json` are the rows the EDGE produced for the two consolidated instances: its `in.ts`
 normaliser and `segments.ts` parser, run under Deno with `fixtures/segments/vocabulary.json`. Like
 the SEC golden rows, they cannot be regenerated once the edge's handlers are deleted (step 8).
@@ -34,11 +38,25 @@ RELIANCE_STANDALONE = (FIXTURES / "nse" / "INDAS_104633_1106029_22042024074028.x
 AXIS = (FIXTURES / "nse" / "BANKING_104697_1107859_25042024023559.xml").read_bytes()
 RELIANCE_LIST = (FIXTURES / "nse" / "nse_list_RELIANCE.json").read_bytes()
 NOT_LISTED = (FIXTURES / "nse" / "nse_list_ZZQQNOTASYMBOL.json").read_bytes()
+INTEGRATED = {
+    symbol: (FIXTURES / "nse" / f"nse_integrated_{symbol}.json").read_bytes()
+    for symbol in ("RELIANCE", "MARUTI", "ABB")
+}
+RELIANCE_FY2026 = (
+    FIXTURES / "nse" / "INTEGRATED_FILING_INDAS_1658776_24042026105714_WEB.xml"
+).read_bytes()
 
 VOCABULARY: dict[str, Any] = json.loads((FIXTURES / "segments" / "vocabulary.json").read_bytes())
 AXES = [AxisSpec(**a) for a in VOCABULARY["axes"]]
 CONCEPTS = [ConceptSpec(**c) for c in VOCABULARY["concepts"]]
 ROLES = [MemberRole(r["member_code"], r["class"]) for r in VOCABULARY["member_roles"]]
+#: The integrated filing's axes: the results list's, under the `in-capmkt` prefix (control rows,
+#: muffin-deployment).
+CAPMKT_AXES = [
+    AxisSpec(a.axis.replace("in-bse-fin:", "in-capmkt:"), a.kind, a.priority, a.required_member)
+    for a in AXES
+    if a.axis.startswith("in-bse-fin:")
+]
 
 
 def _answer(body: bytes, status: int = 200) -> nse.Answer:
@@ -196,3 +214,102 @@ def test_a_date_reads_with_or_without_its_time() -> None:
     assert fn.iso_from_nse_date("22-Apr-2024 19:47") == "2024-04-22"
     assert fn.iso_from_nse_date("2024-03-31") is None
     assert fn.iso_from_nse_date(None) is None
+
+
+def test_the_integrated_filings_name_each_year_s_consolidated_result() -> None:
+    """Results since the quarter ended March 2025 are listed only as integrated filings. A year's
+    result is the consolidated filing of the quarter that closes it."""
+    filed = fn.parse_integrated(INTEGRATED["RELIANCE"], 3)
+    assert filed == [
+        fn.Filed(
+            "https://nsearchives.nseindia.com/corporate/xbrl/"
+            "INTEGRATED_FILING_INDAS_1658776_24042026105714_WEB.xml",
+            "2026-03-31",
+            "2026-04-24",
+        ),
+        fn.Filed(
+            "https://nsearchives.nseindia.com/corporate/xbrl/"
+            "INTEGRATED_FILING_INDAS_1425445_25042025095716_WEB.xml",
+            "2025-03-31",
+            "2025-04-25",
+        ),
+    ]
+    assert fn.parse_integrated(b"<html>Access Denied</html>", 3) is None
+    assert fn.parse_integrated(b'{"data": []}', 3) == []
+
+
+def test_a_year_s_result_is_chosen_by_its_quarter_not_by_its_audit_mark() -> None:
+    """Maruti's FY2025 consolidated filing is marked `Un-Audited` and states the audited year: a
+    rule reading `audited` would lose the year."""
+    rows = json.loads(INTEGRATED["MARUTI"])["data"]
+    fy2025 = [
+        r for r in rows if r["qe_Date"] == "31-MAR-2025" and r["consolidated"] == "Consolidated"
+    ]
+    assert [r["audited"] for r in fy2025] == ["Un-Audited"]
+    assert {f.period_end for f in fn.parse_integrated(INTEGRATED["MARUTI"], 3) or []} == {
+        "2025-03-31",
+        "2026-03-31",
+    }
+
+
+def test_a_december_year_takes_its_december_quarter() -> None:
+    """ABB India closes its year in December: its March quarter is a quarter, not a year."""
+    assert [f.period_end for f in fn.parse_integrated(INTEGRATED["ABB"], 12) or []] == [
+        "2025-12-31"
+    ]
+    assert fn.year_end_month([fn.Filed("x.xml", "2024-12-31", None)]) == 12
+    assert fn.year_end_month([]) == 3
+
+
+def test_a_filer_s_results_come_from_both_lists() -> None:
+    """The results list to FY2024, the integrated filings from FY2025, read at the year end the
+    results list states."""
+    both = fn.results(RELIANCE_LIST, INTEGRATED["RELIANCE"])
+    ends = sorted({f.period_end or "" for f in both})
+    assert ends[-3:] == ["2024-03-31", "2025-03-31", "2026-03-31"]
+    assert len(both) == len(fn.parse_filings(RELIANCE_LIST) or []) + 2
+    assert fn.results(None, INTEGRATED["RELIANCE"]) == fn.parse_integrated(
+        INTEGRATED["RELIANCE"], 3
+    )
+    assert fn.results(None, None) == []
+
+
+def test_an_integrated_instance_names_and_places_its_segments() -> None:
+    """Reliance's FY2026: five segments named from `in-capmkt:DescriptionOfReportableSegment`, the
+    year adding up to the filing's own `SegmentRevenue`, 13,140,330,000,000. Without the
+    `in-capmkt` axes nothing is placed."""
+    normalised = fn.normalise(segments.text_of(RELIANCE_FY2026))
+    assert normalised.named == 30
+    before = segments.segment_facts_from(normalised.xml, AXES, CONCEPTS, ROLES)
+    assert not any(f.partition_id for f in before)
+    facts = segments.segment_facts_from(normalised.xml, AXES + CAPMKT_AXES, CONCEPTS, ROLES)
+    year = {
+        f.member_code: (f.value, f.partition_id, f.reconciled_to, f.period_start)
+        for f in facts
+        if f.metric_code == "revenue" and f.period_type == "annual" and not f.parent_member
+    }
+    assert year == {
+        "nse:OilToChemicalsO2CMember": (6_624_010_000_000, 1, 13_140_330_000_000, "2025-04-01"),
+        "nse:OilAndGasMember": (238_610_000_000, 1, 13_140_330_000_000, "2025-04-01"),
+        "nse:RetailMember": (3_710_850_000_000, 1, 13_140_330_000_000, "2025-04-01"),
+        "nse:DigitalServicesMember": (1_761_640_000_000, 1, 13_140_330_000_000, "2025-04-01"),
+        "nse:OthersMember": (805_220_000_000, 1, 13_140_330_000_000, "2025-04-01"),
+    }
+
+
+def test_an_integrated_list_is_a_list_and_says_when_one_page_was_not_enough() -> None:
+    answer = _answer(INTEGRATED["RELIANCE"])
+    row = fn.integrated_row(answer, run_id="r1")
+    assert (row["document"], row["accession"], row["outcome"]) == (
+        fn.INTEGRATED,
+        "integrated",
+        "answered",
+    )
+    assert fn.integrated_row(_answer(b"<html>Access Denied</html>"), run_id="r1")["outcome"] == (
+        "not_answer"
+    )
+    assert fn.integrated_row(_answer(b"", 404), run_id="r1")["outcome"] == "absent"
+    assert not fn.integrated_incomplete(INTEGRATED["RELIANCE"])
+    assert fn.integrated_incomplete(b'{"data": [{}], "totalCount": 120}')
+    assert fn.newest_list([row], fn.INTEGRATED) is row
+    assert fn.newest_list([row]) is None

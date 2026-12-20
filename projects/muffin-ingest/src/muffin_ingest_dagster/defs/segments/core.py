@@ -840,9 +840,9 @@ _NSE_LIGHT = ("document", "accession", "outcome", "fetched_at", "run_id")
 def nse_segment(
     context: AssetExecutionContext, postgres: Postgres, raw_store: RawStore
 ) -> dg.MaterializeResult[None]:
-    """Per filer: the newest list's `.xml` results into `security_filing`, then every due result
-    raw holds, normalised (`nse.normalise`) and read through the same parser as SEC's, one
-    transaction per result.
+    """Per filer: the newest lists' `.xml` results into `security_filing` (the results list and the
+    integrated filings), then every due result raw holds, normalised (`nse.normalise`) and read
+    through the same parser as SEC's, one transaction per result.
 
     A RESULT IS MARKED READ ONLY WHEN SOMETHING SETTLED HAPPENED TO IT: parsed, standalone, or
     absent (404). A result stage 1 did not fetch, or fetched as something that is not an instance,
@@ -875,10 +875,20 @@ def nse_segment(
             }
         )
         with postgres.connect() as conn:
-            newest = fn.newest_list(
-                raw_store.stored_rows_where(NSE_FILINGS, key, {"document": "filings"})
+            # BOTH LISTS: the results list to FY2024, the integrated filings from FY2025.
+            lists = {
+                document: fn.newest_list(
+                    raw_store.stored_rows_where(NSE_FILINGS, key, {"document": document}),
+                    document,
+                )
+                for document in ("filings", fn.INTEGRATED)
+            }
+            filed = fn.results(
+                *(
+                    bytes(held["body"]) if held is not None else None
+                    for held in (lists["filings"], lists[fn.INTEGRATED])
+                )
             )
-            filed = fn.parse_filings(bytes(newest["body"])) or [] if newest is not None else []
             if filed:
                 with conn.cursor() as cur:
                     listed = upsert(

@@ -82,8 +82,11 @@ _NATURE = re.compile(r"NatureOfReportStandaloneConsolidated[^>]*>([^<]+)<")
 _CONTEXT = re.compile(r'<xbrli:context id="([^"]+)"([\s\S]*?)</xbrli:context>')
 _MEMBER = re.compile(r'ReportableSegment[A-Za-z]*Axis">([^<]+)<')
 _END = re.compile(r"<xbrli:endDate>([^<]+)<")
+#: A segment's name, in either taxonomy: `in-bse-fin` (the results list) or `in-capmkt` (the
+#: integrated filing, from March 2025), which kept the element's local name.
 _NAME = re.compile(
-    r'<in-bse-fin:DescriptionOfReportableSegment\b[^>]*contextRef="([^"]+)"[^>]*>([^<]+)<'
+    r'<(?:in-bse-fin|in-capmkt):DescriptionOfReportableSegment\b[^>]*contextRef="([^"]+)"[^>]*>'
+    r"([^<]+)<"
 )
 _FOUR = re.compile(r'<xbrli:context id="(Four[^"]*)"([\s\S]*?)</xbrli:context>')
 _START = re.compile(r"<xbrli:startDate>[^<]+<")
@@ -156,9 +159,11 @@ class Filed:
 def iso_from_nse_date(value: Any) -> str | None:
     """NSE's `31-Mar-2024` (a `filingDate` carries a time after it) as an ISO date."""
     m = re.match(r"^(\d{2})-([A-Za-z]{3})-(\d{4})", str(value or "").strip())
-    if not m or m.group(2) not in _MONTHS:
+    # The integrated filing spells a quarter's end in capitals (`31-MAR-2026`).
+    month = m.group(2).capitalize() if m else ""
+    if not m or month not in _MONTHS:
         return None
-    return f"{m.group(3)}-{_MONTHS.index(m.group(2)) + 1:02d}-{m.group(1)}"
+    return f"{m.group(3)}-{_MONTHS.index(month) + 1:02d}-{m.group(1)}"
 
 
 def parse_filings(body: bytes) -> list[Filed] | None:
@@ -187,6 +192,71 @@ def parse_filings(body: bytes) -> list[Filed] | None:
             Filed(link, iso_from_nse_date(r.get("toDate")), iso_from_nse_date(r.get("filingDate")))
         )
     return out
+
+
+def year_end_month(results: Sequence[Filed]) -> int:
+    """The month a filer's fiscal year ends, from the period ends of its annual results: March
+    unless they say otherwise (ABB India and Varun Beverages close in December)."""
+    months = [int(f.period_end[5:7]) for f in results if f.period_end]
+    return max(set(months), key=months.count) if months else 3
+
+
+def parse_integrated(body: bytes, year_end: int) -> list[Filed] | None:
+    """An integrated filings answer (`{"data": [...]}`): the CONSOLIDATED financial filings of the
+    quarters that close a fiscal year, each an annual result. None when it is not an answer.
+
+    WHY THE QUARTER'S MONTH AND NOT `audited`: Maruti's FY2025 consolidated filing is marked
+    `Un-Audited` and states the audited year (measured 2026-12-20). A standalone filing is left
+    out, as `normalise` would refuse it; so are the other quarters, which hold no year."""
+    try:
+        data = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    rows = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        return None
+    out: list[Filed] = []
+    seen: set[str] = set()
+    for r in rows:
+        if not isinstance(r, dict) or r.get("type") != nse.INTEGRATED_FINANCIALS:
+            continue
+        if str(r.get("consolidated") or "").lower() != "consolidated":
+            continue
+        end = iso_from_nse_date(r.get("qe_Date"))
+        if end is None or int(end[5:7]) != year_end:
+            continue
+        link = str(r.get("xbrl") or "")
+        if not (link.startswith("http") and link.lower().endswith(".xml")):
+            continue
+        link = nse.canonical(link)
+        if link in seen:
+            continue
+        seen.add(link)
+        out.append(Filed(link, end, iso_from_nse_date(r.get("broadcast_Date"))))
+    return out
+
+
+def results(listed: bytes | None, integrated: bytes | None) -> list[Filed]:
+    """A filer's annual results from both lists: the results list (to FY2024) and the integrated
+    filings (from FY2025), the second read at the fiscal year end the first one states."""
+    old = (parse_filings(listed) or []) if listed is not None else []
+    new = (
+        (parse_integrated(integrated, year_end_month(old)) or []) if integrated is not None else []
+    )
+    seen = {f.link for f in old}
+    return [*old, *(f for f in new if f.link not in seen)]
+
+
+def integrated_incomplete(body: bytes) -> bool:
+    """An answer listing fewer filings than NSE says the company has: one page was not enough."""
+    try:
+        data = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        return False
+    if not isinstance(data, dict) or not isinstance(data.get("data"), list):
+        return False
+    total = data.get("totalCount")
+    return isinstance(total, int) and total > len(data["data"])
 
 
 # ── Queries ────────────────────────────────────────────────────────────────────────────────────
@@ -341,6 +411,27 @@ def list_row(answer: nse.Answer, *, run_id: str) -> dict[str, Any]:
     }
 
 
+#: The raw document an integrated filings answer is stored as, beside the results list.
+INTEGRATED = "integrated"
+
+
+def integrated_outcome(answer: nse.Answer) -> Outcome:
+    """As `list_outcome`, for an integrated filings answer."""
+    if answer.status != 200:
+        return "absent"
+    return "answered" if parse_integrated(answer.document.body, 3) is not None else "not_answer"
+
+
+def integrated_row(answer: nse.Answer, *, run_id: str) -> dict[str, Any]:
+    return {
+        **answer.document.as_row(run_id),
+        "document": INTEGRATED,
+        "accession": "integrated",
+        "http_status": answer.status,
+        "outcome": integrated_outcome(answer),
+    }
+
+
 def instance_outcome(answer: nse.Answer) -> Outcome:
     if answer.status != 200:
         return "absent"
@@ -357,12 +448,15 @@ def instance_row(answer: nse.Answer, *, link: str, run_id: str) -> dict[str, Any
     }
 
 
-def newest_list(rows: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
-    """The newest answered results list a filer's file holds."""
+def newest_list(
+    rows: Sequence[Mapping[str, Any]], document: str = "filings"
+) -> Mapping[str, Any] | None:
+    """The newest answered list of one kind a filer's file holds: the results list (`filings`) or
+    the integrated filings (`INTEGRATED`)."""
     done = [
         r
         for r in rows
-        if r.get("document") == "filings" and r.get("outcome") == "answered" and r.get("body")
+        if r.get("document") == document and r.get("outcome") == "answered" and r.get("body")
     ]
     return max(done, key=lambda r: str(r.get("fetched_at"))) if done else None
 
