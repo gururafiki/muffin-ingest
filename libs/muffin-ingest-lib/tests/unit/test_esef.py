@@ -1201,3 +1201,52 @@ def test_two_years_side_by_side_keep_one_figure_per_group_item_and_a_flow_a_peri
                       ("x:Beta", "annual", "2023-12-31"): 8e6}  # fmt: skip
     kept = {f.member_code: f.value for f in read.facts if not f.partition_id}
     assert kept == {"x:Koncern gemensamt": -6e6}
+
+
+def _report_of(html: str, **tags: float) -> bytes:
+    """A report holding one segment-note block and the given undimensioned euro figures."""
+    year = "2025-01-01T00:00:00/2026-01-01T00:00:00"
+    facts: dict[str, object] = {
+        "note": {
+            "value": html,
+            "dimensions": {
+                "concept": "ifrs-full:DisclosureOfEntitysReportableSegmentsExplanatory",
+                "entity": "x",
+                "period": year,
+            },
+        }
+    }
+    for concept, value in tags.items():
+        facts[concept] = {
+            "value": str(value),
+            "dimensions": {
+                "concept": f"ifrs-full:{concept}",
+                "entity": "x",
+                "period": year,
+                "unit": "iso4217:EUR",
+            },
+        }
+    import json
+
+    return json.dumps({"facts": facts}).encode()
+
+
+def test_a_bank_s_total_income_is_read_by_its_tag_in_a_bank_s_report_only() -> None:
+    """`Summa intäkter` tagged `RevenueAndOperatingIncome` is DNB's total income and SCA's
+    revenue. Only a bank's report tags its net interest income, and only there is it total
+    income (measured over seven reports, 2026-12-20)."""
+    html = _table([["", "Alpha", "Beta", "Summa"], ["Summa intäkter", "60", "40", "100"]])
+    bank = esef.read_report(
+        _report_of(html, RevenueAndOperatingIncome=100e6, InterestRevenueExpense=55e6), VOCABULARY
+    )
+    assert {f.metric_code for f in bank.note.facts if f.partition_id} == {"total_income"}
+    industrial = esef.read_report(_report_of(html, RevenueAndOperatingIncome=100e6), VOCABULARY)
+    assert {f.metric_code for f in industrial.note.facts if f.partition_id} == {"revenue"}
+    assert esef.is_bank([], VOCABULARY.bank_signals) is False
+
+
+def test_a_line_s_tag_decides_between_revenue_and_total_income() -> None:
+    """EQT's `Summa intäkter` adds up to its tagged `Revenue`: revenue, whatever the label."""
+    html = _table([["", "Alpha", "Beta", "Summa"], ["Summa intäkter", "60", "40", "100"]])
+    read = esef.read_report(_report_of(html, Revenue=100e6, InterestRevenueExpense=1e6), VOCABULARY)
+    assert {f.metric_code for f in read.note.facts if f.partition_id} == {"revenue"}
