@@ -31,7 +31,7 @@ import json
 import math
 import re
 from collections import Counter
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -727,40 +727,92 @@ def segment_facts_from(
     # counted twice inside its own partition. A SECOND FACT THAT DIFFERS IN ITS QUALIFIERS is a
     # different figure (an intersegment column beside the external one): the first in document
     # order takes part in the split, as it always has, and the other is kept under its qualifiers.
-    seen: dict[str, _Candidate] = {}
+    # A QUALIFIER AXIS AT NEGATIVE PRIORITY YIELDS to a plain figure, whatever the order: a
+    # concentration benchmark is the concentration note's device, and Markel states its Markel
+    # Ventures revenue plainly (578,756k) and again under `RevenueFromContractWithCustomerMember`
+    # (555,042k), the qualified one first. Taking the first placed the narrower figure and dropped
+    # the plain one outright (measured 2026-12-20). Other qualifiers keep document order: Chevron's
+    # `ConsolidationItemsAxis` segment revenue is gross of intersegment sales, comes first, and is
+    # the split the stock page labels as the filing's own total. The yielding one is kept under
+    # its qualifiers.
+    seen: dict[str, int] = {}
     unique: list[_Candidate] = []
+
+    def yields(rest: str) -> bool:
+        """A figure yields when ANY of its qualifiers is a yielding axis: Trimble states its
+        regions under `ConsolidationItemsAxis` (gross of intersegment sales), a qualifier that
+        does not yield, and they are still the plain figures a concentration country yields to."""
+        return bool(rest) and any(
+            priority_of_axis.get(pair.split("=", 1)[0], 0) < 0 for pair in rest.split(";")
+        )
+
+    def keep_qualified(c: _Candidate) -> None:
+        kept.append(
+            SegmentFact(
+                axis=c.axis,
+                member_code=c.member_code,
+                metric_code=c.metric_code,
+                period_type=c.period_type,
+                period_start=c.period_start,
+                period_ending=c.period_ending,
+                value=c.value,
+                currency=c.currency,
+                parent_axis=c.parent_axis,
+                parent_member=c.parent_member,
+                reconciled_to=None,
+                partition_id=0,
+                qualifiers=c.rest,
+            )
+        )
+
     for c in candidates:
         k = (
             f"{c.axis}|{c.member_code}|{c.parent_member or ''}|{c.metric_code}|"
             f"{c.period_type}|{c.period_ending}"
         )
-        first = seen.get(k)
-        if first is None:
-            seen[k] = c
+        at = seen.get(k)
+        if at is None:
+            seen[k] = len(unique)
             unique.append(c)
             continue
+        first = unique[at]
+        if yields(first.rest) and not yields(c.rest):
+            unique[at] = c
+            keep_qualified(first)
+            continue
         if c.rest and c.rest != first.rest:
-            kept.append(
-                SegmentFact(
-                    axis=c.axis,
-                    member_code=c.member_code,
-                    metric_code=c.metric_code,
-                    period_type=c.period_type,
-                    period_start=c.period_start,
-                    period_ending=c.period_ending,
-                    value=c.value,
-                    currency=c.currency,
-                    parent_axis=c.parent_axis,
-                    parent_member=c.parent_member,
-                    reconciled_to=None,
-                    partition_id=0,
-                    qualifiers=c.rest,
-                )
-            )
+            keep_qualified(c)
 
-    marginals = _marginals(unique)
+    # A cross-tab summed both ways (below) is built from EVERY figure, the yielding ones included:
+    # built after they are set aside, a parent stated only under a benchmark looks unstated and is
+    # summed back in under that benchmark. Markel FY2024 then gained a synthetic `mkl:OtherMember`
+    # of 107m beside its six plain business lines, and the split lost Insurance and Reinsurance.
+    marginals = _marginals(unique, yields)
     synthetic = set(marginals)
     unique.extend(marginals)
+
+    # …AND ON AN AXIS AND PERIOD WITH PLAIN FIGURES, A YIELDING ONE TAKES NO PART AT ALL: it
+    # measures something else (revenue from contracts with customers, a concentration country).
+    # Markel FY2024 adds `mkl:OtherMember` (107m, stated only under the benchmark) to its six plain
+    # business lines, and the search then found a subset leaving out Insurance and Reinsurance;
+    # IBM's concentration countries displaced its three regions (measured 2026-12-20). Where an
+    # axis and period carry only yielding figures (MSC's countries) they are the split. A yielding
+    # MARGINAL set aside here is ours, not the filing's, so it is dropped rather than kept.
+    plain = {
+        (c.axis, c.parent_member, c.metric_code, c.period_type, c.period_ending)
+        for c in unique
+        if not yields(c.rest)
+    }
+    taking_part: list[_Candidate] = []
+    for c in unique:
+        if yields(c.rest) and (
+            (c.axis, c.parent_member, c.metric_code, c.period_type, c.period_ending) in plain
+        ):
+            if c not in synthetic:
+                keep_qualified(c)
+        else:
+            taking_part.append(c)
+    unique = taking_part
 
     # THE SPLIT IS A PROPERTY OF (AXIS, PERIOD END): learned from whichever bucket reconciles, and
     # applied to every bucket on that axis and date, which is what makes segment ASSETS usable at
@@ -797,6 +849,7 @@ def segment_facts_from(
 
         best_map: dict[str, int] | None = None
         best_placed = 0
+        own_map: dict[str, dict[str, int]] = {}
         # THE SPLIT IS SHARED ACROSS THE GROUP; THE TARGET IS NOT. A fiscal-year end is also Q4's
         # end, and stamping one bucket's target on the group handed quarters the year's revenue
         # (3,021 of 11,211 flat revenue splits, measured 2026-09-04).
@@ -828,10 +881,29 @@ def segment_facts_from(
             if kind_of.get(cands[0].axis) != "geography":
                 placement = _one_kind(cands, target, placement, places)
             target_by_bucket[bucket_key] = target
+            # A BUCKET OF YIELDING FIGURES PLACES ONLY ITSELF. A concentration note's countries
+            # measure revenue only, and as the axis's shared split they were applied to its plain
+            # figures: Rayonier AM's long-lived assets (Canada, France, US and other, 1,907m,
+            # reconciling) were left with the US alone (the gate, 2026-12-20).
+            if all(yields(c.rest) for c in cands):
+                own_map[bucket_key] = placement
+                continue
             placed = sum(1 for p in placement.values() if p > 0)
             if placed > best_placed:
                 best_placed = placed
                 best_map = placement
+
+        def mapped(
+            c: _Candidate,
+            own_map: dict[str, dict[str, int]] = own_map,
+            best_map: dict[str, int] | None = best_map,
+        ) -> int:
+            """The candidate's partition: its own bucket's where that bucket yields, else the
+            axis's shared split."""
+            own = own_map.get(_key(c.metric_code, c.period_type, c.period_start, c.period_ending))
+            if own is not None:
+                return own.get(c.member_code, 0)
+            return 0 if best_map is None else best_map.get(c.member_code, 0)
 
         # A RESIDUAL ALONE IS NOT A SPLIT. A bucket holding only some of `best_map`'s members
         # inherits the partition anyway, and when those are all residual the leftovers wear the
@@ -840,7 +912,7 @@ def segment_facts_from(
         # reconciliation (segment profit never does): a partition needs one non-residual member.
         real_members: set[str] = set()
         for c in group:
-            p = 0 if best_map is None else best_map.get(c.member_code, 0)
+            p = mapped(c)
             if p > 0 and c.member_code not in residuals:
                 real_members.add(
                     f"{_key(c.metric_code, c.period_type, c.period_start, c.period_ending)}|{p}"
@@ -854,7 +926,7 @@ def segment_facts_from(
         # only, for the same reason as the target rule above.
         revenue_sums: dict[str, list[float]] = {}
         for c in group:
-            p = 0 if best_map is None else best_map.get(c.member_code, 0)
+            p = mapped(c)
             if p > 0 and c.metric_code == "revenue":
                 revenue_sums.setdefault(
                     f"{_key(c.metric_code, c.period_type, c.period_start, c.period_ending)}|{p}", []
@@ -862,7 +934,7 @@ def segment_facts_from(
         non_positive = {k for k, values in revenue_sums.items() if not _add_up(values) > 0}
 
         for c in group:
-            inherited = 0 if best_map is None else best_map.get(c.member_code, 0)
+            inherited = mapped(c)
             bucket_key = _key(c.metric_code, c.period_type, c.period_start, c.period_ending)
             partition_id = (
                 0
@@ -894,6 +966,11 @@ def segment_facts_from(
                     parent_member=c.parent_member,
                     reconciled_to=own if partition_id > 0 else None,
                     partition_id=partition_id,
+                    # A YIELDING FIGURE LEFT UNPLACED KEEPS ITS QUALIFIERS: Diodes states only two
+                    # customers under the concentration benchmark on its product axis, and stored
+                    # plain they read as two product lines (the gate, 2026-12-21). Placed, they are
+                    # the split and are served as one (MSC's countries).
+                    qualifiers=c.rest if partition_id == 0 and yields(c.rest) else "",
                 )
             )
     # ONE ROW PER KEY. A kept figure never shares a placed one's key (it is qualified, or on an axis
@@ -979,7 +1056,9 @@ def _one_kind(
     return placement
 
 
-def _marginals(unique: Sequence[_Candidate]) -> list[_Candidate]:
+def _marginals(
+    unique: Sequence[_Candidate], yields: Callable[[str], bool] = lambda rest: False
+) -> list[_Candidate]:
     """A cross-tab summed both ways, as flat candidates the partition search must still accept.
 
     A cell reconciles to its parent, so a filer publishing the grid without the parent's total
@@ -995,15 +1074,23 @@ def _marginals(unique: Sequence[_Candidate]) -> list[_Candidate]:
     `ConsolidationItemsAxis = OperatingSegmentsMember`, whose total (231,370m) differs from the bare
     one (184,432m).
     """
+    # A CELL SUMS ONLY WITH CELLS OF ITS OWN KIND: plain with plain, yielding (a concentration
+    # note's) with yielding. PTC states Emflaza's US revenue plainly inside `country:US` and its
+    # concentration countries beside it; summed together, the US total no longer equalled the plain
+    # cell it was built to place (the gate, 2026-12-21).
     flat_seen = {
-        f"{c.axis}|{c.member_code}|{c.metric_code}|{c.period_type}|{c.period_ending}"
+        f"{c.axis}|{c.member_code}|{c.metric_code}|{c.period_type}|{c.period_ending}|"
+        f"{yields(c.rest)}"
         for c in unique
         if c.parent_member is None
     }
     rolled: dict[str, _Candidate] = {}
 
     def roll(c: _Candidate, axis: str, member_code: str) -> None:
-        flat_key = f"{axis}|{member_code}|{c.metric_code}|{c.period_type}|{c.period_ending}"
+        flat_key = (
+            f"{axis}|{member_code}|{c.metric_code}|{c.period_type}|{c.period_ending}|"
+            f"{yields(c.rest)}"
+        )
         if flat_key in flat_seen:
             return
         existing = rolled.get(flat_key)

@@ -24,7 +24,7 @@ from muffin_ingest.facets.segments import (
     segment_facts_from,
 )
 
-from .test_segments import AXES, BIZ, CONCEPTS, PROD, REV, YEAR, fact, instance
+from .test_segments import AXES, BIZ, CONCEPTS, PROD, Q_END, REV, YEAR, fact, instance
 
 CI = "srt:ConsolidationItemsAxis"
 OPS = "us-gaap:OperatingSegmentsMember"
@@ -234,6 +234,221 @@ def test_a_second_column_for_a_member_is_kept_under_its_own_qualifiers() -> None
     assert placed(out) == {"x:XMember": 100, "x:YMember": 50}
     assert kept(out) == {(BIZ, "x:XMember", None, f"{CI}={ELIM}", -10)}
     assert len(out) == 3
+
+
+BENCH = "us-gaap:ConcentrationRiskByBenchmarkAxis"
+CONTRACTS = "us-gaap:RevenueFromContractWithCustomerMember"
+
+
+def test_a_plain_figure_takes_the_split_before_a_qualified_one_stated_first() -> None:
+    """Markel's Q2-2018 10-Q states each segment's revenue plainly and again under an open
+    concentration benchmark (revenue from contracts with customers), the qualified one FIRST. Each
+    set reconciles to its own total, so only the rule decides: first in document order placed the
+    benchmark figures and dropped the plain ones outright."""
+    axes = [*AXES, AxisSpec(BENCH, "qualifier", -1)]
+    out = segment_facts_from(
+        instance(
+            [
+                fact(REV, 628_193),
+                fact(REV, 581_432, {BENCH: CONTRACTS}),
+                fact(REV, 555_042, {BIZ: "mkl:MarkelVenturesMember", BENCH: CONTRACTS}),
+                fact(REV, 26_390, {BIZ: "us-gaap:AllOtherSegmentsMember", BENCH: CONTRACTS}),
+                fact(REV, 578_756, {BIZ: "mkl:MarkelVenturesMember"}),
+                fact(REV, 49_437, {BIZ: "us-gaap:AllOtherSegmentsMember"}),
+            ]
+        ),
+        axes,
+        CONCEPTS,
+    )
+    assert placed(out) == {
+        "mkl:MarkelVenturesMember": 578_756,
+        "us-gaap:AllOtherSegmentsMember": 49_437,
+    }
+    assert {
+        (BIZ, "mkl:MarkelVenturesMember", None, f"{BENCH}={CONTRACTS}", 555_042),
+        (BIZ, "us-gaap:AllOtherSegmentsMember", None, f"{BENCH}={CONTRACTS}", 26_390),
+    } <= kept(out)
+    # A yielding figure with no plain twin, on an axis with plain figures, takes no part: Markel
+    # FY2024's `mkl:OtherMember` stated only under the benchmark.
+    out = segment_facts_from(
+        instance(
+            [
+                fact(REV, 1_000),
+                fact(REV, 700, {BIZ: "mkl:InsuranceMember"}),
+                fact(REV, 300, {BIZ: "mkl:MarkelVenturesMember"}),
+                fact(REV, 107, {BIZ: "mkl:OtherMember", BENCH: CONTRACTS}),
+                fact(REV, 193, {BIZ: "mkl:InvestingMember"}),
+            ]
+        ),
+        axes,
+        CONCEPTS,
+    )
+    assert placed(out) == {"mkl:InsuranceMember": 700, "mkl:MarkelVenturesMember": 300}
+    assert (BIZ, "mkl:OtherMember", None, f"{BENCH}={CONTRACTS}", 107) in kept(out)
+    # A cross-tab stated only under the benchmark is summed back by parent BEFORE that rule, or the
+    # parent it adds up to looks unstated: Markel FY2024's product lines inside `mkl:OtherMember`
+    # (97m + 10m) became a synthetic Other of 107m, and the split {MarkelVentures, Investing,
+    # Other} won over Insurance and Reinsurance.
+    out = segment_facts_from(
+        instance(
+            [
+                fact(REV, 1_000),
+                fact(REV, 700, {BIZ: "mkl:InsuranceMember"}),
+                fact(REV, 300, {BIZ: "mkl:MarkelVenturesMember"}),
+                fact(REV, 593, {BIZ: "mkl:InvestingMember"}),
+                fact(REV, 107, {BIZ: "mkl:OtherMember", BENCH: CONTRACTS}),
+                fact(
+                    REV,
+                    97,
+                    {PROD: "mkl:ManagementFeesMember", BIZ: "mkl:OtherMember", BENCH: CONTRACTS},
+                ),
+                fact(
+                    REV, 10, {PROD: "mkl:ServicesMember", BIZ: "mkl:OtherMember", BENCH: CONTRACTS}
+                ),
+            ]
+        ),
+        axes,
+        CONCEPTS,
+    )
+    assert {f.member_code: f.value for f in out if f.axis == BIZ and f.partition_id} == {
+        "mkl:InsuranceMember": 700,
+        "mkl:MarkelVenturesMember": 300,
+    }
+    assert not any(
+        f.axis == BIZ and f.member_code == "mkl:OtherMember" and not f.qualifiers for f in out
+    )
+    # Where an axis and period carry only yielding figures, they are the split (MSC's countries).
+    out = segment_facts_from(
+        instance(
+            [
+                fact(REV, 1_000),
+                fact(REV, 950, {GEO: "country:US", BENCH: CONTRACTS}),
+                fact(REV, 50, {GEO: "country:CA", BENCH: CONTRACTS}),
+            ]
+        ),
+        [*axes, AxisSpec(GEO, "geography", 50)],
+        CONCEPTS,
+    )
+    assert placed(out) == {"country:US": 950, "country:CA": 50}
+    # A split of yielding figures places only itself: Rayonier AM's concentration countries (five,
+    # revenue) once set the axis's split, and its long-lived assets (Canada, France and the US,
+    # reconciling on their own) kept the US alone.
+    lla = "NoncurrentAssets"
+    out = segment_facts_from(
+        instance(
+            [
+                fact(REV, 1_000),
+                *(
+                    fact(REV, v, {GEO: m, BENCH: CONTRACTS})
+                    for m, v in (
+                        ("country:US", 500),
+                        ("country:CN", 200),
+                        ("country:JP", 150),
+                        ("country:KR", 100),
+                        ("x:OtherMember", 50),
+                    )
+                ),
+                fact(lla, 1_907, instant=Q_END),
+                fact(lla, 906, {GEO: "country:CA"}, instant=Q_END),
+                fact(lla, 209, {GEO: "country:FR"}, instant=Q_END),
+                fact(lla, 792, {GEO: "country:US"}, instant=Q_END),
+            ]
+        ),
+        [*axes, AxisSpec(GEO, "geography", 50)],
+        [*CONCEPTS, ConceptSpec("long_lived_assets", lla, 100)],
+    )
+    assert {
+        f.member_code for f in out if f.metric_code == "long_lived_assets" and f.partition_id
+    } == {
+        "country:CA",
+        "country:FR",
+        "country:US",
+    }
+    assert len([f for f in out if f.metric_code == "revenue" and f.partition_id]) == 5
+    # A figure under a qualifier that does not yield is still plain: Trimble's regions are stated
+    # under `ConsolidationItemsAxis` (3,132m gross, against 3,108m consolidated), and a
+    # concentration country beside them broke the split until it was set aside.
+    out = segment_facts_from(
+        instance(
+            [
+                fact(REV, 3_108),
+                fact(REV, 3_132, {CI: OPS}),
+                *(
+                    fact(REV, v, {GEO: m, CI: OPS})
+                    for m, v in (
+                        ("srt:NorthAmericaMember", 1_670),
+                        ("srt:EuropeMember", 873),
+                        ("srt:AsiaPacificMember", 419),
+                        ("x:RestOfWorldMember", 170),
+                    )
+                ),
+                fact(REV, 2, {GEO: "x:OtherThanUsMember", BENCH: CONTRACTS}),
+            ]
+        ),
+        [*axes, AxisSpec(GEO, "geography", 50)],
+        CONCEPTS,
+    )
+    assert {f.member_code: f.value for f in out if f.axis == GEO and f.partition_id} == {
+        "srt:NorthAmericaMember": 1_670,
+        "srt:EuropeMember": 873,
+        "srt:AsiaPacificMember": 419,
+        "x:RestOfWorldMember": 170,
+    }
+    # Where only yielding figures fill an axis and they do not add up, they stay unplaced and keep
+    # their qualifiers: Diodes' two largest customers, under the benchmark on its product axis.
+    out = segment_facts_from(
+        instance(
+            [
+                fact(REV, 1_000),
+                fact(REV, 443, {PROD: "diod:CustomerOneMember", BENCH: CONTRACTS}),
+                fact(REV, 446, {PROD: "diod:CustomerTwoMember", BENCH: CONTRACTS}),
+            ]
+        ),
+        axes,
+        CONCEPTS,
+    )
+    assert {(f.member_code, f.partition_id, f.qualifiers) for f in out if f.axis == PROD} == {
+        ("diod:CustomerOneMember", 0, f"{BENCH}={CONTRACTS}"),
+        ("diod:CustomerTwoMember", 0, f"{BENCH}={CONTRACTS}"),
+    }
+    # A cell sums back to its parent only with cells of its own kind: PTC states Emflaza's US
+    # revenue plainly inside `country:US` and a concentration cell beside it, and the two summed
+    # made a US total no plain figure reconciled to.
+    out = segment_facts_from(
+        instance(
+            [
+                fact(REV, 1_000),
+                fact(REV, 546, {PROD: "ptct:EmflazaMember", GEO: "country:US"}),
+                fact(REV, 300, {PROD: "x:RoyaltyMember", GEO: "country:US", BENCH: CONTRACTS}),
+            ]
+        ),
+        [*axes, AxisSpec(GEO, "geography", 50)],
+        CONCEPTS,
+    )
+    assert {
+        (f.member_code, f.parent_member, f.value)
+        for f in out
+        if f.axis == PROD and f.partition_id and not f.qualifiers
+    } == {("ptct:EmflazaMember", "country:US", 546)}
+    # A qualifier that does not yield keeps document order (Chevron's gross segment revenue).
+    out = segment_facts_from(
+        instance(
+            [
+                fact(REV, 628_193),
+                fact(REV, 581_432, {BENCH: CONTRACTS}),
+                fact(REV, 555_042, {BIZ: "mkl:MarkelVenturesMember", BENCH: CONTRACTS}),
+                fact(REV, 26_390, {BIZ: "us-gaap:AllOtherSegmentsMember", BENCH: CONTRACTS}),
+                fact(REV, 578_756, {BIZ: "mkl:MarkelVenturesMember"}),
+                fact(REV, 49_437, {BIZ: "us-gaap:AllOtherSegmentsMember"}),
+            ]
+        ),
+        [*AXES, AxisSpec(BENCH, "qualifier", 0)],
+        CONCEPTS,
+    )
+    assert placed(out) == {
+        "mkl:MarkelVenturesMember": 555_042,
+        "us-gaap:AllOtherSegmentsMember": 26_390,
+    }
 
 
 def test_three_segment_axes_keep_the_finest_two_and_the_rest_as_qualifiers() -> None:
