@@ -2105,6 +2105,8 @@ class _Match:
     derived: bool = False
     #: Its own label names its metric, so it did not earn the metric by a coincidence of value.
     labelled: bool = False
+    #: How far its members' sum is from its anchor, in the table's own units.
+    gap: int = 0
 
 
 def _read_lines(
@@ -2257,6 +2259,7 @@ def _read_lines(
                 _close(member_sum, anchor.value, sum_slack),
                 derived,
                 labelled_line,
+                round(abs(member_sum - anchor.value) / scale) if scale else 0,
             )
         )
     if not matched:
@@ -2302,13 +2305,20 @@ def _read_lines(
     beaten: list[_Match] = []
     external_label = not vocabulary.spaced
 
-    def rank(m: _Match) -> tuple[bool, bool, bool, bool]:
+    # IN EUROPE, LAST, THE LINE THAT ADDS UP TO THE FILED FIGURE before one that only rounds to it.
+    # Burberry prints `Total segment revenue` (2,395 and 67, £2,462 m) above `Revenue from external
+    # customers` (2,395 and 66, £2,461 m, the tagged revenue): one pound-million is inside the
+    # tolerance, so both reconcile on stated figures and the first, gross of its inter-segment
+    # licensing, was served (the gate, 2026-12-21). Measured in the table's own units, so two
+    # lines that both add up exactly still fall to the table's order.
+    def rank(m: _Match) -> tuple[bool, bool, bool, bool, int]:
         stated = not m.derived
         return (
             m.reconciles,
             stated,
             stated and own(m.anchor, m.metric),
             stated and external_label and m.labelled,
+            -m.gap if stated and vocabulary.spaced else 0,
         )
 
     for m in matched:

@@ -1381,3 +1381,78 @@ def test_a_skipped_table_s_twin_is_skipped() -> None:
         "x:Alpha",
         "x:Beta",
     }
+
+
+def test_the_line_that_adds_up_to_the_filed_figure_beats_one_that_only_rounds_to_it() -> None:
+    """Burberry (FY2025) prints `Total segment revenue`, gross of one pound-million of inter-segment
+    licensing, above `Revenue from external customers`, the tagged £2,461 m. Both are inside the
+    tolerance on stated figures, and the table's order served the gross line (the gate,
+    2026-12-21)."""
+    rows = [["", "Retail/Wholesale", "Licensing", "Total"],
+            ["Total segment revenue", "2395", "67", "2462"],
+            ["Inter-segment revenue", "-", "(1)", "(1)"],
+            ["Revenue from external customers", "2395", "66", "2461"]]  # fmt: skip
+    read = _nordic(_table(rows, before="Operating segments"), _flow("Revenue", 2461e6))
+    assert {f.member_code: f.value for f in read.facts if f.partition_id} == {
+        "x:Retail/Wholesale": 2395e6, "x:Licensing": 66e6}  # fmt: skip
+
+
+def _report_of_blocks(*blocks: tuple[str, str], **tags: float) -> bytes:
+    """A report holding the given (concept, html) note blocks and undimensioned euro figures."""
+    year = "2025-01-01T00:00:00/2026-01-01T00:00:00"
+    facts: dict[str, object] = {}
+    for i, (concept, html) in enumerate(blocks):
+        facts[f"note{i}"] = {
+            "value": html,
+            "dimensions": {"concept": f"ifrs-full:{concept}", "entity": "x", "period": year},
+        }
+    for concept, value in tags.items():
+        facts[concept] = {
+            "value": str(value),
+            "dimensions": {
+                "concept": f"ifrs-full:{concept}",
+                "entity": "x",
+                "period": year,
+                "unit": "iso4217:EUR",
+            },
+        }
+    import json
+
+    return json.dumps({"facts": facts}).encode()
+
+
+REPORTABLE = "DisclosureOfEntitysReportableSegmentsExplanatory"
+OPERATING = "DisclosureOfOperatingSegmentsExplanatory"
+
+
+def test_a_later_block_adds_the_split_the_first_block_does_not_state() -> None:
+    """Husqvarna (2025) files its divisions in its reportable-segments block and its product
+    categories in its operating-segments block. Once the first block placed a split the second was
+    never opened, and the product split was lost (the gate, 2026-12-21)."""
+    divisions = _table([["", "Alpha", "Beta", "Summa"], ["Nettoomsättning", "60", "40", "100"]])
+    products = _table(
+        [["", "Saws", "Mowers", "Summa"], ["Nettoomsättning", "70", "30", "100"]],
+        before="Nettoomsättning per produktkategori",
+    )
+    read = esef.read_report(
+        _report_of_blocks((REPORTABLE, divisions), (OPERATING, products), Revenue=100e6),
+        VOCABULARY,
+    )
+    placed = {(f.axis, f.member_code): f.value for f in read.note.facts if f.partition_id}
+    assert placed == {("esef:segments", "esef:Alpha"): 60e6, ("esef:segments", "esef:Beta"): 40e6,
+                      ("esef:products", "esef:Saws"): 70e6,
+                      ("esef:products", "esef:Mowers"): 30e6}  # fmt: skip
+    assert [t.position for t in read.note.printed] == [0, 1]
+    assert read.block == f"ifrs-full:{REPORTABLE}"
+
+
+def test_a_later_block_restating_the_first_block_s_split_adds_nothing() -> None:
+    """Schneider files the same table in two blocks: read twice, one split would arrive twice."""
+    divisions = _table([["", "Alpha", "Beta", "Total"], ["Revenue", "60", "40", "100"]])
+    read = esef.read_report(
+        _report_of_blocks((REPORTABLE, divisions), (OPERATING, divisions), Revenue=100e6),
+        VOCABULARY,
+    )
+    assert sorted((f.member_code, f.value) for f in read.note.facts if f.partition_id) == [
+        ("esef:Alpha", 60e6), ("esef:Beta", 40e6)]  # fmt: skip
+    assert len(read.note.printed) == 1
