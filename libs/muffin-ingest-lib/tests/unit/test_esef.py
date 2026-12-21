@@ -1337,15 +1337,12 @@ def test_a_cross_tab_restating_the_segments_is_read_the_other_way() -> None:
 def test_a_year_with_a_footnote_glued_on_heads_the_table() -> None:
     """Standard Chartered heads its 2022 tables `20221`: read as a figure, the row was data, the
     segment names beneath it were lost, and only the total column anchored (2026-12-21)."""
-    read = _read(
-        _table(
-            [
-                ["", "20251", "", ""],
-                ["", "Alpha", "Beta", "Total"],
-                ["Chiffre d'affaires", "60", "40", "100"],
-            ]
-        )  # fmt: skip
-    )
+    rows = [
+        ["", "20251", "", ""],
+        ["", "Alpha", "Beta", "Total"],
+        ["Chiffre d'affaires", "60", "40", "100"],
+    ]
+    read = _read(_table(rows))
     assert {f.member_code: f.value for f in read.facts if f.partition_id} == {
         "x:Alpha": 60e6,
         "x:Beta": 40e6,
