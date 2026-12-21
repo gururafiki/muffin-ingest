@@ -1286,7 +1286,7 @@ def test_two_years_under_each_column_group_read_as_one_table_per_year() -> None:
 
 CROSS = replace(
     SPACED,
-    headings=(*SPACED.headings, sn.Heading(r"(?i)produktgrupp", "product")),
+    headings=(*SPACED.headings, sn.Heading(r"(?i)(per|efter) produktgrupp", "product")),
     concepts=(("revenue", r"^Revenue$"),),
 )
 CROSS_AXES = {**AXES, "product": "x:prod"}
@@ -1332,3 +1332,23 @@ def test_a_cross_tab_restating_the_segments_is_read_the_other_way() -> None:
     )  # fmt: skip
     axes_placed = {f.axis for f in _cross(segments + channels).facts if f.partition_id}
     assert axes_placed == {"x:seg"}
+
+
+def test_a_year_with_a_footnote_glued_on_heads_the_table() -> None:
+    """Standard Chartered heads its 2022 tables `20221`: read as a figure, the row was data, the
+    segment names beneath it were lost, and only the total column anchored (2026-12-21)."""
+    read = _read(
+        _table(
+            [
+                ["", "20251", "", ""],
+                ["", "Alpha", "Beta", "Total"],
+                ["Chiffre d'affaires", "60", "40", "100"],
+            ]
+        )  # fmt: skip
+    )
+    assert {f.member_code: f.value for f in read.facts if f.partition_id} == {
+        "x:Alpha": 60e6,
+        "x:Beta": 40e6,
+    }
+    # A figure in a labelled row is a figure.
+    assert not sn._is_year_row(["Chiffre d'affaires", "20251"])

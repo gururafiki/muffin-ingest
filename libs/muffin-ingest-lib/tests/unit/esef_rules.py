@@ -110,7 +110,12 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
         "product",
         35,
     ),
-    ("heading", "(?i)produktgrupp|produktkategori|tuoteryhm", "product", 35),
+    (
+        "heading",
+        "(?i)(per|efter|fördelat på|fordelt på) produkt(grupp|kategori)|tuoteryhmittäin",
+        "product",
+        35,
+    ),
     (
         "heading",
         _any(

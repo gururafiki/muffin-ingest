@@ -134,6 +134,8 @@ class Table:
     #: Which cells repeat another cell, by `colspan` or by `rowspan`. Only the printed table reads
     #: it (`_printed`), so a reading never depends on it.
     spanned: list[list[bool]] | None = None
+    #: The year a part of a two-years-per-group table states (`_year_tables`), else None.
+    year: int | None = None
 
 
 #: Elements that end a word: a block, a line break, a superscript (a footnote marker after a name).
@@ -1012,13 +1014,17 @@ def _is_number_row(row: Sequence[str]) -> bool:
 
 #: A calendar year as a column heading: `2025`.
 _YEAR = re.compile(r"^(19|20)\d\d$")
+#: A year with a footnote digit glued on, in a European header: Standard Chartered heads its 2022
+#: tables `20221` and `20222`.
+_YEAR_NOTE = re.compile(r"^((?:19|20)\d\d)[1-9]$")
 #: A year anywhere in a cell, spaces ignored: `2025/26`, `52 weeks to 27 February 2025`.
 _A_YEAR = re.compile(r"(?<!\d)(19|20)\d\d(?!\d)")
 
 
 def _period_label(text: str) -> bool:
-    """A European header cell naming a period rather than a segment: it holds a year."""
-    return bool(_A_YEAR.search(text.replace(" ", "")))
+    """A European header cell naming a period rather than a segment: it holds a year, alone or
+    with a footnote digit glued on (`20221`)."""
+    return bool(_A_YEAR.search(text.replace(" ", "")) or _YEAR_NOTE.match(text.strip()))
 
 
 def _is_year_row(row: Sequence[str]) -> bool:
@@ -1026,9 +1032,16 @@ def _is_year_row(row: Sequence[str]) -> bool:
     Inditex repeats `2025` over every column, ASML heads `2023 | 2024 | 2025`. Every figure in it
     is a year, and it holds two of them or a name beside one: a data row never does."""
     figures = [c for c in row if number(c) is not None and c not in _NIL]
-    if not figures or not all(_YEAR.match(c.strip()) for c in figures):
+    if not figures:
         return False
-    return len(figures) >= 2 or any(c.strip() and number(c) is None for c in row[1:])
+    if all(_YEAR.match(c.strip()) for c in figures):
+        return len(figures) >= 2 or any(c.strip() and number(c) is None for c in row[1:])
+    # A YEAR WITH A FOOTNOTE GLUED ON (`20221`) reads as a five-digit figure, so the row was data,
+    # the header beneath it was lost, and only the table's total column anchored: Standard
+    # Chartered's 2022 reconciliation items (Underlying, Restructuring, DVA, Other items) were
+    # filed as its segments (2026-12-21). Only in a row whose label cell is empty, and alone:
+    # a data row has a label, and a figure there is a figure.
+    return not row[0].strip() and len(figures) == 1 and bool(_YEAR_NOTE.match(figures[0].strip()))
 
 
 #: A year heading one column of a pair, with any footnote marker after it: Nordea heads each
@@ -1119,9 +1132,24 @@ def _year_tables(table: Table) -> list[Table]:
                 for row in rows[r + 1 :]
             ]
             copies = [*spans, *([False] * len(row) for row in data)]
-            out.append(Table(rows=[*header, *data], before=table.before, copies=copies))
+            out.append(
+                Table(rows=[*header, *data], before=table.before, copies=copies, year=int(year))
+            )
         return out
     return [table]
+
+
+def _of_year(period_ending: str, year: int | None) -> bool:
+    """Whether a fact a year part read belongs to that part's year: its period ends in the year,
+    or in January or February of the next (a retail calendar labels the year it starts in).
+
+    A PART KNOWS ITS YEAR, AND A FIGURE MATCHED BY VALUE DOES NOT. BAE's 2024 `Sales` column adds
+    up to £28,335 m, £1 m from its tagged 2025 revenue (£28,336 m), and the 2024 part filed it as
+    2025 beside the real 2025 revenue: two values for every segment (the gate, 2026-12-20)."""
+    if year is None:
+        return True
+    end = period_ending[:7]
+    return end[:4] == str(year) or (end[:4] == str(year + 1) and end[5:7] in ("01", "02"))
 
 
 def _is_header_row(row: Sequence[str], spaced: bool) -> bool:
@@ -1527,7 +1555,7 @@ def read_note(
             part_facts, part_refused = attempt_one(
                 part, table_kind, scale, hint, by_tag=by_tag, other=other
             )
-            facts += part_facts
+            facts += [f for f in part_facts if _of_year(f.period_ending, part.year)]
             refused = refused or part_refused
         return facts, refused
 
@@ -1582,14 +1610,16 @@ def read_note(
         reading and were a duplicate, and the products and countries were lost (the gate,
         2026-12-20). The other reading is filed as geography where its members are places, as
         products where the table's heading names products, and not at all otherwise: rows that
-        add up to revenue may be a timing or a channel."""
+        add up to revenue may be a timing or a channel. A product heading decides first."""
         alt, _ = attempt(table, table_kind, scale, hint, by_tag=False, other=True)
         if not alt:
             return []
-        if _mostly_places([f for f in alt if f.partition_id], axis_prefix, vocabulary):
-            kind = "geography"
-        elif table_kind == "product":
+        if table_kind == "product":
             kind = "product"
+        elif _places([f for f in alt if f.partition_id], axis_prefix, vocabulary):
+            # One known place is enough, as for a geography table: the vocabulary names few of
+            # Europe's countries in their own languages (`Tyskland`, `Kroatien`).
+            kind = "geography"
         else:
             return []
         if kind not in axes:
@@ -1868,6 +1898,13 @@ def _read_table(
         no_place = not any(_places(core, prefix, vocabulary) for core, _ in pairs)
         if not places and any(core for core, _ in pairs) and no_place:
             return [], True
+        if not places and vocabulary.spaced:
+            # A READING NAMING A PLACE OVER ONE NAMING NONE, in Europe. A Norwegian filer's
+            # geographical markets (Norway, Namibia, Congo, Canada, Ghana) are set down and its
+            # fleets across; three of the five are no name the vocabulary knows, so neither reading
+            # was mostly places, and the fleets, naming more members with a figure, were filed as
+            # geography (the gate, 2026-12-20).
+            places = [p for p in pairs if p[0] and _places(p[0], prefix, vocabulary)]
         pairs = places or pairs
 
     # The reading naming the most members; the first of equals, as columns are read first.
