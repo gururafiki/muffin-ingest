@@ -272,15 +272,26 @@ def test_a_row_label_s_numbering_is_not_part_of_the_label() -> None:
 
 def test_a_table_of_places_is_geography_whatever_its_heading_says() -> None:
     """Bank of China prints its geographic segments under `八 分部报告`, the heading its business
-    segments share. Read as business, 境内 and 中国香港澳门台湾 would be business lines."""
+    segments share. Beside its business table, 境内 and 中国香港澳门台湾 are not business lines."""
     vocabulary = rules.vocabulary()
-    places = synthetic("八、分部报告", "2025年", ("境内", "中国香港澳门台湾", "其他国家和地区"))
-    assert cn_note.read_page_lines([(0, places)], FY, vocabulary).facts == []
-    regions = synthetic("九、分部报告", "2025年", ("长三角地区", "粤港澳大湾区", "附属机构"))
-    assert cn_note.read_page_lines([(0, regions)], FY, vocabulary).facts == []
+    business = synthetic("八、分部报告", "2025年", ("公司金融业务", "个人金融业务", "资金业务"))
+    places = synthetic("八、分部报告(续)", "2025年", ("境内", "中国香港澳门台湾", "其他国家和地区"))
+    read_ = cn_note.read_page_lines([(0, business), (1, places)], FY, vocabulary)
+    assert split(read_, "revenue", FY) == {"公司金融业务": 60, "个人金融业务": 30, "资金业务": 10}
+    assert read_.pages == [1]
     one_place = synthetic("八、分部报告", "2025年", ("公司金融业务", "个人金融业务", "海外业务"))
     read_ = cn_note.read_page_lines([(0, one_place)], FY, vocabulary)
     assert set(split(read_, "revenue", FY)) == {"公司金融业务", "个人金融业务", "海外业务"}
+
+
+def test_a_bank_managed_by_region_files_its_regions_as_its_operating_segments() -> None:
+    """Hua Xia, Qilu and most city banks manage by region, and their note states no business split.
+    The user's decision (2026-12-20): such a split is filed on the operating-segment axis, as the
+    note files it."""
+    regions = synthetic("九、分部报告", "2025年", ("长三角地区", "粤港澳大湾区", "附属机构"))
+    read_ = cn_note.read_page_lines([(0, regions)], FY, rules.vocabulary())
+    assert split(read_, "revenue", FY) == {"长三角地区": 60, "粤港澳大湾区": 30, "附属机构": 10}
+    assert {f.axis for f in read_.facts} == {cn_note.NOTE_AXIS}
 
 
 def test_unallocated_is_a_member_when_it_carries_revenue() -> None:
@@ -395,6 +406,9 @@ def test_a_year_under_each_segment_splits_its_column_and_the_newest_is_read() ->
         ("(1)经营分部", True),
         ("九、分部报告-续", True),
         ("1.经营分部(续)", True),
+        ("2.分部报告的财务信息", True),
+        ("(2)报告分部的财务信息", True),
+        ("3、地区经营分部", True),
         ("本集团管理层监控各经营分部的经营成果", False),
         ("经营分部信息概要", False),
     ],
@@ -447,3 +461,202 @@ def test_a_label_drawn_off_its_figures_baseline_is_still_their_row() -> None:
     # Through the banding, as a real page goes: the lines are what is under test.
     result = cn_note.read_page_lines([(0, cn_note._lines(items))], FY, rules.vocabulary())
     assert split(result, "revenue", FY) == {"甲业务": 60, "乙业务": 30, "丙业务": 10}
+
+
+# ── Bank notes, 2026-12-20: each fixture is a shape a bank's note was refused for ─────────────
+
+
+def bank_page(*before: list[cn_note.Item], header_y: float = 680) -> Lines:
+    """A note heading, the given lines, then a three-segment table: revenue 60/30/10 of 100."""
+    return [
+        line(760, ("分部信息", 90)),
+        *before,
+        line(header_y, ("公司业务", 220), ("个人业务", 300), ("资金业务", 380), ("合计", 460)),
+        line(header_y - 20, ("营业收入", 90), ("60", 230), ("30", 310), ("10", 390), ("100", 465)),
+    ]
+
+
+EXPECTED = {"公司业务": 60, "个人业务": 30, "资金业务": 10}
+
+
+def test_a_unit_the_notes_present_their_figures_in_is_their_unit() -> None:
+    """China Construction Bank states `(除特别注明外,以人民币百万元列示)` and no `单位`."""
+    page = bank_page(
+        line(740, ("(除特别注明外,以人民币百万元列示)", 90)), line(700, ("2025年", 300))
+    )
+    assert (
+        split(cn_note.read_page_lines([(0, page)], FY, rules.vocabulary()), "revenue", FY)
+        == EXPECTED
+    )
+
+
+def test_the_notes_running_unit_overrides_a_unit_carried_from_far_before() -> None:
+    """Bank of Suzhou's note pages carry `2025年度 人民币元` in their running header; the `百万元`
+    an MD&A table stated 175 pages earlier made its figures a millionfold too large."""
+    mdna = [line(780, ("金额单位:人民币百万元", 90))]
+    page = [
+        line(790, ("财务报表附注(续)", 90), ("2025年度", 300), ("人民币元", 400)),
+        *bank_page(line(700, ("2025年", 300)))[:2],
+        line(680, ("公司业务", 220), ("个人业务", 300), ("资金业务", 380), ("合计", 460)),
+        line(660, ("营业收入", 90), ("60,000,000", 190), ("30,000,000", 270), ("10,000,000", 350),
+             ("100,000,000", 415)),
+    ]  # fmt: skip
+    result = cn_note.read_page_lines([(0, mdna), (175, page)], FY, rules.vocabulary())
+    assert split(result, "revenue", FY) == EXPECTED
+
+
+def test_a_unit_caption_over_the_header_is_no_part_of_a_column_name() -> None:
+    """Agricultural Bank sets its unit right of the row labels, directly above the header."""
+    page = bank_page(
+        line(720, ("2025年", 300)), line(700, ("(除另有注明外,金额单位均为人民币百万元)", 220))
+    )
+    assert (
+        split(cn_note.read_page_lines([(0, page)], FY, rules.vocabulary()), "revenue", FY)
+        == EXPECTED
+    )
+
+
+def test_a_year_in_the_label_column_of_the_header_names_the_table_s_year() -> None:
+    """Hua Xia sets `2024 年度` left of its segment names, on the header's own line."""
+    page = [
+        line(780, ("金额单位:人民币百万元", 90)),
+        line(760, ("分部信息", 90)),
+        line(680, ("2024", 90), ("年度", 120), ("公司业务", 220), ("个人业务", 300),
+             ("资金业务", 380), ("合计", 460)),
+        line(660, ("营业收入", 90), ("60", 230), ("30", 310), ("10", 390), ("100", 465)),
+    ]  # fmt: skip
+    result = cn_note.read_page_lines([(0, page)], FY, rules.vocabulary())
+    assert split(result, "revenue", "2024-12-31") == EXPECTED
+    assert split(result, "revenue", FY) == {}
+
+
+def test_a_letter_spaced_total_is_one_column() -> None:
+    """Bank of Changsha draws `合` and `计` 9 pt apart over 9 pt glyphs: read apart, its total
+    column was no total and the table was never seen."""
+    joined = cn_note._joined(
+        [item("项", 91.3, 100.3), item("目", 109.3, 118.3), item("其他", 403.4, 421.4),
+         item("合", 464.8, 473.8), item("计", 482.8, 491.8)]
+    )  # fmt: skip
+    assert [i.s for i in joined] == ["项目", "其他", "合计"]
+    # A word set beside a single character is no letter-spaced word.
+    apart = cn_note._joined([item("其他", 403.4, 421.4), item("计", 425.0, 434.0)])
+    assert [i.s for i in apart] == ["其他", "计"]
+
+
+@pytest.mark.parametrize(
+    ("named", "year"),
+    [("(1)本期数", 2025), ("(2)上年同期数", 2024), ("本年数", 2025), ("上期金额", 2024)],
+)
+def test_a_table_named_by_its_period_covers_the_report_s_year_or_the_one_before(
+    named: str, year: int
+) -> None:
+    """Bank of Changsha heads its tables `(1) 本期数` and `(2) 上年同期数`, and names no year."""
+    page = bank_page(line(740, ("单位:人民币百万元", 90)), line(700, (named, 110)))
+    result = cn_note.read_page_lines([(0, page)], FY, rules.vocabulary())
+    assert split(result, "revenue", f"{year}-12-31") == EXPECTED
+    assert cn_note._period(["本期发生额说明见附注"], FY) is None, "a sentence names no period"
+
+
+def test_a_rule_between_rows_is_no_row_label() -> None:
+    """Bank of Shanghai draws `------` between a table's sections; read as a label it ran into the
+    next row's (`------营业收入合计`), and no row of the table named a metric."""
+    page = bank_page(line(740, ("单位:人民币百万元", 90)), line(700, ("2025年度", 300)))
+    interest = line(660, ("利息净收入", 90), ("50", 230), ("20", 310), ("5", 390), ("75", 465))
+    revenue = line(620, ("营业收入", 90), ("60", 230), ("30", 310), ("10", 390), ("100", 465))
+    page = [*page[:-1], line(670, ("-" * 30, 90)), interest, line(640, ("-" * 30, 90)), revenue]
+    assert (
+        split(cn_note.read_page_lines([(0, page)], FY, rules.vocabulary()), "revenue", FY)
+        == EXPECTED
+    )
+
+
+def test_a_table_run_onto_the_next_page_under_its_repeated_header_keeps_its_year() -> None:
+    """Bank of Changsha's prior-year table opens page 218 with its header repeated and no year."""
+    first = bank_page(line(740, ("单位:人民币百万元", 90)), line(700, ("(2)上年同期数", 110)))
+    rest = [
+        line(780, ("公司业务", 220), ("个人业务", 300), ("资金业务", 380), ("合计", 460)),
+        line(760, ("营业利润", 90), ("6", 230), ("3", 310), ("1", 390), ("10", 465)),
+    ]
+    result = cn_note.read_page_lines([(0, first), (1, rest)], FY, rules.vocabulary())
+    assert set(split(result, "operating_income", "2024-12-31")) == set(EXPECTED)
+    assert split(result, "operating_income", FY) == {}
+
+
+def test_one_table_naming_no_year_states_the_report_s_and_two_state_neither() -> None:
+    """Changshu Rural Commercial Bank prints one table under `2、分部信息` with only its unit above
+    it. Where a note holds two such tables, which is which cannot be told."""
+    one = [
+        line(780, ("2、分部信息", 90)),
+        *bank_page(line(740, ("单位:百万元币种:人民币", 90)))[1:],
+    ]
+    result = cn_note.read_page_lines([(0, one)], FY, rules.vocabulary())
+    assert split(result, "revenue", FY) == EXPECTED
+    result = cn_note.read_page_lines([(0, one), (1, one)], FY, rules.vocabulary())
+    assert result.facts == [] and result.no_year == 2
+
+
+def test_a_unit_stated_once_before_the_note_is_the_notes_unit() -> None:
+    """Bank of Jiangsu states its unit for all the notes once, and never on the note's pages."""
+    texts = {3: "(除特别注明外,金额单位为人民币千元)", 8: "其他内容", 9: "分部报告"}
+    assert cn_note.unit_before(lambda i: texts.get(i, ""), 10) == 1e3
+    texts[8] = "(除另有注明外,金额单位:港币百万元)"
+    assert cn_note.unit_before(lambda i: texts.get(i, ""), 10) is None
+    # A per-share label's unit is that figure's, not the notes' (Ping An).
+    texts[8] = "(除特别注明外,金额单位为人民币百万元) 基本每股收益(人民币元) 5.54"
+    assert cn_note.unit_before(lambda i: texts.get(i, ""), 10) == 1e6
+    # A table's own unit is not the notes' (Guosheng): the notes-wide statement further back is.
+    texts[8] = "单位:万元 项目 期末账面价值"
+    assert cn_note.unit_before(lambda i: texts.get(i, ""), 10) == 1e3
+
+
+def _bank_page(*rows: tuple[str, str, str, str, str]) -> Lines:
+    return [
+        line(780, ("金额单位为人民币百万元", 90)),
+        line(740, ("八、分部报告", 90)),
+        line(700, ("2025年度", 300)),
+        line(680, ("公司银行业务", 220), ("个人银行业务", 300), ("资金业务", 380), ("合计", 460)),
+        *(
+            line(660 - 20 * i, (label, 90), (a, 230), (b, 310), (c, 390), (t, 465))
+            for i, (label, a, b, c, t) in enumerate(rows)
+        ),
+    ]
+
+
+def test_a_bank_s_segment_revenue_printed_as_components_is_summed_and_marked_computed() -> None:
+    """Agricultural Bank, Postal Savings and Bank of Chongqing print net interest, net fees and
+    investment income by segment and no 营业收入 row. The user's decision (2026-12-20): sum them,
+    mark the sum computed, and keep it only where it reconciles (stage 2,
+    `cninfo.keep_computed_revenue`). A `/(支出)` naming the sign is no part of the line's name, and
+    the other word order (`净利息收入`, 9900006641) is the same line."""
+    page = _bank_page(
+        ("利息净收入/(支出)", "40", "20", "5", "65"),
+        ("净手续费及佣金收入", "10", "8", "2", "20"),
+        ("投资收益", "5", "2", "8", "15"),
+    )
+    result = cn_note.read_page_lines([(0, page)], FY, rules.vocabulary())
+    assert split(result, "revenue", FY) == {"公司银行业务": 55, "个人银行业务": 30, "资金业务": 15}
+    assert {f.computed for f in result.facts if f.metric_code == "revenue"} == {True}
+    # Without net fee income it is no bank's revenue in parts, and nothing is summed.
+    page = _bank_page(("利息净收入", "40", "20", "5", "65"), ("投资收益", "5", "2", "8", "15"),
+                      ("其他收益", "1", "1", "1", "3"))  # fmt: skip
+    result = cn_note.read_page_lines([(0, page)], FY, rules.vocabulary())
+    assert split(result, "revenue", FY) == {}
+
+
+def test_a_lone_year_under_the_header_names_the_table_s_year() -> None:
+    """Agricultural Bank prints `2024年` on the line under its segment names, and read as a label it
+    ran into the first row while the report's year dated the table 2025 (2026-12-20)."""
+    page = [
+        line(780, ("金额单位为人民币百万元", 90)),
+        line(740, ("八、分部报告", 90)),
+        line(680, ("公司银行业务", 220), ("个人银行业务", 300), ("资金业务", 380), ("合计", 460)),
+        line(668, ("2024年", 300)),
+        line(650, ("营业收入", 90), ("60", 230), ("30", 310), ("10", 390), ("100", 465)),
+    ]
+    result = cn_note.read_page_lines([(0, page)], FY, rules.vocabulary())
+    assert split(result, "revenue", "2024-12-31") == {
+        "公司银行业务": 60,
+        "个人银行业务": 30,
+        "资金业务": 10,
+    }
+    assert split(result, "revenue", FY) == {}

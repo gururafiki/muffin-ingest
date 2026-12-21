@@ -138,6 +138,10 @@ class SegmentFact:
     reconciled_to: float | None
     partition_id: int
     qualifiers: str = ""
+    #: A figure the reader COMPUTED from figures the filing prints rather than read as printed: a
+    #: Chinese bank's segment revenue summed from the components its note lists (the user's
+    #: decision, 2026-12-20). Its provider is still the filing's; the parts stay printed.
+    computed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1548,6 +1552,7 @@ SEGMENT_UPDATE = (
     "reconciled_to",
     "accession_number",
     "source_code",
+    "computed",
     "as_of",
 )
 SEGMENT_COMPARE = SEGMENT_UPDATE[:-1]
@@ -1622,6 +1627,7 @@ def segment_rows(
                 "source_code": source,
                 "as_of": as_of,
                 "qualifiers": f.qualifiers,
+                "computed": f.computed,
             }
         )
         stats["placed" if f.partition_id > 0 else "unplaced"] += 1

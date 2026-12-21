@@ -517,6 +517,9 @@ def cninfo_segment(
                         )
                     else:
                         facts, rescaled = cn.rescale_misstated_units(result.facts, revenue)
+                        facts, computed_dropped = cn.keep_computed_revenue(facts, revenue)
+                        stats["computed_dropped"] += computed_dropped
+                        stats["computed_kept"] += sum(f.computed for f in facts)
                         outcome = "read"
                         stats["no_table"] += not facts
                         stats["read_note"] += bool(facts) and result.form == "note"
@@ -569,6 +572,8 @@ def cninfo_segment(
                 "no_table",
                 "read_note",
                 "units_rescaled",
+                "computed_kept",
+                "computed_dropped",
                 "rows",
                 "changed",
                 "kept_by_newer",
