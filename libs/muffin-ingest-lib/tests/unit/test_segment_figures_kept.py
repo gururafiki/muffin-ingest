@@ -394,6 +394,23 @@ def test_a_plain_figure_takes_the_split_before_a_qualified_one_stated_first() ->
         "srt:AsiaPacificMember": 419,
         "x:RestOfWorldMember": 170,
     }
+    # Where only yielding figures fill an axis and they do not add up, they stay unplaced and keep
+    # their qualifiers: Diodes' two largest customers, under the benchmark on its product axis.
+    out = segment_facts_from(
+        instance(
+            [
+                fact(REV, 1_000),
+                fact(REV, 443, {PROD: "diod:CustomerOneMember", BENCH: CONTRACTS}),
+                fact(REV, 446, {PROD: "diod:CustomerTwoMember", BENCH: CONTRACTS}),
+            ]
+        ),
+        axes,
+        CONCEPTS,
+    )
+    assert {(f.member_code, f.partition_id, f.qualifiers) for f in out if f.axis == PROD} == {
+        ("diod:CustomerOneMember", 0, f"{BENCH}={CONTRACTS}"),
+        ("diod:CustomerTwoMember", 0, f"{BENCH}={CONTRACTS}"),
+    }
     # A cell sums back to its parent only with cells of its own kind: PTC states Emflaza's US
     # revenue plainly inside `country:US` and a concentration cell beside it, and the two summed
     # made a US total no plain figure reconciled to.

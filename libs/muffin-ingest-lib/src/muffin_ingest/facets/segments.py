@@ -962,6 +962,11 @@ def segment_facts_from(
                     parent_member=c.parent_member,
                     reconciled_to=own if partition_id > 0 else None,
                     partition_id=partition_id,
+                    # A YIELDING FIGURE LEFT UNPLACED KEEPS ITS QUALIFIERS: Diodes states only two
+                    # customers under the concentration benchmark on its product axis, and stored
+                    # plain they read as two product lines (the gate, 2026-12-21). Placed, they are
+                    # the split and are served as one (MSC's countries).
+                    qualifiers=c.rest if partition_id == 0 and yields(c.rest) else "",
                 )
             )
     # ONE ROW PER KEY. A kept figure never shares a placed one's key (it is qualified, or on an axis
