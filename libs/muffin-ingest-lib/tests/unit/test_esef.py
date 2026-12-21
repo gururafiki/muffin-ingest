@@ -1330,5 +1330,5 @@ def test_a_cross_tab_restating_the_segments_is_read_the_other_way() -> None:
          ["Stores", "25", "25", "50"],
          ["Total", "60", "40", "100"]],
     )  # fmt: skip
-    placed = {f.axis for f in _cross(segments + channels).facts if f.partition_id}
-    assert placed == {"x:seg"}
+    axes_placed = {f.axis for f in _cross(segments + channels).facts if f.partition_id}
+    assert axes_placed == {"x:seg"}
