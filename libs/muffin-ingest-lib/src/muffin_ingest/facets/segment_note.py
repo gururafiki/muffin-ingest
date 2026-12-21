@@ -1469,14 +1469,20 @@ def read_note(
     later: list[tuple[Table, str, float | None, str | None, int]] = []
 
     def attempt_one(
-        table: Table, table_kind: str, scale: float | None, hint: str | None, *, by_tag: bool
+        table: Table,
+        table_kind: str,
+        scale: float | None,
+        hint: str | None,
+        *,
+        by_tag: bool,
+        other: bool = False,
     ) -> tuple[list[SegmentFact], bool]:
         """The table's facts, and whether a geography reading was refused for no place."""
         refused = False
         if scale is not None:
             facts, refused = _read_table(table, anchors, vocabulary, scale, table_kind, hint,
                                          axis=axes[table_kind], prefix=axis_prefix,
-                                         by_tag=by_tag)  # fmt: skip
+                                         by_tag=by_tag, other=other)  # fmt: skip
             if fallback and not _learns(facts):
                 # A SPLIT THAT ADDS UP TO THE FILING'S OWN SEGMENT TOTAL, where no consolidated
                 # figure matches it: a bank's gross profit by business group (SMFG, Resona), or
@@ -1486,7 +1492,7 @@ def read_note(
                 # so Musashino's depreciation keeps the consolidated figure it matched.
                 again, refused_again = _read_table(
                     table, [*anchors, *fallback], vocabulary, scale, table_kind, hint,
-                    axis=axes[table_kind], prefix=axis_prefix, by_tag=by_tag,
+                    axis=axes[table_kind], prefix=axis_prefix, by_tag=by_tag, other=other,
                 )  # fmt: skip
                 if _learns(again):
                     facts, refused = again, refused_again
@@ -1494,7 +1500,7 @@ def read_note(
         for candidate in _INFERRED_SCALES:
             facts, no_places = _read_table(
                 table, anchors, vocabulary, candidate, table_kind, hint,
-                axis=axes[table_kind], prefix=axis_prefix, by_tag=by_tag,
+                axis=axes[table_kind], prefix=axis_prefix, by_tag=by_tag, other=other,
             )  # fmt: skip
             refused = refused or no_places
             if any(f.partition_id for f in facts):
@@ -1502,17 +1508,25 @@ def read_note(
         return [], refused
 
     def attempt(
-        table: Table, table_kind: str, scale: float | None, hint: str | None, *, by_tag: bool
+        table: Table,
+        table_kind: str,
+        scale: float | None,
+        hint: str | None,
+        *,
+        by_tag: bool,
+        other: bool = False,
     ) -> tuple[list[SegmentFact], bool]:
         """`attempt_one` over each year of a table that sets two years per column group
         (`_year_tables`, Europe only)."""
         parts = _year_tables(table) if vocabulary.spaced else [table]
         if len(parts) == 1:
-            return attempt_one(table, table_kind, scale, hint, by_tag=by_tag)
+            return attempt_one(table, table_kind, scale, hint, by_tag=by_tag, other=other)
         facts: list[SegmentFact] = []
         refused = False
         for part in parts:
-            part_facts, part_refused = attempt_one(part, table_kind, scale, hint, by_tag=by_tag)
+            part_facts, part_refused = attempt_one(
+                part, table_kind, scale, hint, by_tag=by_tag, other=other
+            )
             facts += part_facts
             refused = refused or part_refused
         return facts, refused
@@ -1537,6 +1551,50 @@ def read_note(
         kept = [f for f in facts if key(f) not in placed]
         placed.update(key(f) for f in kept if f.partition_id)
         return kept
+
+    seen_splits: dict[tuple[str, str, str], set[frozenset[str]]] = {}
+
+    def splits_of(facts: Sequence[SegmentFact]) -> dict[tuple[str, str, str], frozenset[str]]:
+        groups: dict[tuple[str, str, str], set[str]] = {}
+        for f in facts:
+            if f.partition_id and f.parent_member is None:
+                key = (f.metric_code, f.period_type, f.period_ending)
+                groups.setdefault(key, set()).add(f.member_code)
+        return {k: frozenset(v) for k, v in groups.items()}
+
+    def restates(facts: Sequence[SegmentFact]) -> bool:
+        """Every split the reading places has the members of one already placed for its metric
+        and period, on whatever axis."""
+        splits = splits_of(facts)
+        return bool(splits) and all(m in seen_splits.get(k, set()) for k, m in splits.items())
+
+    def remember(facts: Sequence[SegmentFact]) -> None:
+        for k, m in splits_of(facts).items():
+            seen_splits.setdefault(k, set()).add(m)
+
+    def other_way(
+        table: Table, table_kind: str, scale: float | None, hint: str | None
+    ) -> list[SegmentFact]:
+        """A CROSS-TAB READ THE OTHER WAY, where its chosen reading only restates a split already
+        placed (`restates`, Europe). ASSA ABLOY sets its product groups down and its divisions
+        across (`Försäljning per produktgrupp`), and a Swedish filer its countries down and its two
+        segments across: once each year read on its own (`_year_tables`), the divisions won the
+        reading and were a duplicate, and the products and countries were lost (the gate,
+        2026-12-20). The other reading is filed as geography where its members are places, as
+        products where the table's heading names products, and not at all otherwise: rows that
+        add up to revenue may be a timing or a channel."""
+        alt, _ = attempt(table, table_kind, scale, hint, by_tag=False, other=True)
+        if not alt:
+            return []
+        if _mostly_places([f for f in alt if f.partition_id], axis_prefix, vocabulary):
+            kind = "geography"
+        elif table_kind == "product":
+            kind = "product"
+        else:
+            return []
+        if kind not in axes:
+            return []
+        return [replace(f, axis=axes[kind]) for f in alt]
 
     found = tables(html, inline=vocabulary.spaced)
     previous: tuple[str | None, str | None, set[str]] = (None, None, set())
@@ -1639,7 +1697,10 @@ def read_note(
             record("no_kind", None, scale)
             continue
         stated = bool(facts)
+        if vocabulary.spaced and restates(facts):
+            facts = other_way(table, table_kind, scale, hint)
         facts = keep(facts)
+        remember(facts)
         if facts:
             out.read += 1
             out.facts += facts
@@ -1657,6 +1718,7 @@ def read_note(
     for table, table_kind, scale, hint, at in later:
         facts, _ = attempt(table, table_kind, scale, hint, by_tag=True)
         facts = keep(facts)
+        remember(facts)
         if facts:
             out.read += 1
             out.no_anchor -= 1
@@ -1764,9 +1826,12 @@ def _read_table(
     prefix: str,
     to_rounding: bool = False,
     by_tag: bool = False,
+    other: bool = False,
 ) -> tuple[list[SegmentFact], bool]:
     """The table's split, and whether a geography table was refused because no reading of it is
-    of places. `by_tag` lets a line take its total from a tagged figure (`_total_by_tag`)."""
+    of places. `by_tag` lets a line take its total from a tagged figure (`_total_by_tag`).
+    `other` returns the reading NOT chosen, where it places a split too (a cross-tab, read the
+    other way by `read_note` when the chosen reading only restates a split already placed)."""
     by_column, by_row = _lines(table, vocabulary)
     # A READING'S KEPT FIGURES NEVER VOTE (2026-12-12): the adjustments and unmatched lines kept
     # beside a split outnumbered E00250's product lines and turned its table the other way. Which
@@ -1827,6 +1892,11 @@ def _read_table(
         return named, len({f.member_code for f in p[0] if f.value})
 
     core, kept = max(pairs, key=votes, default=([], []))
+    if other:
+        rest = [p for p in pairs if p[0] is not core and any(f.partition_id for f in p[0])]
+        if not rest:
+            return [], False
+        core, kept = rest[0]
     return [*core, *kept] if core else [], False
 
 

@@ -1282,3 +1282,53 @@ def test_two_years_under_each_column_group_read_as_one_table_per_year() -> None:
         sn.Table(rows=[["", "2023", "2024", "2025"], ["Europe", "1", "2", "3"]])
     )
     assert len(whole) == 1
+
+
+CROSS = replace(
+    SPACED,
+    headings=(*SPACED.headings, sn.Heading(r"(?i)produktgrupp", "product")),
+    concepts=(("revenue", r"^Revenue$"),),
+)
+CROSS_AXES = {**AXES, "product": "x:prod"}
+
+
+def _cross(html: str) -> sn.NoteRead:
+    return sn.read_note(html, ANCHORS, CROSS, axis_prefix="x:", axes=CROSS_AXES,
+                        detect_numbers=True, infer_scale=True)  # fmt: skip
+
+
+def test_a_cross_tab_restating_the_segments_is_read_the_other_way() -> None:
+    """ASSA ABLOY sets its product groups down and its divisions across (`Försäljning per
+    produktgrupp`). Read as its divisions, the table restates the segment table before it and was
+    lost as a duplicate; read the other way it is the product split. Countries down are geography,
+    and rows that are neither stay unread (2026-12-20)."""
+    segments = _table([["", "Alpha", "Beta", "Total"], ["Chiffre d'affaires", "60", "40", "100"]])
+    products = _table(
+        [["", "Alpha", "Beta", "Total"],
+         ["Locks", "35", "15", "50"],
+         ["Doors", "25", "25", "50"],
+         ["Total", "60", "40", "100"]],
+        before="Försäljning per produktgrupp",
+    )  # fmt: skip
+    read = _cross(segments + products)
+    by_axis: dict[str, set[str]] = defaultdict(set)
+    for f in read.facts:
+        if f.partition_id:
+            by_axis[f.axis].add(f.member_code)
+    assert by_axis == {"x:seg": {"x:Alpha", "x:Beta"}, "x:prod": {"x:Locks", "x:Doors"}}
+    countries = _table(
+        [["", "Alpha", "Beta", "Total"],
+         ["France", "35", "15", "50"],
+         ["Europe", "25", "25", "50"],
+         ["Total", "60", "40", "100"]],
+    )  # fmt: skip
+    placed = {(f.axis, f.member_code) for f in _cross(segments + countries).facts if f.partition_id}
+    assert ("x:geo", "x:France") in placed and ("x:geo", "x:Europe") in placed
+    channels = _table(
+        [["", "Alpha", "Beta", "Total"],
+         ["Online", "35", "15", "50"],
+         ["Stores", "25", "25", "50"],
+         ["Total", "60", "40", "100"]],
+    )  # fmt: skip
+    placed = {f.axis for f in _cross(segments + channels).facts if f.partition_id}
+    assert placed == {"x:seg"}
