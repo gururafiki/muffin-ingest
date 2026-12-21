@@ -1039,9 +1039,10 @@ def _is_year_row(row: Sequence[str]) -> bool:
     # A YEAR WITH A FOOTNOTE GLUED ON (`20221`) reads as a five-digit figure, so the row was data,
     # the header beneath it was lost, and only the table's total column anchored: Standard
     # Chartered's 2022 reconciliation items (Underlying, Restructuring, DVA, Other items) were
-    # filed as its segments (2026-12-21). Only in a row whose label cell is empty, and alone:
-    # a data row has a label, and a figure there is a figure.
-    return not row[0].strip() and len(figures) == 1 and bool(_YEAR_NOTE.match(figures[0].strip()))
+    # filed as its segments (2026-12-21). Only in a row whose label cell is empty, holding that one
+    # value (a span repeats it over every column): a data row has a label.
+    distinct = {c.strip() for c in figures}
+    return not row[0].strip() and len(distinct) == 1 and bool(_YEAR_NOTE.match(distinct.pop()))
 
 
 #: A year heading one column of a pair, with any footnote marker after it: Nordea heads each

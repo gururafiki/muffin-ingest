@@ -1338,7 +1338,7 @@ def test_a_year_with_a_footnote_glued_on_heads_the_table() -> None:
     """Standard Chartered heads its 2022 tables `20221`: read as a figure, the row was data, the
     segment names beneath it were lost, and only the total column anchored (2026-12-21)."""
     rows = [
-        ["", "20251", "", ""],
+        ["", "20251", "20251", "20251"],
         ["", "Alpha", "Beta", "Total"],
         ["Chiffre d'affaires", "60", "40", "100"],
     ]
