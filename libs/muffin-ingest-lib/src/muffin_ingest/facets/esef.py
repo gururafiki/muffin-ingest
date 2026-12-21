@@ -23,7 +23,7 @@ import datetime as dt
 import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from muffin_ingest.facets import positioned, segments
@@ -52,6 +52,12 @@ class Vocabulary:
     blocks: tuple[str, ...]
     axes: Mapping[str, str]
     parser_version: int
+    #: The note vocabulary for a BANK's report (`bank_concept` rules first), and the concepts whose
+    #: presence makes a report a bank's (`bank_signal`). `RevenueAndOperatingIncome` is DNB's total
+    #: income and SCA's and De'Longhi's revenue; only DNB tags its net interest income
+    #: (`InterestRevenueExpense`) and net fee income, measured over seven reports 2026-12-20.
+    bank_note: sn.NoteVocabulary | None = None
+    bank_signals: tuple[str, ...] = ()
 
 
 def build_vocabulary(
@@ -71,17 +77,27 @@ def build_vocabulary(
         if kind in axis_by_kind:
             raise ValueError(f"two {REGULATOR} axes of kind {kind}: {axis_by_kind[kind]}, {axis}")
         axis_by_kind[kind] = axis
+    note = sn.NoteVocabulary(
+        headings=tuple(sn.Heading(p, r) for p, r in by_rule["heading"]),
+        labels=tuple(sn.Label(p, r) for p, r in by_rule["label"]),
+        members=tuple(sn.Heading(p, r) for p, r in by_rule.get("member", [])),
+        concepts=tuple((r, p) for p, r in by_rule.get("concept", [])),
+        spaced=True,
+        concept_decides=True,
+    )
+    bank_concepts = tuple((r, p) for p, r in by_rule.get("bank_concept", []))
+    signals = tuple(p for p, _ in by_rule.get("bank_signal", []))
     return Vocabulary(
-        note=sn.NoteVocabulary(
-            headings=tuple(sn.Heading(p, r) for p, r in by_rule["heading"]),
-            labels=tuple(sn.Label(p, r) for p, r in by_rule["label"]),
-            members=tuple(sn.Heading(p, r) for p, r in by_rule.get("member", [])),
-            concepts=tuple((r, p) for p, r in by_rule.get("concept", [])),
-            spaced=True,
-        ),
+        note=note,
         blocks=tuple(p for p, _ in by_rule["block"]),
         axes=axis_by_kind,
         parser_version=parser_version,
+        bank_note=(
+            replace(note, concepts=bank_concepts + note.concepts)
+            if bank_concepts and signals
+            else None
+        ),
+        bank_signals=signals,
     )
 
 
@@ -167,13 +183,32 @@ def load(body: bytes) -> Mapping[str, Mapping[str, Any]]:
     return facts if isinstance(facts, dict) else {}
 
 
+def is_bank(anchors: Sequence[sn.Anchor], signals: Sequence[str]) -> bool:
+    """Whether the report states a bank's figures: a non-zero undimensioned fact under a
+    `bank_signal` concept."""
+    return any(a.value and any(re.search(p, a.local_name) for p in signals) for a in anchors)
+
+
 def read_report(body: bytes, vocabulary: Vocabulary) -> ReportRead:
     """A report's segment note read against its own figures: the first of its blocks, in the
-    vocabulary's order, that places a split. Schneider files two blocks holding the same table,
-    and reading both would union one split twice."""
+    vocabulary's order, that places a split, and from each later block the splits it alone states.
+
+    A LATER BLOCK ADDS ONLY WHAT IS NEW, keyed as one note keeps its first table's split
+    (`segment_note.read_note`): Schneider files two blocks holding the same table, and reading both
+    would union one split twice. Husqvarna's reportable-segments block holds its divisions and its
+    operating-segments block its product categories; once the first block read, the second was
+    never opened and the product split was lost (the gate, 2026-12-21). A later block's tables are
+    printed only when it adds a split, filed under the first block's concept (`ReportRead.block`
+    names one block per filing)."""
     facts = load(body)
     anchors = anchors_of(facts)
+    note_vocabulary = (
+        vocabulary.bank_note
+        if vocabulary.bank_note is not None and is_bank(anchors, vocabulary.bank_signals)
+        else vocabulary.note
+    )
     first: ReportRead | None = None
+    head: ReportRead | None = None
     for concept, text in blocks_of(facts, vocabulary.blocks):
         # A NOTE TAGGED AS A CONVERTED PAGE holds no table, only positioned spans (Novo Nordisk,
         # most of Denmark and Norway): rebuilt as tables, it is read like any other.
@@ -182,17 +217,48 @@ def read_report(body: bytes, vocabulary: Vocabulary) -> ReportRead:
         note = sn.read_note(
             text,
             anchors,
-            vocabulary.note,
+            note_vocabulary,
             axis_prefix=PREFIX,
             axes=dict(vocabulary.axes),
             detect_numbers=True,
             infer_scale=True,
         )
         read = ReportRead(concept, note)
-        if any(f.partition_id for f in note.facts):
-            return read
-        first = first or read
-    return first or ReportRead(None, sn.NoteRead())
+        if not any(f.partition_id for f in note.facts):
+            first = first or read
+        elif head is None:
+            head = read
+        else:
+            head = ReportRead(head.block, _with_later_block(head.note, note))
+    return head or first or ReportRead(None, sn.NoteRead())
+
+
+def _with_later_block(note: sn.NoteRead, later: sn.NoteRead) -> sn.NoteRead:
+    """`note` with the splits `later` states on keys `note` has not placed."""
+
+    def key(f: segments.SegmentFact) -> tuple[str, str, str, str]:
+        metric = "revenue" if f.metric_code == sn.REVENUE_INCLUDING_INTERSEGMENT else f.metric_code
+        return (f.axis, metric, f.period_type, f.period_ending)
+
+    placed_keys = {key(f) for f in note.facts if f.partition_id}
+    added = [f for f in later.facts if key(f) not in placed_keys]
+    if not any(f.partition_id for f in added):
+        return note
+    offset = len(note.printed)
+    return replace(
+        note,
+        facts=[*note.facts, *added],
+        tables=note.tables + later.tables,
+        read=note.read + later.read,
+        no_kind=note.no_kind + later.no_kind,
+        no_anchor=note.no_anchor + later.no_anchor,
+        no_unit=note.no_unit + later.no_unit,
+        skipped_kind=note.skipped_kind + later.skipped_kind,
+        printed=[
+            *note.printed,
+            *(replace(t, position=t.position + offset) for t in later.printed),
+        ],
+    )
 
 
 def placed(facts: Iterable[segments.SegmentFact]) -> list[segments.SegmentFact]:

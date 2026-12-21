@@ -112,6 +112,12 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
     ),
     (
         "heading",
+        "(?i)(per|efter|fördelat på|fordelt på) produkt(grupp|kategori)|tuoteryhmittäin",
+        "product",
+        35,
+    ),
+    (
+        "heading",
         _any(
             "(?i)",
             "sectori",
@@ -127,6 +133,23 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
         30,
     ),
     ("concept", "^(Revenue|RevenueFromContractsWithCustomers)$", "revenue", 100),
+    # A bank's total income (muffin-deployment 20261220190000): eleven languages' labels, the
+    # banks' extensions, and RevenueAndOperatingIncome in a bank's report only.
+    (
+        "label",
+        "(?i)^(margen bruto|produit net bancaire|summa intäkter|summa rörelseintäkter|total income"
+        "|total operating income|net banking income|margine di intermediazione|gross income"
+        "|net operating income|totale proventi operativi|proventi operativi netti"
+        "|totale ricavi netti|samlede indtægter|indtægter i alt|totale inntekter|sum inntekter"
+        "|sum driftsinntekter|tuotot yhteensä|totale baten|totaal baten"
+        "|totale bedrijfsopbrengsten)$",
+        "total_income",
+        97,
+    ),
+    ("concept", "^(NetBankingIncome|GrossIncome|MargineDiIntermediazione)$", "total_income", 99),
+    ("concept", "^RevenueAndOperatingIncome$", "revenue", 98),
+    ("bank_concept", "^RevenueAndOperatingIncome$", "total_income", 99),
+    ("bank_signal", "^(InterestRevenueExpense|FeeAndCommissionIncomeExpense)$", "total_income", 99),
     (
         "label",
         _unless_elimination(

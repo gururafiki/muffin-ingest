@@ -77,6 +77,10 @@ class NoteVocabulary:
     spaced: bool = False
     #: A line longer than this is prose, not a heading (0: no bound). See `edinet.MAX_HEADING`.
     max_heading: int = 0
+    #: The concept a line adds up to names its metric when that is revenue or a bank's total
+    #: income, over the line's label (`_concept_decides`). Europe only: its labels are ambiguous
+    #: across industries, and a Japanese label (業務粗利益) is not.
+    concept_decides: bool = False
 
 
 STRUCTURAL = frozenset({"total", "adjustment", "subtotal", "subset", "skip"})
@@ -130,6 +134,8 @@ class Table:
     #: Which cells repeat another cell, by `colspan` or by `rowspan`. Only the printed table reads
     #: it (`_printed`), so a reading never depends on it.
     spanned: list[list[bool]] | None = None
+    #: The year a part of a two-years-per-group table states (`_year_tables`), else None.
+    year: int | None = None
 
 
 #: Elements that end a word: a block, a line break, a superscript (a footnote marker after a name).
@@ -1008,13 +1014,17 @@ def _is_number_row(row: Sequence[str]) -> bool:
 
 #: A calendar year as a column heading: `2025`.
 _YEAR = re.compile(r"^(19|20)\d\d$")
+#: A year with a footnote digit glued on, in a European header: Standard Chartered heads its 2022
+#: tables `20221` and `20222`.
+_YEAR_NOTE = re.compile(r"^((?:19|20)\d\d)[1-9]$")
 #: A year anywhere in a cell, spaces ignored: `2025/26`, `52 weeks to 27 February 2025`.
 _A_YEAR = re.compile(r"(?<!\d)(19|20)\d\d(?!\d)")
 
 
 def _period_label(text: str) -> bool:
-    """A European header cell naming a period rather than a segment: it holds a year."""
-    return bool(_A_YEAR.search(text.replace(" ", "")))
+    """A European header cell naming a period rather than a segment: it holds a year, alone or
+    with a footnote digit glued on (`20221`)."""
+    return bool(_A_YEAR.search(text.replace(" ", "")) or _YEAR_NOTE.match(text.strip()))
 
 
 def _is_year_row(row: Sequence[str]) -> bool:
@@ -1022,9 +1032,153 @@ def _is_year_row(row: Sequence[str]) -> bool:
     Inditex repeats `2025` over every column, ASML heads `2023 | 2024 | 2025`. Every figure in it
     is a year, and it holds two of them or a name beside one: a data row never does."""
     figures = [c for c in row if number(c) is not None and c not in _NIL]
-    if not figures or not all(_YEAR.match(c.strip()) for c in figures):
+    if not figures:
         return False
-    return len(figures) >= 2 or any(c.strip() and number(c) is None for c in row[1:])
+    if all(_YEAR.match(c.strip()) for c in figures):
+        return len(figures) >= 2 or any(c.strip() and number(c) is None for c in row[1:])
+    # A YEAR WITH A FOOTNOTE GLUED ON (`20221`) reads as a five-digit figure, so the row was data,
+    # the header beneath it was lost, and only the table's total column anchored: Standard
+    # Chartered's 2022 reconciliation items (Underlying, Restructuring, DVA, Other items) were
+    # filed as its segments (2026-12-21). Only in a row whose label cell is empty, holding that one
+    # value (a span repeats it over every column): a data row has a label.
+    distinct = {c.strip() for c in figures}
+    return not row[0].strip() and len(distinct) == 1 and bool(_YEAR_NOTE.match(distinct.pop()))
+
+
+#: A year heading one column of a pair, with any footnote marker after it: Nordea heads each
+#: segment's two columns `2024 | 2023 3`.
+_COLUMN_YEAR = re.compile(r"^((?:19|20)\d\d)(?:\s?[\d¹²³⁴⁵⁶⁷⁸⁹*]{1,2}\)?)?$")
+
+
+def _year_tables(table: Table) -> list[Table]:
+    """A table that sets two years under each column group, as one table per year.
+
+    NORDEA PRINTS EACH SEGMENT AS TWO COLUMNS, `2024` and `2023`, its name set once over the pair
+    (the Swedish edition of its FY2024 report). Read as one table, each name fell on whichever
+    year's column it sat over: Personal Banking's 2023 operating profit (2,182 m EUR) was filed as
+    2024 beside Business Banking's 2024 figure, and once its total-income line was read, the whole
+    table was dated 2023 and displaced the FY2023 report's own figures (2026-12-20). Split, each
+    year's columns read as an ordinary table and add up to that year's tagged total income
+    (12,084 m and 11,743 m).
+
+    Only a header row naming years in pairs splits: every non-empty cell after the label columns is
+    a year, a year repeats, and at least one group holds two years. A table heading its columns
+    `2023 | 2024 | 2025` (ASML) is one group and is left alone, as is one repeating a single year
+    over every column (Inditex). A column with no year that holds anything leaves the table whole.
+    The printed table is unchanged; only its reading splits."""
+    rows = table.rows
+    width = len(rows[0]) if rows else 0
+    for r in range(min(len(rows) - 1, 8)):
+        years: dict[int, str] = {}
+        other = False
+        for c in range(1, width):
+            cell = rows[r][c].strip()
+            if not cell:
+                continue
+            m = _COLUMN_YEAR.match(cell)
+            if m is None:
+                other = True
+                break
+            years[c] = m.group(1)
+        if other or len(years) < 4 or len(set(years.values())) < 2:
+            continue
+        first = min(years)
+        groups: list[list[int]] = []
+        for c in range(first, width):
+            if c not in years:
+                if any(row[c].strip() for row in rows):
+                    return [table]
+                continue
+            if not groups or years[c] in {years[g] for g in groups[-1]}:
+                groups.append([c])
+            else:
+                groups[-1].append(c)
+        if len(groups) < 2 or max(len(g) for g in groups) < 2:
+            return [table]
+        label = list(range(first))
+
+        def joined(row: Sequence[str], cols: Sequence[int]) -> str:
+            parts: list[str] = []
+            for c in cols:
+                text = row[c].strip()
+                if text and (not parts or parts[-1] != text):
+                    parts.append(text)
+            return " ".join(parts)
+
+        header = [[*(row[c] for c in label), *(joined(row, g) for g in groups)] for row in rows[:r]]
+
+        # Whether a group's header cell repeats the group before it: the parser's own span flag
+        # where it has one, else the same text running across the boundary. Joined, Nordea's
+        # `segment` under two neighbouring groups is two cells, not a span (a blank column stood
+        # between them).
+        spans: list[list[bool]] = []
+        for i in range(r):
+            flags = [False] * len(label) + [False]
+            for at in range(1, len(groups)):
+                start, before = groups[at][0], groups[at - 1][-1]
+                if table.copies is not None:
+                    flags.append(table.copies[i][start])
+                else:
+                    cell = rows[i][start].strip()
+                    flags.append(bool(cell) and cell == rows[i][before].strip())
+            spans.append(flags)
+        order = list(dict.fromkeys(years[c] for g in groups for c in g))
+        out: list[Table] = []
+        for year in order:
+            data = [
+                [
+                    *(row[c] for c in label),
+                    *(next((row[c] for c in g if years[c] == year), "") for g in groups),
+                ]
+                for row in rows[r + 1 :]
+            ]
+            copies = [*spans, *([False] * len(row) for row in data)]
+            out.append(
+                Table(rows=[*header, *data], before=table.before, copies=copies, year=int(year))
+            )
+        return out
+    return [table]
+
+
+def _of_year(period_ending: str, year: int | None) -> bool:
+    """Whether a fact a year part read belongs to that part's year: its period ends in the year,
+    or in January or February of the next (a retail calendar labels the year it starts in).
+
+    A PART KNOWS ITS YEAR, AND A FIGURE MATCHED BY VALUE DOES NOT. BAE's 2024 `Sales` column adds
+    up to £28,335 m, £1 m from its tagged 2025 revenue (£28,336 m), and the 2024 part filed it as
+    2025 beside the real 2025 revenue: two values for every segment (the gate, 2026-12-20)."""
+    if year is None:
+        return True
+    end = period_ending[:7]
+    return end[:4] == str(year) or (end[:4] == str(year + 1) and end[5:7] in ("01", "02"))
+
+
+def _header_cells(table: Table) -> set[str]:
+    """A European table's header cells that name something: not a unit, not a year."""
+    head = 0
+    while head < len(table.rows) and _is_header_row(table.rows[head], True):
+        head += 1
+    return {
+        c.strip()
+        for row in table.rows[:head]
+        for c in row[1:]
+        if c.strip() and not _units_only(c) and not _period_label(c)
+    }
+
+
+def _header_year(table: Table) -> str | None:
+    """The one year a European table's header names (`2023`, `20221`), or None."""
+    head = 0
+    while head < len(table.rows) and _is_header_row(table.rows[head], True):
+        head += 1
+    years = set()
+    for row in table.rows[:head]:
+        for c in row[1:]:
+            text = c.strip()
+            m = _YEAR_NOTE.match(text) or _A_YEAR.search(text.replace(" ", ""))
+            if m:
+                years.add(m.group(1) if m.re is _YEAR_NOTE else m.group(0))
+    return years.pop() if len(years) == 1 else None
 
 
 def _is_header_row(row: Sequence[str], spaced: bool) -> bool:
@@ -1300,6 +1454,31 @@ def _close(a: float, b: float, slack: float) -> bool:
     return abs(a - b) <= max(1.0, min(slack, abs(b) * 0.0005))
 
 
+#: The label roles a line's tag may overrule (`_concept_decides`), and the metrics it may give.
+_OVERRULED = frozenset({"revenue", "total_income", "operating_income"})
+_DECIDED_BY_CONCEPT = frozenset({"revenue", "total_income"})
+
+
+def _concept_decides(
+    labelled: str | None, summed: Sequence[Anchor], vocabulary: NoteVocabulary
+) -> str | None:
+    """The metric the line's own tag names, where it overrules the label: None otherwise.
+
+    A LABEL IS AMBIGUOUS ACROSS INDUSTRIES, THE TAG IS NOT. `Summa intäkter` is EQT's revenue and
+    Handelsbanken's total income; `Operating income` is ABN AMRO's total income and an industrial's
+    operating profit. The line whose figures add up to the filing's tagged `Revenue` is revenue,
+    and the one adding up to `RevenueAndOperatingIncome` is the bank's total income, whatever the
+    label says (measured over every held ESEF report, 2026-12-20: five revenue splits read as total
+    income by label alone, EQT's among them). An operating profit tag gives no metric here, so an
+    industrial's `Operating income` stays operating income."""
+    if not vocabulary.concept_decides or labelled not in _OVERRULED or not summed:
+        return None
+    by_concept = _metric("", summed, vocabulary)
+    if by_concept in _DECIDED_BY_CONCEPT and by_concept != labelled:
+        return by_concept
+    return None
+
+
 def _metric(label: str, anchors: Sequence[Anchor], vocabulary: NoteVocabulary) -> str | None:
     """The line's metric: its label first, then the matched anchors' concept names."""
     role = _role(label, vocabulary)
@@ -1346,15 +1525,21 @@ def read_note(
     placed: set[tuple[str, str, str, str]] = set()
     later: list[tuple[Table, str, float | None, str | None, int]] = []
 
-    def attempt(
-        table: Table, table_kind: str, scale: float | None, hint: str | None, *, by_tag: bool
+    def attempt_one(
+        table: Table,
+        table_kind: str,
+        scale: float | None,
+        hint: str | None,
+        *,
+        by_tag: bool,
+        other: bool = False,
     ) -> tuple[list[SegmentFact], bool]:
         """The table's facts, and whether a geography reading was refused for no place."""
         refused = False
         if scale is not None:
             facts, refused = _read_table(table, anchors, vocabulary, scale, table_kind, hint,
                                          axis=axes[table_kind], prefix=axis_prefix,
-                                         by_tag=by_tag)  # fmt: skip
+                                         by_tag=by_tag, other=other)  # fmt: skip
             if fallback and not _learns(facts):
                 # A SPLIT THAT ADDS UP TO THE FILING'S OWN SEGMENT TOTAL, where no consolidated
                 # figure matches it: a bank's gross profit by business group (SMFG, Resona), or
@@ -1364,7 +1549,7 @@ def read_note(
                 # so Musashino's depreciation keeps the consolidated figure it matched.
                 again, refused_again = _read_table(
                     table, [*anchors, *fallback], vocabulary, scale, table_kind, hint,
-                    axis=axes[table_kind], prefix=axis_prefix, by_tag=by_tag,
+                    axis=axes[table_kind], prefix=axis_prefix, by_tag=by_tag, other=other,
                 )  # fmt: skip
                 if _learns(again):
                     facts, refused = again, refused_again
@@ -1372,12 +1557,36 @@ def read_note(
         for candidate in _INFERRED_SCALES:
             facts, no_places = _read_table(
                 table, anchors, vocabulary, candidate, table_kind, hint,
-                axis=axes[table_kind], prefix=axis_prefix, by_tag=by_tag,
+                axis=axes[table_kind], prefix=axis_prefix, by_tag=by_tag, other=other,
             )  # fmt: skip
             refused = refused or no_places
             if any(f.partition_id for f in facts):
                 return facts, refused
         return [], refused
+
+    def attempt(
+        table: Table,
+        table_kind: str,
+        scale: float | None,
+        hint: str | None,
+        *,
+        by_tag: bool,
+        other: bool = False,
+    ) -> tuple[list[SegmentFact], bool]:
+        """`attempt_one` over each year of a table that sets two years per column group
+        (`_year_tables`, Europe only)."""
+        parts = _year_tables(table) if vocabulary.spaced else [table]
+        if len(parts) == 1:
+            return attempt_one(table, table_kind, scale, hint, by_tag=by_tag, other=other)
+        facts: list[SegmentFact] = []
+        refused = False
+        for part in parts:
+            part_facts, part_refused = attempt_one(
+                part, table_kind, scale, hint, by_tag=by_tag, other=other
+            )
+            facts += [f for f in part_facts if _of_year(f.period_ending, part.year)]
+            refused = refused or part_refused
+        return facts, refused
 
     def keep(facts: list[SegmentFact]) -> list[SegmentFact]:
         """THE FIRST TABLE TO STATE A SPLIT KEEPS IT. LVMH restates its business lines in a
@@ -1400,8 +1609,56 @@ def read_note(
         placed.update(key(f) for f in kept if f.partition_id)
         return kept
 
+    seen_splits: dict[tuple[str, str, str], set[frozenset[str]]] = {}
+
+    def splits_of(facts: Sequence[SegmentFact]) -> dict[tuple[str, str, str], frozenset[str]]:
+        groups: dict[tuple[str, str, str], set[str]] = {}
+        for f in facts:
+            if f.partition_id and f.parent_member is None:
+                key = (f.metric_code, f.period_type, f.period_ending)
+                groups.setdefault(key, set()).add(f.member_code)
+        return {k: frozenset(v) for k, v in groups.items()}
+
+    def restates(facts: Sequence[SegmentFact]) -> bool:
+        """Every split the reading places has the members of one already placed for its metric
+        and period, on whatever axis."""
+        splits = splits_of(facts)
+        return bool(splits) and all(m in seen_splits.get(k, set()) for k, m in splits.items())
+
+    def remember(facts: Sequence[SegmentFact]) -> None:
+        for k, m in splits_of(facts).items():
+            seen_splits.setdefault(k, set()).add(m)
+
+    def other_way(
+        table: Table, table_kind: str, scale: float | None, hint: str | None
+    ) -> list[SegmentFact]:
+        """A CROSS-TAB READ THE OTHER WAY, where its chosen reading only restates a split already
+        placed (`restates`, Europe). ASSA ABLOY sets its product groups down and its divisions
+        across (`Försäljning per produktgrupp`), and a Swedish filer its countries down and its two
+        segments across: once each year read on its own (`_year_tables`), the divisions won the
+        reading and were a duplicate, and the products and countries were lost (the gate,
+        2026-12-20). The other reading is filed as geography where its members are places, as
+        products where the table's heading names products, and not at all otherwise: rows that
+        add up to revenue may be a timing or a channel. A product heading decides first."""
+        alt, _ = attempt(table, table_kind, scale, hint, by_tag=False, other=True)
+        if not alt:
+            return []
+        if table_kind == "product":
+            kind = "product"
+        elif _places([f for f in alt if f.partition_id], axis_prefix, vocabulary):
+            # One known place is enough, as for a geography table: the vocabulary names few of
+            # Europe's countries in their own languages (`Tyskland`, `Kroatien`).
+            kind = "geography"
+        else:
+            return []
+        if kind not in axes:
+            return []
+        return [replace(f, axis=axes[kind]) for f in alt]
+
     found = tables(html, inline=vocabulary.spaced)
     previous: tuple[str | None, str | None, set[str]] = (None, None, set())
+    previous_skip: set[str] = set()
+    previous_skip_year: str | None = None
     for table in found if vocabulary.spaced else _page_joined(found):
         out.tables += 1
         seen = _printed(table, out.tables - 1)
@@ -1441,6 +1698,26 @@ def read_note(
         # under no sentence at all; carried over, the business table read as geography. The
         # block is the segment note, so a table it says nothing about is business, unless its
         # members are places (`_member_kind`).
+        if vocabulary.spaced:
+            cells = _header_cells(table)
+            year = _header_year(table)
+            if (
+                own is None
+                and previous_skip
+                and year is not None
+                and previous_skip_year is not None
+                and year != previous_skip_year
+                and len(cells & previous_skip) * 2 >= min(len(cells), len(previous_skip)) > 0
+            ):
+                # A SKIPPED TABLE'S TWIN IS SKIPPED, in Europe. Standard Chartered reconciles
+                # its underlying results to its reported ones in two tables, 2023 then 2022,
+                # under one sentence; the 2022 table, with no heading of its own, was read as
+                # business, and its columns (Underlying, Restructuring, DVA…) adding up to its
+                # reported operating income were filed as its 2022 segments (2026-12-21). Only a
+                # table with no kind of its own, repeating the skipped table's header FOR ANOTHER
+                # YEAR: a Spanish filer's segment table repeats the segment names of a skipped
+                # table beside it, for the same year, and is no twin (the gate, 2026-12-21).
+                own = "skip"
         kind = (own or "business") if vocabulary.spaced else (own or kind)
         # THE WHOLE HEADER, NOT ITS FIRST THREE ROWS: E03693 states `(百万円)` under each column in
         # its fourth header row, and every one of its tables was refused for want of a unit.
@@ -1476,6 +1753,9 @@ def read_note(
             # table too: a goodwill table by segment is headed by the segments.
             table_kind = "business"
         previous = (half, table_kind, names)
+        if vocabulary.spaced:
+            previous_skip = _header_cells(table) if table_kind == "skip" else set()
+            previous_skip_year = _header_year(table) if table_kind == "skip" else None
         if table_kind is None:
             out.no_kind += 1
             record("no_kind", None, scale)
@@ -1501,7 +1781,10 @@ def read_note(
             record("no_kind", None, scale)
             continue
         stated = bool(facts)
+        if vocabulary.spaced and restates(facts):
+            facts = other_way(table, table_kind, scale, hint)
         facts = keep(facts)
+        remember(facts)
         if facts:
             out.read += 1
             out.facts += facts
@@ -1519,6 +1802,7 @@ def read_note(
     for table, table_kind, scale, hint, at in later:
         facts, _ = attempt(table, table_kind, scale, hint, by_tag=True)
         facts = keep(facts)
+        remember(facts)
         if facts:
             out.read += 1
             out.no_anchor -= 1
@@ -1626,9 +1910,12 @@ def _read_table(
     prefix: str,
     to_rounding: bool = False,
     by_tag: bool = False,
+    other: bool = False,
 ) -> tuple[list[SegmentFact], bool]:
     """The table's split, and whether a geography table was refused because no reading of it is
-    of places. `by_tag` lets a line take its total from a tagged figure (`_total_by_tag`)."""
+    of places. `by_tag` lets a line take its total from a tagged figure (`_total_by_tag`).
+    `other` returns the reading NOT chosen, where it places a split too (a cross-tab, read the
+    other way by `read_note` when the chosen reading only restates a split already placed)."""
     by_column, by_row = _lines(table, vocabulary)
     # A READING'S KEPT FIGURES NEVER VOTE (2026-12-12): the adjustments and unmatched lines kept
     # beside a split outnumbered E00250's product lines and turned its table the other way. Which
@@ -1665,6 +1952,13 @@ def _read_table(
         no_place = not any(_places(core, prefix, vocabulary) for core, _ in pairs)
         if not places and any(core for core, _ in pairs) and no_place:
             return [], True
+        if not places and vocabulary.spaced:
+            # A READING NAMING A PLACE OVER ONE NAMING NONE, in Europe. A Norwegian filer's
+            # geographical markets (Norway, Namibia, Congo, Canada, Ghana) are set down and its
+            # fleets across; three of the five are no name the vocabulary knows, so neither reading
+            # was mostly places, and the fleets, naming more members with a figure, were filed as
+            # geography (the gate, 2026-12-20).
+            places = [p for p in pairs if p[0] and _places(p[0], prefix, vocabulary)]
         pairs = places or pairs
 
     # The reading naming the most members; the first of equals, as columns are read first.
@@ -1689,6 +1983,11 @@ def _read_table(
         return named, len({f.member_code for f in p[0] if f.value})
 
     core, kept = max(pairs, key=votes, default=([], []))
+    if other:
+        rest = [p for p in pairs if p[0] is not core and any(f.partition_id for f in p[0])]
+        if not rest:
+            return [], False
+        core, kept = rest[0]
     return [*core, *kept] if core else [], False
 
 
@@ -1879,7 +2178,8 @@ def _read_lines(
         # A LINE NAMED BY NO LABEL OF ITS OWN must earn its metric by arithmetic: its members sum
         # to a fact whose concept names that metric. A total cell alone is any 計 in the table.
         summed = [a for a in hits if _close(member_sum, a.value, sum_slack)] or tagged
-        metric = labelled or _metric(line.label, summed, vocabulary)
+        metric = _concept_decides(labelled, summed, vocabulary) or labelled
+        metric = metric or _metric(line.label, summed, vocabulary)
         if tagged and metric != _metric("", tagged, vocabulary):
             # A total found by its tag must be the tag of the line's own metric: a revenue line
             # whose last column happens to equal the tagged other income is not other income.
@@ -2002,6 +2302,11 @@ def _read_lines(
     beaten: list[_Match] = []
     external_label = not vocabulary.spaced
 
+    # NOT THE LINE NEAREST ITS FIGURE: where a table's elimination column is read as a member, the
+    # gross line adds up exactly to its printed total while the external line, summed from rounded
+    # figures, misses by a unit. Ranked by closeness, ASSA ABLOY's, Aker Solutions' and Lerøy's
+    # gross lines beat their external ones; it would only have served Burberry's £2,461 m
+    # external revenue over its £2,462 m segment line (the gate, 2026-12-21).
     def rank(m: _Match) -> tuple[bool, bool, bool, bool]:
         stated = not m.derived
         return (

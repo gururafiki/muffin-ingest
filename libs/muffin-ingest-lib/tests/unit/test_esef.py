@@ -1197,7 +1197,248 @@ def test_two_years_side_by_side_keep_one_figure_per_group_item_and_a_flow_a_peri
     read = _nordic(html, _flow(ebit, 14e6), _flow(ebit, 12e6, 2022), contract_assets)
     placed = {(f.member_code, f.period_type, f.period_ending): f.value
               for f in read.facts if f.partition_id}  # fmt: skip
+    # Each year's columns are read as a table of their own (`_year_tables`), so the prior year,
+    # which once only cast its group item into the current year's adjustment, now reconciles too.
     assert placed == {("x:Alpha", "annual", "2023-12-31"): 12e6,
-                      ("x:Beta", "annual", "2023-12-31"): 8e6}  # fmt: skip
-    kept = {f.member_code: f.value for f in read.facts if not f.partition_id}
-    assert kept == {"x:Koncern gemensamt": -6e6}
+                      ("x:Beta", "annual", "2023-12-31"): 8e6,
+                      ("x:Alpha", "annual", "2022-12-31"): 10e6,
+                      ("x:Beta", "annual", "2022-12-31"): 7e6}  # fmt: skip
+    kept = {(f.member_code, f.period_ending): f.value for f in read.facts if not f.partition_id}
+    assert kept == {("x:Koncern gemensamt", "2023-12-31"): -6e6,
+                    ("x:Koncern gemensamt", "2022-12-31"): -5e6}  # fmt: skip
+
+
+def _report_of(html: str, **tags: float) -> bytes:
+    """A report holding one segment-note block and the given undimensioned euro figures."""
+    year = "2025-01-01T00:00:00/2026-01-01T00:00:00"
+    facts: dict[str, object] = {
+        "note": {
+            "value": html,
+            "dimensions": {
+                "concept": "ifrs-full:DisclosureOfEntitysReportableSegmentsExplanatory",
+                "entity": "x",
+                "period": year,
+            },
+        }
+    }
+    for concept, value in tags.items():
+        facts[concept] = {
+            "value": str(value),
+            "dimensions": {
+                "concept": f"ifrs-full:{concept}",
+                "entity": "x",
+                "period": year,
+                "unit": "iso4217:EUR",
+            },
+        }
+    import json
+
+    return json.dumps({"facts": facts}).encode()
+
+
+def test_a_bank_s_total_income_is_read_by_its_tag_in_a_bank_s_report_only() -> None:
+    """`Summa intäkter` tagged `RevenueAndOperatingIncome` is DNB's total income and SCA's
+    revenue. Only a bank's report tags its net interest income, and only there is it total
+    income (measured over seven reports, 2026-12-20)."""
+    html = _table([["", "Alpha", "Beta", "Summa"], ["Summa intäkter", "60", "40", "100"]])
+    bank = esef.read_report(
+        _report_of(html, RevenueAndOperatingIncome=100e6, InterestRevenueExpense=55e6), VOCABULARY
+    )
+    assert {f.metric_code for f in bank.note.facts if f.partition_id} == {"total_income"}
+    industrial = esef.read_report(_report_of(html, RevenueAndOperatingIncome=100e6), VOCABULARY)
+    assert {f.metric_code for f in industrial.note.facts if f.partition_id} == {"revenue"}
+    assert esef.is_bank([], VOCABULARY.bank_signals) is False
+
+
+def test_a_line_s_tag_decides_between_revenue_and_total_income() -> None:
+    """EQT's `Summa intäkter` adds up to its tagged `Revenue`: revenue, whatever the label."""
+    html = _table([["", "Alpha", "Beta", "Summa"], ["Summa intäkter", "60", "40", "100"]])
+    read = esef.read_report(_report_of(html, Revenue=100e6, InterestRevenueExpense=1e6), VOCABULARY)
+    assert {f.metric_code for f in read.note.facts if f.partition_id} == {"revenue"}
+
+
+def test_two_years_under_each_column_group_read_as_one_table_per_year() -> None:
+    """Nordea prints each segment as two columns, `2024 | 2023 3` (a footnote after the prior
+    year), its name set once over the pair. Read as one table, each name fell on whichever year's
+    column it sat over, and the members of two years were added together (2026-12-20)."""
+    rows = [["", "", "Alpha", "Beta", "", "", "Total"],
+            ["EUR m", "2025", "2024 3", "2025", "2024 3", "2025", "2024 3"],
+            ["Chiffre d'affaires", "60", "50", "40", "30", "100", "80"]]  # fmt: skip
+    anchors = (
+        *ANCHORS,
+        sn.Anchor("ifrs-full:Revenue", 80e6, "2024-01-01", "2024-12-31", None, "EUR"),
+    )
+    read = sn.read_note(_table(rows), anchors, SPACED, axis_prefix="x:", axes=AXES,
+                        detect_numbers=True, infer_scale=True)  # fmt: skip
+    got = {(str(f.period_ending), f.member_code): f.value for f in read.facts if f.partition_id}
+    assert got == {
+        ("2025-12-31", "x:Alpha"): 60e6,
+        ("2025-12-31", "x:Beta"): 40e6,
+        ("2024-12-31", "x:Alpha"): 50e6,
+        ("2024-12-31", "x:Beta"): 30e6,
+    }
+    # One group of three years is a table of years, not of pairs (ASML), and stays whole.
+    whole = sn._year_tables(
+        sn.Table(rows=[["", "2023", "2024", "2025"], ["Europe", "1", "2", "3"]])
+    )
+    assert len(whole) == 1
+
+
+CROSS = replace(
+    SPACED,
+    headings=(*SPACED.headings, sn.Heading(r"(?i)(per|efter) produktgrupp", "product")),
+    concepts=(("revenue", r"^Revenue$"),),
+)
+CROSS_AXES = {**AXES, "product": "x:prod"}
+
+
+def _cross(html: str) -> sn.NoteRead:
+    return sn.read_note(html, ANCHORS, CROSS, axis_prefix="x:", axes=CROSS_AXES,
+                        detect_numbers=True, infer_scale=True)  # fmt: skip
+
+
+def test_a_cross_tab_restating_the_segments_is_read_the_other_way() -> None:
+    """ASSA ABLOY sets its product groups down and its divisions across (`Försäljning per
+    produktgrupp`). Read as its divisions, the table restates the segment table before it and was
+    lost as a duplicate; read the other way it is the product split. Countries down are geography,
+    and rows that are neither stay unread (2026-12-20)."""
+    segments = _table([["", "Alpha", "Beta", "Total"], ["Chiffre d'affaires", "60", "40", "100"]])
+    products = _table(
+        [["", "Alpha", "Beta", "Total"],
+         ["Locks", "35", "15", "50"],
+         ["Doors", "25", "25", "50"],
+         ["Total", "60", "40", "100"]],
+        before="Försäljning per produktgrupp",
+    )  # fmt: skip
+    read = _cross(segments + products)
+    by_axis: dict[str, set[str]] = defaultdict(set)
+    for f in read.facts:
+        if f.partition_id:
+            by_axis[f.axis].add(f.member_code)
+    assert by_axis == {"x:seg": {"x:Alpha", "x:Beta"}, "x:prod": {"x:Locks", "x:Doors"}}
+    countries = _table(
+        [["", "Alpha", "Beta", "Total"],
+         ["France", "35", "15", "50"],
+         ["Europe", "25", "25", "50"],
+         ["Total", "60", "40", "100"]],
+    )  # fmt: skip
+    placed = {(f.axis, f.member_code) for f in _cross(segments + countries).facts if f.partition_id}
+    assert ("x:geo", "x:France") in placed and ("x:geo", "x:Europe") in placed
+    channels = _table(
+        [["", "Alpha", "Beta", "Total"],
+         ["Online", "35", "15", "50"],
+         ["Stores", "25", "25", "50"],
+         ["Total", "60", "40", "100"]],
+    )  # fmt: skip
+    axes_placed = {f.axis for f in _cross(segments + channels).facts if f.partition_id}
+    assert axes_placed == {"x:seg"}
+
+
+def test_a_year_with_a_footnote_glued_on_heads_the_table() -> None:
+    """Standard Chartered heads its 2022 tables `20221`: read as a figure, the row was data, the
+    segment names beneath it were lost, and only the total column anchored (2026-12-21)."""
+    rows = [
+        ["", "20251", "20251", "20251"],
+        ["", "Alpha", "Beta", "Total"],
+        ["Chiffre d'affaires", "60", "40", "100"],
+    ]
+    read = _read(_table(rows))
+    assert {f.member_code: f.value for f in read.facts if f.partition_id} == {
+        "x:Alpha": 60e6,
+        "x:Beta": 40e6,
+    }
+    # A figure in a labelled row is a figure.
+    assert not sn._is_year_row(["Chiffre d'affaires", "20251"])
+
+
+def test_a_skipped_table_s_twin_is_skipped() -> None:
+    """Standard Chartered reconciles underlying to reported results in a 2023 table under a sentence
+    naming the reconciliation, then a 2022 table with no heading of its own: read as business, its
+    columns adding up to the reported figure were filed as segments (2026-12-21)."""
+    header = ["", "Underlying", "Restructuring", "Reported"]
+
+    def plain(rows: list[list[str]]) -> str:
+        body = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>" for r in rows)
+        return f"<table>{body}</table>"
+
+    first = _table(
+        [["", "2025", "2025", "2025"], header, ["Chiffre d'affaires", "95", "5", "100"]],
+        before="Nos clients",
+    )
+    twin = plain(
+        [["", "20241", "20241", "20241"], header, ["Chiffre d'affaires", "92", "8", "100"]]
+    )
+    read = _read(first + twin)
+    assert not [f for f in read.facts if f.partition_id]
+    assert (read.skipped_kind, read.read) == (2, 0)
+    # The same header for the SAME year is no twin: a segment table may repeat the members of a
+    # skipped table beside it (a Spanish filer, the gate, 2026-12-21).
+    same = plain([["", "2025", "2025", "2025"], header, ["Chiffre d'affaires", "92", "8", "100"]])
+    assert _read(first + same).read == 1
+    # A table with a header of its own after the skipped one is read as ever.
+    other = plain([["", "Alpha", "Beta", "Total"], ["Chiffre d'affaires", "60", "40", "100"]])
+    assert {f.member_code for f in _read(first + other).facts if f.partition_id} == {
+        "x:Alpha",
+        "x:Beta",
+    }
+
+
+def _report_of_blocks(*blocks: tuple[str, str], **tags: float) -> bytes:
+    """A report holding the given (concept, html) note blocks and undimensioned euro figures."""
+    year = "2025-01-01T00:00:00/2026-01-01T00:00:00"
+    facts: dict[str, object] = {}
+    for i, (concept, html) in enumerate(blocks):
+        facts[f"note{i}"] = {
+            "value": html,
+            "dimensions": {"concept": f"ifrs-full:{concept}", "entity": "x", "period": year},
+        }
+    for concept, value in tags.items():
+        facts[concept] = {
+            "value": str(value),
+            "dimensions": {
+                "concept": f"ifrs-full:{concept}",
+                "entity": "x",
+                "period": year,
+                "unit": "iso4217:EUR",
+            },
+        }
+    import json
+
+    return json.dumps({"facts": facts}).encode()
+
+
+REPORTABLE = "DisclosureOfEntitysReportableSegmentsExplanatory"
+OPERATING = "DisclosureOfOperatingSegmentsExplanatory"
+
+
+def test_a_later_block_adds_the_split_the_first_block_does_not_state() -> None:
+    """Husqvarna (2025) files its divisions in its reportable-segments block and its product
+    categories in its operating-segments block. Once the first block placed a split the second was
+    never opened, and the product split was lost (the gate, 2026-12-21)."""
+    divisions = _table([["", "Alpha", "Beta", "Summa"], ["Nettoomsättning", "60", "40", "100"]])
+    products = _table(
+        [["", "Saws", "Mowers", "Summa"], ["Nettoomsättning", "70", "30", "100"]],
+        before="Nettoomsättning per produktkategori",
+    )
+    read = esef.read_report(
+        _report_of_blocks((REPORTABLE, divisions), (OPERATING, products), Revenue=100e6),
+        VOCABULARY,
+    )
+    placed = {(f.axis, f.member_code): f.value for f in read.note.facts if f.partition_id}
+    assert placed == {("esef:segments", "esef:Alpha"): 60e6, ("esef:segments", "esef:Beta"): 40e6,
+                      ("esef:products", "esef:Saws"): 70e6,
+                      ("esef:products", "esef:Mowers"): 30e6}  # fmt: skip
+    assert [t.position for t in read.note.printed] == [0, 1]
+    assert read.block == f"ifrs-full:{REPORTABLE}"
+
+
+def test_a_later_block_restating_the_first_block_s_split_adds_nothing() -> None:
+    """Schneider files the same table in two blocks: read twice, one split would arrive twice."""
+    divisions = _table([["", "Alpha", "Beta", "Total"], ["Revenue", "60", "40", "100"]])
+    read = esef.read_report(
+        _report_of_blocks((REPORTABLE, divisions), (OPERATING, divisions), Revenue=100e6),
+        VOCABULARY,
+    )
+    assert sorted((f.member_code, f.value) for f in read.note.facts if f.partition_id) == [
+        ("esef:Alpha", 60e6), ("esef:Beta", 40e6)]  # fmt: skip
+    assert len(read.note.printed) == 1
