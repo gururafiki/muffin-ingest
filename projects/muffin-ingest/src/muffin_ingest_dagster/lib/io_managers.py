@@ -19,7 +19,7 @@ path costs one wheel.
 from __future__ import annotations
 
 import contextvars
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 import dagster as dg
@@ -52,6 +52,34 @@ def _table_of(rows: Rows) -> Any:
 
     columns = sorted({key for row in rows for key in row})
     return pa.table({column: [row.get(column) for row in rows] for column in columns})
+
+
+def _chunks(rows: Rows, size: int) -> Iterator[Rows]:
+    for start in range(0, len(rows), size):
+        yield rows[start : start + size]
+
+
+def _schema_of(rows: Rows, size: int) -> Any:
+    """The schema `_table_of(rows)` has, found one chunk of `size` rows at a time: columns sorted
+    by name, a column null in one chunk and typed in another taking the type."""
+    import pyarrow as pa
+
+    schema = pa.unify_schemas(
+        [_table_of(chunk).schema for chunk in _chunks(rows, size)], promote_options="permissive"
+    )
+    return pa.schema(sorted(schema, key=lambda field: field.name))
+
+
+def _write_grouped(writer: Any, rows: Rows, schema: Any, size: int) -> None:
+    """`rows` written as row groups of `size`, never more than one group held as Arrow at once.
+
+    BUILDING ONE TABLE OF EVERY ROW COSTS TWICE THE DATA WHILE IT IS BUILT, on top of the rows the
+    run still holds: Arrow's builder grows by doubling. Measured 2026-12-21, 300 MB of documents
+    held as rows (376 MB of process) peaked at 987 MB once `_table_of` ran over them. SEC's
+    instance run, whose 400 MB byte budget can fall on one filer, was OOM-killed at 1.63 GB in its
+    write the night before, beside another lane's run in the same 2.5 GB container."""
+    for chunk in _chunks(rows, size):
+        writer.write_table(_conformed(_table_of(chunk), schema), row_group_size=size)
 
 
 def _conformed(table: Any, schema: Any) -> Any:
@@ -347,9 +375,12 @@ class ParquetIOManager(dg.UPathIOManager):
             )
             return
 
-        pq.write_table(
-            _table_of(rows), _local(path), compression=compression, row_group_size=group_rows
-        )
+        if group_rows is not None:
+            schema = _schema_of(rows, group_rows)
+            with pq.ParquetWriter(_local(path), schema, compression=compression) as writer:
+                _write_grouped(writer, rows, schema, group_rows)
+            return
+        pq.write_table(_table_of(rows), _local(path), compression=compression)
 
     @staticmethod
     def _merge_keys(
@@ -428,9 +459,9 @@ class ParquetIOManager(dg.UPathIOManager):
             if stored is not None:
                 return
             if rows:
-                pq.write_table(
-                    _table_of(rows), local, compression=compression, row_group_size=group_rows
-                )
+                schema = _schema_of(rows, group_rows)
+                with pq.ParquetWriter(local, schema, compression=compression) as writer:
+                    _write_grouped(writer, rows, schema, group_rows)
             else:
                 pq.write_table(
                     pa.table({"collected_nothing": pa.array([], type=pa.bool_())}),
@@ -439,8 +470,7 @@ class ParquetIOManager(dg.UPathIOManager):
                 )
             return
 
-        fresh = _table_of(rows)
-        schema = pa.unify_schemas([stored.schema_arrow, fresh.schema])
+        schema = pa.unify_schemas([stored.schema_arrow, _schema_of(rows, group_rows)])
         schema = pa.schema(sorted(schema, key=lambda field: field.name))
         temporary = f"{local}.merging"
         with pq.ParquetWriter(temporary, schema, compression=compression) as writer:
@@ -459,7 +489,7 @@ class ParquetIOManager(dg.UPathIOManager):
                 tally["rows_superseded"] += table.num_rows - kept.num_rows
                 if kept.num_rows:
                     writer.write_table(_conformed(kept, schema), row_group_size=group_rows)
-            writer.write_table(_conformed(fresh, schema), row_group_size=group_rows)
+            _write_grouped(writer, rows, schema, group_rows)
         os.replace(temporary, local)
         self._record({**tally, "rows_total": tally["rows_kept"] + len(rows)})
 
