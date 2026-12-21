@@ -31,7 +31,7 @@ import json
 import math
 import re
 from collections import Counter
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -783,7 +783,7 @@ def segment_facts_from(
     # built after they are set aside, a parent stated only under a benchmark looks unstated and is
     # summed back in under that benchmark. Markel FY2024 then gained a synthetic `mkl:OtherMember`
     # of 107m beside its six plain business lines, and the split lost Insurance and Reinsurance.
-    marginals = _marginals(unique)
+    marginals = _marginals(unique, yields)
     synthetic = set(marginals)
     unique.extend(marginals)
 
@@ -1047,7 +1047,9 @@ def _one_kind(
     return placement
 
 
-def _marginals(unique: Sequence[_Candidate]) -> list[_Candidate]:
+def _marginals(
+    unique: Sequence[_Candidate], yields: Callable[[str], bool] = lambda rest: False
+) -> list[_Candidate]:
     """A cross-tab summed both ways, as flat candidates the partition search must still accept.
 
     A cell reconciles to its parent, so a filer publishing the grid without the parent's total
@@ -1063,15 +1065,23 @@ def _marginals(unique: Sequence[_Candidate]) -> list[_Candidate]:
     `ConsolidationItemsAxis = OperatingSegmentsMember`, whose total (231,370m) differs from the bare
     one (184,432m).
     """
+    # A CELL SUMS ONLY WITH CELLS OF ITS OWN KIND: plain with plain, yielding (a concentration
+    # note's) with yielding. PTC states Emflaza's US revenue plainly inside `country:US` and its
+    # concentration countries beside it; summed together, the US total no longer equalled the plain
+    # cell it was built to place (the gate, 2026-12-21).
     flat_seen = {
-        f"{c.axis}|{c.member_code}|{c.metric_code}|{c.period_type}|{c.period_ending}"
+        f"{c.axis}|{c.member_code}|{c.metric_code}|{c.period_type}|{c.period_ending}|"
+        f"{yields(c.rest)}"
         for c in unique
         if c.parent_member is None
     }
     rolled: dict[str, _Candidate] = {}
 
     def roll(c: _Candidate, axis: str, member_code: str) -> None:
-        flat_key = f"{axis}|{member_code}|{c.metric_code}|{c.period_type}|{c.period_ending}"
+        flat_key = (
+            f"{axis}|{member_code}|{c.metric_code}|{c.period_type}|{c.period_ending}|"
+            f"{yields(c.rest)}"
+        )
         if flat_key in flat_seen:
             return
         existing = rolled.get(flat_key)

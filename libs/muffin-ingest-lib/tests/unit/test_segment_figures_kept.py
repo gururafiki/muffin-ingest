@@ -394,6 +394,25 @@ def test_a_plain_figure_takes_the_split_before_a_qualified_one_stated_first() ->
         "srt:AsiaPacificMember": 419,
         "x:RestOfWorldMember": 170,
     }
+    # A cell sums back to its parent only with cells of its own kind: PTC states Emflaza's US
+    # revenue plainly inside `country:US` and a concentration cell beside it, and the two summed
+    # made a US total no plain figure reconciled to.
+    out = segment_facts_from(
+        instance(
+            [
+                fact(REV, 1_000),
+                fact(REV, 546, {PROD: "ptct:EmflazaMember", GEO: "country:US"}),
+                fact(REV, 300, {PROD: "x:RoyaltyMember", GEO: "country:US", BENCH: CONTRACTS}),
+            ]
+        ),
+        [*axes, AxisSpec(GEO, "geography", 50)],
+        CONCEPTS,
+    )
+    assert {
+        (f.member_code, f.parent_member, f.value)
+        for f in out
+        if f.axis == PROD and f.partition_id and not f.qualifiers
+    } == {("ptct:EmflazaMember", "country:US", 546)}
     # A qualifier that does not yield keeps document order (Chevron's gross segment revenue).
     out = segment_facts_from(
         instance(
