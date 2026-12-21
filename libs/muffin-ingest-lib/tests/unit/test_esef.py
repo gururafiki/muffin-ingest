@@ -1356,23 +1356,27 @@ def test_a_skipped_table_s_twin_is_skipped() -> None:
     naming the reconciliation, then a 2022 table with no heading of its own: read as business, its
     columns adding up to the reported figure were filed as segments (2026-12-21)."""
     header = ["", "Underlying", "Restructuring", "Reported"]
-    first = _table([header, ["Chiffre d'affaires", "95", "5", "100"]], before="Nos clients")
-    twin = (
-        "<table>"
-        + "".join(
-            "<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>"
-            for r in [header, ["Chiffre d'affaires", "92", "8", "100"]]
-        )
-        + "</table>"
+
+    def plain(rows: list[list[str]]) -> str:
+        body = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>" for r in rows)
+        return f"<table>{body}</table>"
+
+    first = _table(
+        [["", "2025", "2025", "2025"], header, ["Chiffre d'affaires", "95", "5", "100"]],
+        before="Nos clients",
+    )
+    twin = plain(
+        [["", "20241", "20241", "20241"], header, ["Chiffre d'affaires", "92", "8", "100"]]
     )
     read = _read(first + twin)
     assert not [f for f in read.facts if f.partition_id]
     assert (read.skipped_kind, read.read) == (2, 0)
+    # The same header for the SAME year is no twin: a segment table may repeat the members of a
+    # skipped table beside it (a Spanish filer, the gate, 2026-12-21).
+    same = plain([["", "2025", "2025", "2025"], header, ["Chiffre d'affaires", "92", "8", "100"]])
+    assert _read(first + same).read == 1
     # A table with a header of its own after the skipped one is read as ever.
-    other = (
-        "<table><tr><td></td><td>Alpha</td><td>Beta</td><td>Total</td></tr>"
-        "<tr><td>Chiffre d'affaires</td><td>60</td><td>40</td><td>100</td></tr></table>"
-    )
+    other = plain([["", "Alpha", "Beta", "Total"], ["Chiffre d'affaires", "60", "40", "100"]])
     assert {f.member_code for f in _read(first + other).facts if f.partition_id} == {
         "x:Alpha",
         "x:Beta",
