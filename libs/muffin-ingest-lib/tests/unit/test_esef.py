@@ -1383,20 +1383,6 @@ def test_a_skipped_table_s_twin_is_skipped() -> None:
     }
 
 
-def test_the_line_that_adds_up_to_the_filed_figure_beats_one_that_only_rounds_to_it() -> None:
-    """Burberry (FY2025) prints `Total segment revenue`, gross of one pound-million of inter-segment
-    licensing, above `Revenue from external customers`, the tagged £2,461 m. Both are inside the
-    tolerance on stated figures, and the table's order served the gross line (the gate,
-    2026-12-21)."""
-    rows = [["", "Retail/Wholesale", "Licensing", "Total"],
-            ["Total segment revenue", "2395", "67", "2462"],
-            ["Inter-segment revenue", "-", "(1)", "(1)"],
-            ["Revenue from external customers", "2395", "66", "2461"]]  # fmt: skip
-    read = _nordic(_table(rows, before="Operating segments"), _flow("Revenue", 2461e6))
-    assert {f.member_code: f.value for f in read.facts if f.partition_id} == {
-        "x:Retail/Wholesale": 2395e6, "x:Licensing": 66e6}  # fmt: skip
-
-
 def _report_of_blocks(*blocks: tuple[str, str], **tags: float) -> bytes:
     """A report holding the given (concept, html) note blocks and undimensioned euro figures."""
     year = "2025-01-01T00:00:00/2026-01-01T00:00:00"

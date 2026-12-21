@@ -2105,8 +2105,6 @@ class _Match:
     derived: bool = False
     #: Its own label names its metric, so it did not earn the metric by a coincidence of value.
     labelled: bool = False
-    #: How far its members' sum is from its anchor, in the table's own units.
-    gap: int = 0
 
 
 def _read_lines(
@@ -2259,7 +2257,6 @@ def _read_lines(
                 _close(member_sum, anchor.value, sum_slack),
                 derived,
                 labelled_line,
-                round(abs(member_sum - anchor.value) / scale) if scale else 0,
             )
         )
     if not matched:
@@ -2305,20 +2302,18 @@ def _read_lines(
     beaten: list[_Match] = []
     external_label = not vocabulary.spaced
 
-    # IN EUROPE, LAST, THE LINE THAT ADDS UP TO THE FILED FIGURE before one that only rounds to it.
-    # Burberry prints `Total segment revenue` (2,395 and 67, £2,462 m) above `Revenue from external
-    # customers` (2,395 and 66, £2,461 m, the tagged revenue): one pound-million is inside the
-    # tolerance, so both reconcile on stated figures and the first, gross of its inter-segment
-    # licensing, was served (the gate, 2026-12-21). Measured in the table's own units, so two
-    # lines that both add up exactly still fall to the table's order.
-    def rank(m: _Match) -> tuple[bool, bool, bool, bool, int]:
+    # NOT THE LINE NEAREST ITS FIGURE: where a table's elimination column is read as a member, the
+    # gross line adds up exactly to its printed total while the external line, summed from rounded
+    # figures, misses by a unit. Ranked by closeness, ASSA ABLOY's, Aker Solutions' and Lerøy's
+    # gross lines beat their external ones; it would only have served Burberry's £2,461 m
+    # external revenue over its £2,462 m segment line (the gate, 2026-12-21).
+    def rank(m: _Match) -> tuple[bool, bool, bool, bool]:
         stated = not m.derived
         return (
             m.reconciles,
             stated,
             stated and own(m.anchor, m.metric),
             stated and external_label and m.labelled,
-            -m.gap if stated and vocabulary.spaced else 0,
         )
 
     for m in matched:
