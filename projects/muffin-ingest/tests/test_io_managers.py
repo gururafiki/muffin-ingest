@@ -675,3 +675,37 @@ def test_a_where_read_of_a_one_group_file_still_finds_exactly_the_rows(tmp_path:
     assert store.stored_rows_where(key, "2026-09-02", {"accession": "a9"}) == []
     assert store.stored_rows_where(key, "2026-09-02", {"absent": "x"}) == []
     assert store.stored_rows_where(key, "2026-09-03", {"accession": "a1"}) == [], "no file"
+
+
+def test_a_grouped_write_never_holds_more_than_one_group_as_arrow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Building one table of every fetched row cost twice the data on top of the rows: SEC's
+    instance run was OOM-killed at 1.63 GB writing its 400 MB (2026-12-20). A first write, a merge
+    over a stored file, and a replacing write each build one group's table at a time, and a column
+    null in one group and typed in another keeps its type."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from muffin_ingest_dagster.lib import io_managers
+
+    built: list[int] = []
+    real = io_managers._table_of
+
+    def spy(rows: Any) -> Any:
+        built.append(len(rows))
+        return real(rows)
+
+    monkeypatch.setattr(io_managers, "_table_of", spy)
+    first = [_doc("a1", "instance", b"one"), {**_doc("a1", "index", b"idx"), "note": None}]
+    merging_seam(tmp_path / "m", [first], DOCS, metadata={"row_group_rows": 1})
+    later = [{**_doc("a2", "instance", b"two"), "note": "late"}, _doc("a3", "instance", b"three")]
+    seen = merging_seam(tmp_path / "m", [later], DOCS, metadata={"row_group_rows": 1})
+    _, replaced = visiting_seam(tmp_path / "v", [first + later], metadata={"row_group_rows": 1})
+    assert built and max(built) == 1, f"tables built of {sorted(set(built))} rows"
+    stored = pq.ParquetFile(str(_file(tmp_path / "m")))
+    assert stored.num_row_groups == 4
+    assert stored.schema_arrow.field("note").type == pa.string()
+    assert {r["accession"]: r["body"] for r in seen if r["document"] == "instance"} == {
+        "a1": b"one", "a2": b"two", "a3": b"three"}  # fmt: skip
+    assert len(replaced) == 4
