@@ -735,7 +735,10 @@ def segment_facts_from(
     unique: list[_Candidate] = []
 
     def yields(rest: str) -> bool:
-        return bool(rest) and all(
+        """A figure yields when ANY of its qualifiers is a yielding axis: Trimble states its
+        regions under `ConsolidationItemsAxis` (gross of intersegment sales), a qualifier that
+        does not yield, and they are still the plain figures a concentration country yields to."""
+        return bool(rest) and any(
             priority_of_axis.get(pair.split("=", 1)[0], 0) < 0 for pair in rest.split(";")
         )
 
@@ -769,7 +772,7 @@ def segment_facts_from(
             unique.append(c)
             continue
         first = unique[at]
-        if yields(first.rest) and not c.rest:
+        if yields(first.rest) and not yields(c.rest):
             unique[at] = c
             keep_qualified(first)
             continue
@@ -794,7 +797,7 @@ def segment_facts_from(
     plain = {
         (c.axis, c.parent_member, c.metric_code, c.period_type, c.period_ending)
         for c in unique
-        if not c.rest
+        if not yields(c.rest)
     }
     taking_part: list[_Candidate] = []
     for c in unique:

@@ -365,6 +365,35 @@ def test_a_plain_figure_takes_the_split_before_a_qualified_one_stated_first() ->
         "country:US",
     }
     assert len([f for f in out if f.metric_code == "revenue" and f.partition_id]) == 5
+    # A figure under a qualifier that does not yield is still plain: Trimble's regions are stated
+    # under `ConsolidationItemsAxis` (3,132m gross, against 3,108m consolidated), and a
+    # concentration country beside them broke the split until it was set aside.
+    out = segment_facts_from(
+        instance(
+            [
+                fact(REV, 3_108),
+                fact(REV, 3_132, {CI: OPS}),
+                *(
+                    fact(REV, v, {GEO: m, CI: OPS})
+                    for m, v in (
+                        ("srt:NorthAmericaMember", 1_670),
+                        ("srt:EuropeMember", 873),
+                        ("srt:AsiaPacificMember", 419),
+                        ("x:RestOfWorldMember", 170),
+                    )
+                ),
+                fact(REV, 2, {GEO: "x:OtherThanUsMember", BENCH: CONTRACTS}),
+            ]
+        ),
+        [*axes, AxisSpec(GEO, "geography", 50)],
+        CONCEPTS,
+    )
+    assert {f.member_code: f.value for f in out if f.axis == GEO and f.partition_id} == {
+        "srt:NorthAmericaMember": 1_670,
+        "srt:EuropeMember": 873,
+        "srt:AsiaPacificMember": 419,
+        "x:RestOfWorldMember": 170,
+    }
     # A qualifier that does not yield keeps document order (Chevron's gross segment revenue).
     out = segment_facts_from(
         instance(
