@@ -1153,6 +1153,19 @@ def _of_year(period_ending: str, year: int | None) -> bool:
     return end[:4] == str(year) or (end[:4] == str(year + 1) and end[5:7] in ("01", "02"))
 
 
+def _header_cells(table: Table) -> set[str]:
+    """A European table's header cells that name something: not a unit, not a year."""
+    head = 0
+    while head < len(table.rows) and _is_header_row(table.rows[head], True):
+        head += 1
+    return {
+        c.strip()
+        for row in table.rows[:head]
+        for c in row[1:]
+        if c.strip() and not _units_only(c) and not _period_label(c)
+    }
+
+
 def _is_header_row(row: Sequence[str], spaced: bool) -> bool:
     return not _is_number_row(row) or (spaced and _is_year_row(row))
 
@@ -1629,6 +1642,7 @@ def read_note(
 
     found = tables(html, inline=vocabulary.spaced)
     previous: tuple[str | None, str | None, set[str]] = (None, None, set())
+    previous_skip: set[str] = set()
     for table in found if vocabulary.spaced else _page_joined(found):
         out.tables += 1
         seen = _printed(table, out.tables - 1)
@@ -1668,6 +1682,20 @@ def read_note(
         # under no sentence at all; carried over, the business table read as geography. The
         # block is the segment note, so a table it says nothing about is business, unless its
         # members are places (`_member_kind`).
+        if vocabulary.spaced:
+            cells = _header_cells(table)
+            if (
+                own is None
+                and previous_skip
+                and len(cells & previous_skip) * 2 >= min(len(cells), len(previous_skip)) > 0
+            ):
+                # A SKIPPED TABLE'S TWIN IS SKIPPED, in Europe. Standard Chartered reconciles
+                # its underlying results to its reported ones in two tables, 2023 then 2022,
+                # under one sentence; the 2022 table, with no heading of its own, was read as
+                # business, and its columns (Underlying, Restructuring, DVA…) adding up to its
+                # reported operating income were filed as its 2022 segments (2026-12-21). Only a
+                # table with no kind of its own, repeating the skipped table's header.
+                own = "skip"
         kind = (own or "business") if vocabulary.spaced else (own or kind)
         # THE WHOLE HEADER, NOT ITS FIRST THREE ROWS: E03693 states `(百万円)` under each column in
         # its fourth header row, and every one of its tables was refused for want of a unit.
@@ -1703,6 +1731,8 @@ def read_note(
             # table too: a goodwill table by segment is headed by the segments.
             table_kind = "business"
         previous = (half, table_kind, names)
+        if vocabulary.spaced:
+            previous_skip = _header_cells(table) if table_kind == "skip" else set()
         if table_kind is None:
             out.no_kind += 1
             record("no_kind", None, scale)

@@ -1349,3 +1349,31 @@ def test_a_year_with_a_footnote_glued_on_heads_the_table() -> None:
     }
     # A figure in a labelled row is a figure.
     assert not sn._is_year_row(["Chiffre d'affaires", "20251"])
+
+
+def test_a_skipped_table_s_twin_is_skipped() -> None:
+    """Standard Chartered reconciles underlying to reported results in a 2023 table under a sentence
+    naming the reconciliation, then a 2022 table with no heading of its own: read as business, its
+    columns adding up to the reported figure were filed as segments (2026-12-21)."""
+    header = ["", "Underlying", "Restructuring", "Reported"]
+    first = _table([header, ["Chiffre d'affaires", "95", "5", "100"]], before="Nos clients")
+    twin = (
+        "<table>"
+        + "".join(
+            "<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>"
+            for r in [header, ["Chiffre d'affaires", "92", "8", "100"]]
+        )
+        + "</table>"
+    )
+    read = _read(first + twin)
+    assert not [f for f in read.facts if f.partition_id]
+    assert (read.skipped_kind, read.read) == (2, 0)
+    # A table with a header of its own after the skipped one is read as ever.
+    other = (
+        "<table><tr><td></td><td>Alpha</td><td>Beta</td><td>Total</td></tr>"
+        "<tr><td>Chiffre d'affaires</td><td>60</td><td>40</td><td>100</td></tr></table>"
+    )
+    assert {f.member_code for f in _read(first + other).facts if f.partition_id} == {
+        "x:Alpha",
+        "x:Beta",
+    }
