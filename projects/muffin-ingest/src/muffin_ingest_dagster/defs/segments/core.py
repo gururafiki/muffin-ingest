@@ -819,7 +819,9 @@ def dart_segment(
 # ── NSE (India) ────────────────────────────────────────────────────────────────────────────────
 
 #: How a due result can end in stage 2. They partition `filings`, so they sum to it. `standalone`
-#: is read and wanted nothing: every company files twice, and the consolidated filing is the one.
+#: is read and wanted nothing: the company also files a consolidated result for that year, which
+#: is its statement. A standalone filing that IS its year's statement (no consolidated filing
+#: listed: a company without subsidiaries) is `read`, and counted again as `standalone_read`.
 #: `unreached` is a result the run's time ran out before (`runtime.stop_at`), left due.
 NSE_OUTCOMES = (
     "read", "standalone", "no_instance", "not_answer", "not_held", "unreached", "failed",
@@ -838,8 +840,9 @@ _NSE_LIGHT = ("document", "accession", "outcome", "fetched_at", "run_id")
     freshness_policy=FRESH_FLOOR,
     metadata={"table": "market.security_segment"},
     description=(
-        "Each NSE filer's annual results in `security_filing`, and the segments each consolidated "
-        "result's XBRL instance states (`nse`), normalised first."
+        "Each NSE filer's annual results in `security_filing`, and the segments each year's "
+        "statement states (`nse`): the consolidated result's XBRL instance, or the standalone one "
+        "for a year with no consolidated result, normalised first."
     ),
 )
 def nse_segment(
@@ -888,11 +891,16 @@ def nse_segment(
                 )
                 for document in ("filings", fn.INTEGRATED)
             }
-            filed = fn.results(
-                *(
-                    bytes(held["body"]) if held is not None else None
-                    for held in (lists["filings"], lists[fn.INTEGRATED])
-                )
+            listed_body, integrated_body = (
+                bytes(held["body"]) if held is not None else None
+                for held in (lists["filings"], lists[fn.INTEGRATED])
+            )
+            filed = fn.results(listed_body, integrated_body)
+            # THE YEAR'S STATEMENT: a standalone filing is read when no consolidated result is
+            # listed for its year and the year is outside the consolidated span
+            # (`fn.standalone_statements`).
+            alone = fn.standalone_statements(
+                filed, fn.consolidated_years(listed_body, integrated_body)
             )
             if filed:
                 with conn.cursor() as cur:
@@ -939,12 +947,16 @@ def nse_segment(
                         if body is None:
                             stats["not_held"] += 1
                             continue
+                        standalone_ok = filing.accession in alone
                         try:
-                            normalised = fn.normalise(segments.text_of(body))
+                            normalised = fn.normalise(
+                                segments.text_of(body), standalone_ok=standalone_ok
+                            )
                         except fn.NotConsolidated:
                             outcome = "standalone"
                         else:
                             outcome = "read"
+                            stats["standalone_read"] += standalone_ok
                             stats["members_named"] += normalised.named
                             stats["contexts_annualised"] += normalised.annualised
                             facts = segments.segment_facts(normalised.xml, vocabulary)
@@ -983,6 +995,7 @@ def nse_segment(
                 "filing_rows_changed",
                 "filings",
                 *NSE_OUTCOMES,
+                "standalone_read",
                 "no_segments",
                 "members_named",
                 "contexts_annualised",
