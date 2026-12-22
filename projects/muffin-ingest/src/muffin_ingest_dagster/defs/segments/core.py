@@ -661,6 +661,37 @@ DART_OUTCOMES = ("read", "no_instance", "too_large", "not_zip", "not_held", "unr
 _DART_LIGHT = ("document", "accession", "outcome", "fetched_at", "run_id")
 
 
+def _separate_is_the_statement(
+    raw_store: RawStore,
+    key: str,
+    light: Sequence[Mapping[str, Any]],
+    periods: Mapping[str, str | None],
+    accession: str,
+) -> bool:
+    """Whether a separate-only report is its year's statement: every OTHER held report of the
+    filer for the same year is separate-only too. A sibling that consolidates, states no
+    statements axis, or cannot be read means the separate figures are the parent's alone, and so
+    does a report whose year its name does not state."""
+    period = periods.get(accession)
+    if period is None:
+        return False
+    for other, other_period in periods.items():
+        if other == accession or other_period != period:
+            continue
+        held = fd.held_archive(light, other)
+        if held is None or held.outcome != "answered":
+            continue
+        documents = raw_store.stored_rows_where(DART_FILINGS, key, {"accession": other})
+        archive = fd.archive_body(documents, held)
+        try:
+            instance = fd.instance_of(archive) if archive is not None else None
+        except fd.TooLarge:
+            return False
+        if instance is None or not fd.statement_text(instance)[1]:
+            return False
+    return True
+
+
 @dg.asset(
     partitions_def=dart_filers,
     deps=[DART_FILINGS],
@@ -728,6 +759,8 @@ def dart_segment(
                 stats["annual_reports_listed"] += sum(f.is_annual for f in filed)
                 stats["filing_rows_changed"] += listed.changed or 0
             due = fd.filings(conn, security_ids, fetched_now)
+        # The year each report covers, for the separate-statement check below.
+        periods = {f.rcept_no: fd.report_period(f.report_name) for f in filed}
 
         with postgres.connect() as conn:
             for filing in due:
@@ -760,7 +793,16 @@ def dart_segment(
                         else:
                             outcome = "read" if instance is not None else "no_instance"
                         if instance is not None:
-                            facts = segments.segment_facts(segments.text_of(instance), vocabulary)
+                            # A company filing separate statements only is read from them,
+                            # unless another report of the same year consolidates.
+                            text, separate_only = fd.statement_text(instance)
+                            if separate_only and not _separate_is_the_statement(
+                                raw_store, key, light, periods, filing.accession
+                            ):
+                                text, separate_only = segments.text_of(instance), False
+                                stats["separate_beside_consolidated"] += 1
+                            stats["separate_only"] += separate_only
+                            facts = segments.segment_facts(text, vocabulary)
                             stats["no_segments"] += not facts
                     with conn.cursor() as cur:
                         written = segment_tables.file_filing(
@@ -796,6 +838,8 @@ def dart_segment(
                 "filing_rows_changed",
                 "filings",
                 *DART_OUTCOMES,
+                "separate_only",
+                "separate_beside_consolidated",
                 "no_segments",
                 "rows",
                 "changed",

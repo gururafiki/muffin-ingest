@@ -11,7 +11,8 @@ WHAT CHANGED FROM THE EDGE, AND WHY:
     a six-digit code, against the 443 filers the sweep had found by 2026-09;
   * a company is walked on a 30-day hash-spread floor instead of every 90 days;
   * a refusal or a failed fetch never stamps a filing read;
-  * the credential is redacted from every URL raw keeps.
+  * the credential is redacted from every URL raw keeps;
+  * a company that files SEPARATE statements only is read from them (`statement_text`, 2026-12-22).
 """
 
 from __future__ import annotations
@@ -136,6 +137,52 @@ def classify(body: bytes) -> ArchiveKind:
 
 class TooLarge(Exception):
     """The archive's instance is over the gate."""
+
+
+#: The axis DART dimensions every figure on: the consolidated or the separate (parent-only)
+#: statements. `market.segment_axis` pins it to `ifrs-full:ConsolidatedMember`.
+_STATEMENTS_AXIS = "ifrs-full:ConsolidatedAndSeparateFinancialStatementsAxis"
+_ON_STATEMENTS_AXIS = re.compile(
+    r'(<xbrldi:explicitMember\b[^>]*dimension="' + re.escape(_STATEMENTS_AXIS) + r'"[^>]*>\s*)'
+    r"(ifrs-full:(?:Consolidated|Separate)Member)(\s*<)"
+)
+
+
+def statement_text(instance: bytes) -> tuple[str, bool]:
+    """An instance's text, and whether it was read from SEPARATE statements.
+
+    DART qualifies every figure as consolidated or separate, and the vocabulary keeps a fact only
+    under `ConsolidatedMember`, which is right for a company that consolidates: its separate figures
+    are the parent's alone (Hyosung Heavy Industries tags its segments on the separate statements,
+    1.57 T won, against a consolidated 5.97 T). A company WITHOUT subsidiaries files separate
+    statements only, and they are its statement: HPSP's geography and product splits each add up to
+    its separate revenue, 172,964,572,000 won, and were refused. So when no figure in the instance
+    is consolidated, its separate figures are read as the statement (the member renamed in place,
+    the way `nse.normalise` renames NSE's positional members). An instance holding any consolidated
+    figure is returned unchanged.
+
+    THE CALLER STILL DECIDES, PER YEAR: a correction can restate only the separate statements of a
+    year whose original report was consolidated (01084364's FY2020, refiled 2022), and those are
+    the parent's alone. Stage 2 reads a separate-only instance as the statement only when every
+    held instance of the filer for that reported year is separate-only (`report_period`)."""
+    text = segments.text_of(instance)
+    members = {m.group(2) for m in _ON_STATEMENTS_AXIS.finditer(text)}
+    if "ifrs-full:ConsolidatedMember" in members or "ifrs-full:SeparateMember" not in members:
+        return text, False
+    renamed = _ON_STATEMENTS_AXIS.sub(
+        lambda m: m.group(1) + "ifrs-full:ConsolidatedMember" + m.group(3), text
+    )
+    return renamed, True
+
+
+_REPORT_PERIOD = re.compile(r"\((\d{4})\.(\d{2})\)")
+
+
+def report_period(report_name: str) -> str | None:
+    """The year-month a report covers, from its name: `[기재정정]사업보고서 (2018.12)` is
+    `2018-12`. Instances before 2019 state no `xbrli:endDate`, so the name is the reliable source."""
+    m = _REPORT_PERIOD.search(report_name)
+    return f"{m.group(1)}-{m.group(2)}" if m else None
 
 
 def instance_of(archive: bytes) -> bytes | None:

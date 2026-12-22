@@ -523,3 +523,67 @@ def test_the_floor_asks_every_filer_never_collected_and_the_day_s_hash() -> None
     assert [c[0] for c in chunks] == ["00000000", "00000010", "00000020"][-len(chunks) :]
     assert all(len(c) <= 10 for c in chunks)
     assert {k for c in chunks for k in c} >= set(grid[10:])
+
+
+def test_a_company_filing_separate_statements_only_is_read_from_them(
+    tmp_path: Path, provider: Dart
+) -> None:
+    """An instance with no consolidated figure is the separate statements of a company without
+    subsidiaries: stage 2 reads it as the statement (`fd.statement_text`) and counts it; an
+    instance holding consolidated figures reaches the parser unchanged."""
+    separate = (
+        b'<xbrli:xbrl><xbrli:context id="c"><xbrli:segment><xbrldi:explicitMember '
+        b'dimension="ifrs-full:ConsolidatedAndSeparateFinancialStatementsAxis">'
+        b"ifrs-full:SeparateMember</xbrldi:explicitMember></xbrli:segment></xbrli:context>"
+        b"</xbrli:xbrl>"
+    )
+    provider.archives[FY25] = (200, archive(separate), False)
+    result = run(tmp_path, instance_with(SAMSUNG), [SAMSUNG])
+    assert result.success
+    wrote = meta(result, "dart_segment")
+    assert (wrote["read"], wrote["separate_only"]) == (2, 1)
+    read_separate = [p for p in PARSED if b"ConsolidatedAndSeparate" in p]
+    assert len(read_separate) == 1
+    assert b"ifrs-full:ConsolidatedMember" in read_separate[0]
+    assert b"ifrs-full:SeparateMember" not in read_separate[0]
+    assert sum(b"an instance" in p for p in PARSED) == 1
+
+
+def _statements(*members: str) -> bytes:
+    contexts = b"".join(
+        (
+            f'<xbrli:context id="{m}"><xbrli:segment><xbrldi:explicitMember '
+            f'dimension="ifrs-full:ConsolidatedAndSeparateFinancialStatementsAxis">'
+            f"ifrs-full:{m}Member</xbrldi:explicitMember></xbrli:segment></xbrli:context>"
+        ).encode()
+        for m in members
+    )
+    return b"<xbrli:xbrl>" + contexts + b"</xbrli:xbrl>"
+
+
+def test_a_separate_only_correction_beside_a_consolidated_report_is_the_parent_s(
+    tmp_path: Path, provider: Dart
+) -> None:
+    """A correction can restate only the separate statements of a year whose original report was
+    consolidated (01084364's FY2020, refiled 2022): those figures are the parent's, never the
+    statement. The original is read as filed; the correction reaches the parser unchanged and is
+    counted as `separate_beside_consolidated`."""
+    correction = "20260601000001"
+    provider.lists[SAMSUNG] = (
+        200,
+        listing(
+            (FY25, "사업보고서 (2025.12)", "20260310"),
+            (correction, "[기재정정]사업보고서 (2025.12)", "20260601"),
+        ),
+    )
+    provider.archives[FY25] = (200, archive(_statements("Consolidated", "Separate")), False)
+    provider.archives[correction] = (200, archive(_statements("Separate")), False)
+    result = run(tmp_path, instance_with(SAMSUNG), [SAMSUNG])
+    assert result.success
+    wrote = meta(result, "dart_segment")
+    assert (wrote["read"], wrote["separate_only"], wrote["separate_beside_consolidated"]) == (
+        2,
+        0,
+        1,
+    )
+    assert sum(b"ifrs-full:SeparateMember" in p for p in PARSED) == 2
