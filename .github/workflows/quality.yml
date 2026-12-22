@@ -112,8 +112,8 @@ jobs:
     # native build that no pull-request check ever ran. Building without pushing costs one arm
     # runner and makes the three checks below a gate rather than a post-mortem.
     env:
-      # The same reference either way: on a PR it names the image loaded into the runner's daemon,
-      # on `main` the one just pushed — so the checks below are one set of commands, not two.
+      # The image loaded into the runner's daemon, on a PR and on `main` alike, so the checks below
+      # are one set of commands and run against the bytes the last step pushes.
       IMAGE: ghcr.io/gururafiki/muffin-ingest:${{ github.sha }}
     steps:
       - uses: actions/checkout@v5
@@ -143,9 +143,11 @@ jobs:
           # `libs/muffin-ingest-lib` as a path source, so both trees must be in it.
           context: .
           file: projects/muffin-ingest/Dockerfile
-          push: ${{ github.ref == 'refs/heads/main' }}
-          # On a PR the image stays in the runner's daemon, which is what the checks below need.
-          load: ${{ github.ref != 'refs/heads/main' }}
+          # BUILT INTO THE RUNNER'S DAEMON, NEVER PUSHED FROM HERE: the checks below run against it,
+          # and the last step pushes it from `main` only once they pass. Until 2026-12-22 this step
+          # pushed first, so an image the checks then refused had already become `latest`.
+          push: false
+          load: true
           platforms: linux/arm64
           tags: |
             ghcr.io/gururafiki/muffin-ingest:latest
@@ -270,3 +272,29 @@ jobs:
               print(f"::error::{e}")
           print(f"{6 - len(errors)}/6 tables match")
           sys.exit(1 if errors else 0)'
+
+      - name: Push from main, once every check above has passed
+        if: github.ref == 'refs/heads/main'
+        # THE REGISTRY REFUSED THE MANIFEST WITH `unknown blob` ON THREE PUSHES IN A ROW (2026-12-22,
+        # one commit), after every layer, the new 598 MB one included, had reported `done`; the run
+        # before succeeded on its second attempt. Same runner image, Docker 28.0.4, containerd
+        # v2.4.3 throughout, and no GitHub incident. Our reading, UNCONFIRMED: the registry had not
+        # yet committed the just-uploaded large blob when the manifest naming it arrived. A re-push
+        # finds every blob present and only re-sends the manifest, so it is retried here.
+        #
+        # The SHA tag goes first and `latest` last: the roll pulls `latest`, so it must never name a
+        # manifest the registry has not accepted under its own commit.
+        run: |
+          for tag in "${GITHUB_SHA}" latest; do
+            for attempt in 1 2 3 4; do
+              if docker push "ghcr.io/gururafiki/muffin-ingest:${tag}"; then
+                echo "pushed ${tag} (attempt ${attempt})"
+                break
+              fi
+              if [ "$attempt" = 4 ]; then
+                echo "::error::pushing ${tag} failed four times"
+                exit 1
+              fi
+              sleep $((attempt * 20))
+            done
+          done
