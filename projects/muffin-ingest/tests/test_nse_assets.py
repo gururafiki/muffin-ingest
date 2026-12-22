@@ -22,6 +22,7 @@ from dagster._core.storage.tags import (
     ASSET_PARTITION_RANGE_END_TAG,
     ASSET_PARTITION_RANGE_START_TAG,
 )
+from muffin_ingest.facets import nse as fn
 from muffin_ingest.providers import nse
 from muffin_ingest.providers.documents import Document
 
@@ -44,17 +45,17 @@ BODIES = {
 }
 
 
-def results(*rows: tuple[str, str, str]) -> bytes:
-    """A results list as NSE now writes it: links on the `.in` archives host, and a result with no
-    XBRL listed as `.../xbrl/-`."""
+def results(*rows: tuple[str, str, str, str]) -> bytes:
+    """A results list as NSE now writes it: links on the `.in` archives host, each result's nature
+    (`Consolidated` or `Non-Consolidated`), and a result with no XBRL listed as `.../xbrl/-`."""
     listed = [
         {
             "xbrl": link.replace(".nseindia.com", ".nseindia.in"),
             "toDate": to,
             "filingDate": filed,
-            "consolidated": "Consolidated",
+            "consolidated": nature,
         }
-        for link, to, filed in rows
+        for link, to, filed, nature in rows
     ]
     listed.append({"xbrl": ARCHIVES.replace(".com", ".in") + "-", "toDate": "31-Mar-2005"})
     return json.dumps(listed).encode()
@@ -62,11 +63,17 @@ def results(*rows: tuple[str, str, str]) -> bytes:
 
 LISTS: dict[str, bytes] = {
     "RELIANCE": results(
-        (REL_STAND, "31-Mar-2024", "22-Apr-2024 19:40"),
-        (REL_CONS, "31-Mar-2024", "22-Apr-2024 19:47"),
+        (REL_STAND, "31-Mar-2024", "22-Apr-2024 19:40", "Non-Consolidated"),
+        (REL_CONS, "31-Mar-2024", "22-Apr-2024 19:47", "Consolidated"),
     ),
-    "AXISBANK": results((AXIS_CONS, "31-Mar-2024", "25-Apr-2024 14:36")),
+    "AXISBANK": results((AXIS_CONS, "31-Mar-2024", "25-Apr-2024 14:36", "Consolidated")),
 }
+
+#: Tata Elxsi's real lists (copied from the node's raw files 2026-12-22): consolidated results to
+#: FY2015, listed with no XBRL, then standalone only; and its FY2024 standalone instance.
+TATA_LIST = (FIXTURES / "nse" / "nse_list_TATAELXSI.json").read_bytes()
+TATA_INTEGRATED = (FIXTURES / "nse" / "nse_integrated_TATAELXSI.json").read_bytes()
+TATA_FY2024 = ARCHIVES + "INDAS_104659_1107076_24042024023801.xml"
 
 
 #: Reliance's integrated filings (captured 2026-12-20) and its FY2026 consolidated instance, filed
@@ -195,7 +202,11 @@ class Cursor:
             for acc, rows in by.items():
                 unread = sorted(r["security_id"] for r in rows if _unread(r))
                 if unread or acc in named:
-                    filed = min(date.fromisoformat(r["filing_date"]) for r in rows)
+                    # SQL's `min` skips a null: an undated filing (Tata Elxsi's FY2026).
+                    filed = min(
+                        (date.fromisoformat(r["filing_date"]) for r in rows if r["filing_date"]),
+                        default=None,
+                    )
                     self.rows.append((acc, filed, unread or None, [r["security_id"] for r in rows]))
         elif "from market.segment_axis" in text:
             # The integrated filing's axes, as muffin-deployment's control rows add them.
@@ -522,4 +533,45 @@ def test_results_since_march_2025_come_from_the_integrated_filings(
         "nse:RetailMember": (3_710_850_000_000, 1),
         "nse:DigitalServicesMember": (1_761_640_000_000, 1),
         "nse:OthersMember": (805_220_000_000, 1),
+    }
+
+
+def test_a_company_without_subsidiaries_is_read_from_its_standalone_results(
+    tmp_path: Path, provider: Nse
+) -> None:
+    """Tata Elxsi has filed standalone only since FY2016, so each year's standalone result IS its
+    statement: stage 1 now fetches its FY2025 and FY2026 integrated filings (standalone, which
+    were never named), and stage 2 reads its FY2024 instance into a split that adds up to its own
+    revenue. Reliance's standalone result, beside a consolidated one for the same year, is still
+    refused (the first test)."""
+    FILERS["TATAELXSI"] = ["s-in3"]
+    provider.lists["TATAELXSI"] = (200, TATA_LIST)
+    provider.integrated["TATAELXSI"] = (200, TATA_INTEGRATED)
+    named = fn.results(TATA_LIST, TATA_INTEGRATED)
+    for f in named:
+        provider.instances[f.link] = (404, b"")
+    provider.instances[TATA_FY2024] = (
+        200,
+        (FIXTURES / "nse" / TATA_FY2024.rsplit("/", 1)[1]).read_bytes(),
+    )
+    integrated = {f.link for f in fn.parse_integrated(TATA_INTEGRATED, 3) or []}
+    assert len(integrated) == 3
+
+    result = run(tmp_path, instance_with("TATAELXSI"), ["TATAELXSI"])
+    assert result.success
+    asked = set(provider.calls[2:])
+    assert {link.rsplit("/", 1)[1] for link in integrated} <= asked
+    wrote = meta(result, "nse_segment")
+    assert (wrote["read"], wrote["standalone_read"], wrote["standalone"]) == (1, 1, 0)
+    assert wrote["no_instance"] == len(named) - 1
+    year = {
+        r["member_code"]: (int(r["value"]), r["partition_id"])
+        for r in segment_rows()
+        if r["accession_number"] == TATA_FY2024
+        and r["metric_code"] == "revenue"
+        and r["period_type"] == "annual"
+    }
+    assert year == {
+        "nse:SoftwareDevelopmentServicesMember": (34_562_573_000, 1),
+        "nse:SystemIntegrationSupportServicesMember": (958_884_000, 1),
     }

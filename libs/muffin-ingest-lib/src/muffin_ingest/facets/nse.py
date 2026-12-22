@@ -11,8 +11,17 @@ wrong number rather than an error (measured on Reliance, HDFC Bank and Infosys b
   2. THE PERIOD IS NOT IN THE CONTEXT'S DATES. A Q4 filing tags the quarter and the year with the
      same 90-day dates; only the `One`/`Four` prefix of the CONTEXT ID tells them apart. Read as
      dated, Reliance's split came to 14.01 trillion against a true 11.09.
-  3. EVERY COMPANY FILES TWICE, standalone and consolidated. `NatureOfReportStandaloneConsolidated`
-     decides, and a standalone filing is read as "nothing to take", never as a failure.
+  3. A COMPANY WITH SUBSIDIARIES FILES TWICE, standalone and consolidated, and the consolidated
+     filing is its statement; the standalone one is "nothing to take", never a failure. A company
+     WITHOUT subsidiaries files standalone only, and then the standalone filing IS its statement.
+     Both lists state each result's nature, so a standalone filing is read when no consolidated
+     result is listed for its year AND the year lies outside the company's consolidated span:
+     before its first consolidated year or after its last (`standalone_statements`). A gap year
+     BETWEEN consolidated years is a consolidated row missing from the list, not a company without
+     subsidiaries: Reliance's list holds only a standalone FY2022 row, and reading it would serve
+     its standalone figures, without Jio or Retail, as the company's split. Measured 2026-12-22 over
+     642 filers: the rule keeps 441 filer-years of 100 filers (Tata Elxsi, standalone since FY2016;
+     Gillette India; Bharti Hexacom; banks and insurers) and refuses 82 gap years of 53 filers.
 
 WHAT CHANGED FROM THE EDGE, AND WHY:
   * a filer is the NSE symbol `security_nse_filer` maps by ISIN, walked on a 30-day hash floor;
@@ -26,6 +35,7 @@ WHAT CHANGED FROM THE EDGE, AND WHY:
 
 from __future__ import annotations
 
+import html
 import json
 import re
 from collections.abc import Mapping, Sequence
@@ -50,7 +60,8 @@ _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
 
 
 class NotConsolidated(Exception):
-    """A standalone filing: a good document this lane does not want."""
+    """A standalone filing that is not its year's statement: a good document this lane does not
+    want, because the company's consolidated filing for the year is."""
 
 
 @dataclass(frozen=True)
@@ -92,11 +103,13 @@ _FOUR = re.compile(r'<xbrli:context id="(Four[^"]*)"([\s\S]*?)</xbrli:context>')
 _START = re.compile(r"<xbrli:startDate>[^<]+<")
 
 
-def normalise(xml: str) -> Normalised:
+def normalise(xml: str, *, standalone_ok: bool = False) -> Normalised:
     """An NSE instance rewritten into XBRL `segments.segment_facts_from` reads unchanged. Raises
-    `NotConsolidated` for a standalone filing (or one that does not say which it is)."""
+    `NotConsolidated` for a standalone filing unless `standalone_ok` (it is its year's statement:
+    `standalone_statements`), and for a filing that does not say which it is."""
     nature = _NATURE.search(xml)
-    if not nature or _trim(nature.group(1)).lower() != "consolidated":
+    kind = _trim(nature.group(1)).lower() if nature else ""
+    if kind != "consolidated" and not (standalone_ok and kind == "standalone"):
         raise NotConsolidated
 
     ctx_member: dict[str, str] = {}
@@ -110,9 +123,11 @@ def normalise(xml: str) -> Normalised:
         if end:
             ctx_end[context_id] = _trim(end.group(1))
 
+    # THE NAME IS XML TEXT: `Software development &amp; services` is "&", and read raw it named
+    # the member `SoftwareDevelopmentAmpServicesMember` (2,381 rows of 88 companies, 2026-12-22).
     name_by_context: dict[str, str] = {}
     for m in _NAME.finditer(xml):
-        name_by_context[m.group(1)] = _trim(m.group(2))
+        name_by_context[m.group(1)] = _trim(html.unescape(m.group(2)))
 
     out = xml
     named = 0
@@ -154,6 +169,19 @@ class Filed:
     period_end: str | None
     #: `YYYY-MM-DD`, from NSE's `filingDate`.
     filed: str | None
+    #: The nature the list states: True consolidated, False standalone, None not stated.
+    consolidated: bool | None = None
+
+
+def _nature(value: Any) -> bool | None:
+    """A list's `consolidated` field: `Consolidated`, or `Non-Consolidated` (the results list) and
+    `Standalone` (the integrated filings)."""
+    text = str(value or "").strip().lower()
+    if text == "consolidated":
+        return True
+    if text in ("non-consolidated", "standalone"):
+        return False
+    return None
 
 
 def iso_from_nse_date(value: Any) -> str | None:
@@ -189,7 +217,12 @@ def parse_filings(body: bytes) -> list[Filed] | None:
             continue
         seen.add(link)
         out.append(
-            Filed(link, iso_from_nse_date(r.get("toDate")), iso_from_nse_date(r.get("filingDate")))
+            Filed(
+                link,
+                iso_from_nse_date(r.get("toDate")),
+                iso_from_nse_date(r.get("filingDate")),
+                _nature(r.get("consolidated")),
+            )
         )
     return out
 
@@ -202,12 +235,16 @@ def year_end_month(results: Sequence[Filed]) -> int:
 
 
 def parse_integrated(body: bytes, year_end: int) -> list[Filed] | None:
-    """An integrated filings answer (`{"data": [...]}`): the CONSOLIDATED financial filings of the
-    quarters that close a fiscal year, each an annual result. None when it is not an answer.
+    """An integrated filings answer (`{"data": [...]}`): the financial filings of the quarters that
+    close a fiscal year, each an annual result. None when it is not an answer.
+
+    A year's result is its CONSOLIDATED filing; a STANDALONE filing is kept only for a year the
+    answer lists no consolidated filing for, since then it is the company's statement (a company
+    without subsidiaries, `standalone_statements`). The other quarters hold no year and are left
+    out.
 
     WHY THE QUARTER'S MONTH AND NOT `audited`: Maruti's FY2025 consolidated filing is marked
-    `Un-Audited` and states the audited year (measured 2026-12-20). A standalone filing is left
-    out, as `normalise` would refuse it; so are the other quarters, which hold no year."""
+    `Un-Audited` and states the audited year (measured 2026-12-20)."""
     try:
         data = json.loads(body)
     except (ValueError, UnicodeDecodeError):
@@ -215,12 +252,13 @@ def parse_integrated(body: bytes, year_end: int) -> list[Filed] | None:
     rows = data.get("data") if isinstance(data, dict) else None
     if not isinstance(rows, list):
         return None
-    out: list[Filed] = []
+    candidates: list[Filed] = []
     seen: set[str] = set()
     for r in rows:
         if not isinstance(r, dict) or r.get("type") != nse.INTEGRATED_FINANCIALS:
             continue
-        if str(r.get("consolidated") or "").lower() != "consolidated":
+        nature = _nature(r.get("consolidated"))
+        if nature is None:
             continue
         end = iso_from_nse_date(r.get("qe_Date"))
         if end is None or int(end[5:7]) != year_end:
@@ -232,8 +270,9 @@ def parse_integrated(body: bytes, year_end: int) -> list[Filed] | None:
         if link in seen:
             continue
         seen.add(link)
-        out.append(Filed(link, end, iso_from_nse_date(r.get("broadcast_Date"))))
-    return out
+        candidates.append(Filed(link, end, iso_from_nse_date(r.get("broadcast_Date")), nature))
+    consolidated_years = {f.period_end for f in candidates if f.consolidated}
+    return [f for f in candidates if f.consolidated or f.period_end not in consolidated_years]
 
 
 def results(listed: bytes | None, integrated: bytes | None) -> list[Filed]:
@@ -245,6 +284,49 @@ def results(listed: bytes | None, integrated: bytes | None) -> list[Filed]:
     )
     seen = {f.link for f in old}
     return [*old, *(f for f in new if f.link not in seen)]
+
+
+def consolidated_years(listed: bytes | None, integrated: bytes | None) -> set[str]:
+    """The period ends either list states a CONSOLIDATED result for, with or without an XBRL link:
+    Tata Elxsi's consolidated results of FY2008-FY2015 are listed with none (`.../xbrl/-`), and
+    they are what dates the end of its consolidated span."""
+    years: set[str] = set()
+    for body, field in ((listed, "toDate"), (integrated, "qe_Date")):
+        if body is None:
+            continue
+        try:
+            data = json.loads(body)
+        except (ValueError, UnicodeDecodeError):
+            continue
+        rows = (
+            data if isinstance(data, list) else data.get("data") if isinstance(data, dict) else []
+        )
+        year_end = year_end_month(parse_filings(listed) or []) if listed is not None else 3
+        for r in rows if isinstance(rows, list) else []:
+            if not isinstance(r, dict) or _nature(r.get("consolidated")) is not True:
+                continue
+            if field == "qe_Date" and r.get("type") != nse.INTEGRATED_FINANCIALS:
+                continue
+            end = iso_from_nse_date(r.get(field))
+            if end is None or (field == "qe_Date" and int(end[5:7]) != year_end):
+                continue
+            years.add(end)
+    return years
+
+
+def standalone_statements(filed: Sequence[Filed], consolidated: set[str]) -> set[str]:
+    """The standalone filings that are their year's statement: no consolidated result is listed for
+    the year (`consolidated`, from `consolidated_years`), and the year is outside the company's
+    consolidated span. A filing whose nature no list states is not one."""
+    first, last = (min(consolidated), max(consolidated)) if consolidated else (None, None)
+    return {
+        f.link
+        for f in filed
+        if f.consolidated is False
+        and f.period_end
+        and f.period_end not in consolidated
+        and not (first is not None and last is not None and first < f.period_end < last)
+    }
 
 
 def integrated_incomplete(body: bytes) -> bool:

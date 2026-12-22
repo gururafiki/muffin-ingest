@@ -11,6 +11,10 @@ Fixtures captured 2026-12-20, the integrated filings SEBI moved results to from 
 March 2025 (`api/integrated-filing-results`, `size=100`): the lists of Reliance, Maruti Suzuki and
 ABB India (a December year), and Reliance's FY2026 consolidated instance (taxonomy `in-capmkt`).
 
+Fixtures copied 2026-12-22 from the node's raw files (`raw_nse_filings/TATAELXSI.parquet`): Tata
+Elxsi's results list and integrated filings (it has filed standalone only since FY2016, after
+consolidated results to FY2015 listed with no XBRL), and its FY2024 standalone instance.
+
 `expected_*.json` are the rows the EDGE produced for the two consolidated instances: its `in.ts`
 normaliser and `segments.ts` parser, run under Deno with `fixtures/segments/vocabulary.json`. Like
 the SEC golden rows, they cannot be regenerated once the edge's handlers are deleted (step 8).
@@ -45,6 +49,9 @@ INTEGRATED = {
 RELIANCE_FY2026 = (
     FIXTURES / "nse" / "INTEGRATED_FILING_INDAS_1658776_24042026105714_WEB.xml"
 ).read_bytes()
+TATAELXSI_LIST = (FIXTURES / "nse" / "nse_list_TATAELXSI.json").read_bytes()
+TATAELXSI_INTEGRATED = (FIXTURES / "nse" / "nse_integrated_TATAELXSI.json").read_bytes()
+TATAELXSI_FY2024 = (FIXTURES / "nse" / "INDAS_104659_1107076_24042024023801.xml").read_bytes()
 
 VOCABULARY: dict[str, Any] = json.loads((FIXTURES / "segments" / "vocabulary.json").read_bytes())
 AXES = [AxisSpec(**a) for a in VOCABULARY["axes"]]
@@ -117,6 +124,76 @@ def test_a_standalone_filing_is_not_wanted_and_is_not_a_failure() -> None:
         fn.normalise(segments.text_of(RELIANCE_STANDALONE))
     with pytest.raises(fn.NotConsolidated):
         fn.normalise("<xbrli:xbrl>no nature at all</xbrli:xbrl>")
+    # A filing that does not say which it is is never read, even as a year's statement.
+    with pytest.raises(fn.NotConsolidated):
+        fn.normalise("<xbrli:xbrl>no nature at all</xbrli:xbrl>", standalone_ok=True)
+
+
+def test_a_company_without_subsidiaries_is_read_from_its_standalone_filing() -> None:
+    """Tata Elxsi has filed standalone results only since FY2016, so its standalone filing IS its
+    statement. The integrated filings named none of its years and its FY2024 split was refused; now
+    both lists name them, and the FY2024 instance places the split its own revenue adds up to."""
+    integrated = fn.parse_integrated(TATAELXSI_INTEGRATED, 3) or []
+    assert {(f.period_end, f.consolidated) for f in integrated} == {
+        ("2025-03-31", False),
+        ("2026-03-31", False),
+    }
+    filed = fn.results(TATAELXSI_LIST, TATAELXSI_INTEGRATED)
+    consolidated = fn.consolidated_years(TATAELXSI_LIST, TATAELXSI_INTEGRATED)
+    # Its consolidated span: FY2008 to FY2015, every one listed with no XBRL link.
+    assert (min(consolidated), max(consolidated)) == ("2008-03-31", "2015-03-31")
+    alone = fn.standalone_statements(filed, consolidated)
+    assert {f.period_end for f in filed if f.link in alone} >= {
+        "2023-03-31",
+        "2024-03-31",
+        "2025-03-31",
+        "2026-03-31",
+    }
+
+    with pytest.raises(fn.NotConsolidated):
+        fn.normalise(segments.text_of(TATAELXSI_FY2024))
+    normalised = fn.normalise(segments.text_of(TATAELXSI_FY2024), standalone_ok=True)
+    facts = segments.segment_facts_from(normalised.xml, AXES, CONCEPTS, ROLES)
+    year = {
+        f.member_code: (f.value, f.partition_id, f.reconciled_to, f.period_start)
+        for f in facts
+        if f.metric_code == "revenue" and f.period_type == "annual" and not f.parent_member
+    }
+    # The name is unescaped XML text: "&", never `Amp`.
+    assert year == {
+        "nse:SoftwareDevelopmentServicesMember": (34_562_573_000, 1, 35_521_457_000, "2023-04-01"),
+        "nse:SystemIntegrationSupportServicesMember": (
+            958_884_000,
+            1,
+            35_521_457_000,
+            "2023-04-01",
+        ),
+    }
+
+
+def test_a_gap_year_between_consolidated_years_is_not_a_statement() -> None:
+    """Reliance's list holds only a standalone FY2022 row, between consolidated years: a
+    consolidated row missing from the list, not a company without subsidiaries. Read, it would
+    serve standalone figures, without Jio or Retail, as Reliance's split."""
+    filed = fn.results(RELIANCE_LIST, INTEGRATED["RELIANCE"])
+    assert {f.consolidated for f in filed if f.period_end == "2022-03-31"} == {False}
+    consolidated = fn.consolidated_years(RELIANCE_LIST, INTEGRATED["RELIANCE"])
+    assert "2022-03-31" not in consolidated
+    assert fn.standalone_statements(filed, consolidated) == set()
+
+    def standalone(end: str) -> fn.Filed:
+        return fn.Filed(f"{end}.xml", end, None, False)
+
+    span = {"2019-03-31", "2021-03-31"}
+    rows = [standalone(e) for e in ("2018-03-31", "2020-03-31", "2022-03-31")]
+    # Before the first consolidated year and after the last: statements. Between them: not.
+    assert fn.standalone_statements(rows, span) == {"2018-03-31.xml", "2022-03-31.xml"}
+    # A year with its own consolidated result is never read from the standalone one.
+    assert fn.standalone_statements([standalone("2019-03-31")], span) == set()
+    # A filing whose nature no list states is not a statement.
+    assert fn.standalone_statements([fn.Filed("x.xml", "2018-03-31", None)], span) == set()
+    # A company that never consolidated: every standalone year.
+    assert fn.standalone_statements(rows, set()) == {f.link for f in rows}
 
 
 def test_a_member_code_is_the_segment_s_own_name() -> None:
@@ -147,7 +224,10 @@ def test_a_results_list_names_each_xml_result_on_the_com_archives_host() -> None
         "https://nsearchives.nseindia.com/corporate/xbrl/INDAS_104634_1106038_22042024074704.xml",
         "2024-03-31",
         "2024-04-22",
+        True,
     )
+    # The list states each result's nature: `Consolidated` or `Non-Consolidated`.
+    assert {f.consolidated for f in filed} == {True, False}
     assert fn.parse_filings(NOT_LISTED) == []
     assert fn.parse_filings(b"<html>Access Denied</html>") is None
     assert fn.parse_filings(b'{"data": []}') == []
@@ -226,12 +306,14 @@ def test_the_integrated_filings_name_each_year_s_consolidated_result() -> None:
             "INTEGRATED_FILING_INDAS_1658776_24042026105714_WEB.xml",
             "2026-03-31",
             "2026-04-24",
+            True,
         ),
         fn.Filed(
             "https://nsearchives.nseindia.com/corporate/xbrl/"
             "INTEGRATED_FILING_INDAS_1425445_25042025095716_WEB.xml",
             "2025-03-31",
             "2025-04-25",
+            True,
         ),
     ]
     assert fn.parse_integrated(b"<html>Access Denied</html>", 3) is None
