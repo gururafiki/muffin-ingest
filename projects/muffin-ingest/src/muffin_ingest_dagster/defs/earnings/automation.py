@@ -52,7 +52,8 @@ alpha_vantage_job = dg.define_asset_job(
     # 07:10 UTC, nasdaq's former slot: after the company lane has dated the night's reports and
     # before the SEC wave (11:00).
     cron_schedule="10 7 * * *",
-    default_status=dg.DefaultScheduleStatus.STOPPED,
+    # RUNNING since its live run of 2026-12-22 (1,689 rows, 1,245 matched).
+    default_status=dg.DefaultScheduleStatus.RUNNING,
     description="Alpha Vantage's three-month US calendar, once a day.",
 )
 def alpha_vantage_calendar(context: dg.ScheduleEvaluationContext) -> Sequence[dg.RunRequest]:
@@ -78,7 +79,8 @@ after_report_job = dg.define_asset_job(
     # 03:20 UTC: after the price night (00:00 to ~02:00) frees `yfinance`, before the company lane
     # (03:30). A US report after the close is ~6 hours old by then.
     cron_schedule="20 3 * * *",
-    default_status=dg.DefaultScheduleStatus.STOPPED,
+    # RUNNING since its live run of 2026-12-22 (2026-12-21: 1 reporter asked, 1 answered).
+    default_status=dg.DefaultScheduleStatus.RUNNING,
     description="The companies that reported yesterday, and any of the three days before it that "
     "no run completed.",
 )

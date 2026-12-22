@@ -363,12 +363,13 @@ def test_the_after_report_schedule_asks_yesterday_and_each_earlier_day_no_run_co
     assert requested(datetime(2026, 12, 16, 3, 20, tzinfo=UTC)) == ["2026-12-15"]
 
 
-def test_the_new_schedules_ship_stopped_until_their_live_run() -> None:
+def test_both_schedules_run_after_their_live_runs() -> None:
+    """Declared in code, not toggled in the UI, so a state reset cannot turn them off."""
     assert (
         earnings_automation.alpha_vantage_calendar.default_status
-        == dg.DefaultScheduleStatus.STOPPED
+        == dg.DefaultScheduleStatus.RUNNING
     )
-    assert earnings_automation.yahoo_after_report.default_status == dg.DefaultScheduleStatus.STOPPED
+    assert earnings_automation.yahoo_after_report.default_status == dg.DefaultScheduleStatus.RUNNING
 
 
 def test_the_alpha_vantage_schedule_asks_today_once() -> None:
