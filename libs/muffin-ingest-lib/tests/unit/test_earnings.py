@@ -1,4 +1,5 @@
-"""Earnings from nasdaq's daily calendar and Yahoo's stored summaries (captured 2026-11-21)."""
+"""Earnings from nasdaq's stored calendar (read for a replay since its lane retired on 2026-12-22)
+and Yahoo's stored summaries (captured 2026-11-21)."""
 
 from __future__ import annotations
 
@@ -10,9 +11,7 @@ from typing import Any
 
 import pytest
 
-from muffin_ingest import settings
 from muffin_ingest.facets import earnings
-from muffin_ingest.providers import nasdaq
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 TODAY = date(2026, 11, 21)
@@ -37,20 +36,6 @@ def summary(
         "body": raw,
         "fetched_at": fetched_at,
     }
-
-
-# --- the provider --------------------------------------------------------------------------------
-
-
-def test_the_url_names_the_day_and_the_cache_location_serves_nasdaq_s_host(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.delenv("HTTP_CACHE_URL", raising=False)
-    monkeypatch.delenv("NASDAQ_BASE_URL", raising=False)
-    assert nasdaq.url_for(date(2026, 10, 30)) == (
-        "https://api.nasdaq.com/api/calendar/earnings?date=2026-10-30"
-    )
-    assert settings.CACHE_LOCATIONS[nasdaq.PROVIDER] == "api.nasdaq.com"
 
 
 # --- nasdaq's strings ----------------------------------------------------------------------------

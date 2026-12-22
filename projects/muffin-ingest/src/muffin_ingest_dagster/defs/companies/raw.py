@@ -1,10 +1,10 @@
 """Stage 1 of the companies family: what Yahoo said about each company, kept whole."""
 
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
-from typing import Any
+from typing import Any, TypeVar
 
 import dagster as dg
 from dagster import AssetExecutionContext
@@ -20,6 +20,8 @@ from muffin_ingest_dagster.lib import partitioned
 from muffin_ingest_dagster.lib.io_managers import RawStore
 from muffin_ingest_dagster.lib.pacing import Pacer
 from muffin_ingest_dagster.lib.resources import Postgres
+
+T = TypeVar("T")
 
 #: The two raw assets, spelled once: the asset reads what each already holds before it asks.
 SUMMARY = dg.AssetKey("raw_yahoo_summary")
@@ -125,10 +127,16 @@ class _StoppedAfterPartial(_Stop):
 
 
 class _Asker:
-    """One run's requests: paced, through one lazily opened session, stopping on a refusal."""
+    """One run's requests: paced, through one lazily opened session, stopping on a refusal.
 
-    def __init__(self, visit: _Visit) -> None:
+    ALSO THE EARNINGS LANES' ASKER (umbrella docs/specs/2026-12-22-us-earnings-after-nasdaq.md):
+    the visit after a report asks the summary for `yahoo_summary.EARNINGS_MODULES` only, and the
+    one-time history load asks another endpoint through `with_session`. Same pacing and session.
+    """
+
+    def __init__(self, visit: _Visit, *, modules: tuple[str, ...] = yahoo_summary.MODULES) -> None:
         self._visit = visit
+        self._modules = modules
         self._pacer = Pacer(lambda: prices_partitions.CHART_SECONDS_BETWEEN_REQUESTS)
         self._session: yahoo_session.Session | None = None
         self._reopened = False
@@ -147,8 +155,8 @@ class _Asker:
         self._visit.count("sessions")
         return session
 
-    def summary(self, symbol: str) -> Document:
-        """The summary document, or `yahoo_chart.YahooRefused` for a request that did not answer.
+    def with_session(self, call: Callable[[yahoo_session.Session], T]) -> T:
+        """One request needing the session: paced, counted, the session opened on first use.
 
         A REFUSED SESSION IS RENEWED ONCE PER RUN. A crumb lives for hours, so a second refusal
         straight after a new one is Yahoo refusing us, not the session expiring.
@@ -158,7 +166,7 @@ class _Asker:
         self._pacer.wait()
         self._visit.count("calls")
         try:
-            return yahoo_summary.fetch(symbol, self._session)
+            return call(self._session)
         except yahoo_summary.CrumbRejected as exc:
             self._visit.count("crumb_rejected")
             if self._reopened:
@@ -169,10 +177,16 @@ class _Asker:
             self._pacer.wait()
             self._visit.count("calls")
             try:
-                return yahoo_summary.fetch(symbol, self._session)
+                return call(self._session)
             except yahoo_summary.CrumbRejected as again:
                 self._visit.last_error = str(again)
                 raise _Stop("Yahoo refused a fresh session too") from again
+
+    def summary(self, symbol: str) -> Document:
+        """The summary document, or `yahoo_chart.YahooRefused` for a request that did not answer."""
+        return self.with_session(
+            lambda session: yahoo_summary.fetch(symbol, session, modules=self._modules)
+        )
 
     def timeseries(self, symbol: str, frequency: str, today: date) -> Document:
         self._pacer.wait()

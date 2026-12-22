@@ -89,20 +89,27 @@ regulator keyed by the id it files under (sizes as of 2026-12-13):
 
 The macro and events lanes (since 2026-11-21) follow the same rule, and their grids show it:
 
-- **Nasdaq's earnings calendar** answers one DATE per request, so `defs/earnings/` partitions by
-  day (`nasdaq_day`, from 2012). One answer lists the companies reporting that day: forecasts for a
-  future day, actuals and surprises for a past one. A day it answers with `data: null` is an empty
-  day, not a failure. `nasdaq_earnings_window` re-asks the last 7 days and the next 21 every
-  morning.
+- **US earnings dates** come from Alpha Vantage's calendar, which returns the whole three-month US
+  forward calendar in one request, so `defs/earnings/` partitions it by the day it was asked
+  (`alpha_vantage_days`, `alpha_vantage_calendar` at 07:10 UTC). It replaced nasdaq's calendar on
+  2026-12-22, when nasdaq's front began refusing non-browser TLS fingerprints; nasdaq's stored rows
+  stay. Spec: umbrella `docs/specs/2026-12-22-us-earnings-after-nasdaq.md`.
 - **Yahoo's earnings** are already in the company lane's stored quoteSummary answers, so
-  `yahoo_earnings` is a stage-2 asset on the company grid that asks nothing.
+  `yahoo_earnings` is a stage-2 asset on the company grid that asks nothing. The morning after a
+  company reports, `yahoo_after_report` (03:20 UTC) asks Yahoo's earnings modules for that day's
+  reporters, so a surprise lands next day rather than at the weekly visit. It is partitioned by the
+  report DAY because Dagster runs only contiguous partition ranges, and a day's reporters are
+  scattered through the company grid. Each quarter is dated from the stored calendar.
+- **Yahoo's per-ticker history** (1993 to mid-2025, frozen) is loaded once over the US equities, on
+  a grid of its own (`us_earnings_history`), so the load is contiguous.
 - **Company news** is Yahoo's RSS feed, one request per company, so `defs/news/` rides the company
   grid and job: each company's news is re-read on its weekly visit.
 - **Macro** asks one catalogued series per request, so `defs/macro/` has one partition per enabled
   `market.macro_indicator` row, added by a sensor. openbb is called in-process through a typed
   dispatch (`MACRO_ROUTES`) that refuses an unknown route or parameter.
 
-Each source's rows name their provider, and the serving views pick one per company.
+Each source's rows name their provider. The serving views pick one calendar row per company, and
+one earnings-history row per quarter (`market.eps_history_precedence`).
 
 What a provider said about a subject's IDENTIFIER is a different fact. A symbol the provider
 rejected when asked alone, with a control symbol answering in the same run, is an observation in

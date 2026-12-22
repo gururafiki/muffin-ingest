@@ -29,9 +29,10 @@ macro_daily_job = dg.define_asset_job(
 @dg.schedule(
     name=MACRO_SCHEDULE,
     job=macro_daily_job,
-    # 07:40 UTC: after the company lane (03:30, holding `yfinance` until ~07:20) and the nasdaq
-    # window (07:10), before the SEC wave (11:00). FRED and OECD publish on their own days, so one
-    # read a day is ample; the edge asked every six hours, and its TTL skipped 93% of those.
+    # 07:40 UTC: after the company lane (03:30, holding `yfinance` until ~07:20) and Alpha
+    # Vantage's calendar (07:10), before the SEC wave (11:00). FRED and OECD publish on their own
+    # days, so one read a day is ample; the edge asked every six hours, and its TTL skipped 93%
+    # of those.
     cron_schedule="40 7 * * *",
     # RUNNING SINCE 2026-11-21, after a read-only parity with what the edge's `macro-indicators`
     # wrote (2,146 of 2,147 points identical), a live run on one series and a full run over the

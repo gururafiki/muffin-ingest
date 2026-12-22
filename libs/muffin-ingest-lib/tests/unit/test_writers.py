@@ -421,6 +421,49 @@ def test_merge_json_lays_the_offered_values_over_the_stored_object() -> None:
         )
 
 
+def test_keep_when_null_never_replaces_a_stored_value_with_a_null() -> None:
+    """Yahoo's earningsHistory carries no report date: a weekly re-read must not erase the date the
+    visit after the report wrote. The kept column is compared as written, so a null offered over a
+    stored date changes nothing and no row is rewritten."""
+    cur = FakeCursor()
+    row = {
+        "security_id": "a",
+        "period_ending": "2026-09-30",
+        "source_code": "yfinance",
+        "eps_actual": 1.0,
+        "reported_date": None,
+    }
+    writers.upsert(
+        cur,
+        "market.security_eps_history",
+        [row],
+        conflict=["security_id", "period_ending", "source_code"],
+        update=["eps_actual", "reported_date"],
+        keep_when_null=["reported_date"],
+    )
+    sql, _ = cur.calls[0]
+    kept = "coalesce(excluded.reported_date, stored_row.reported_date)"
+    assert f"reported_date = {kept}" in sql and "eps_actual = excluded.eps_actual" in sql
+    assert f"is distinct from (excluded.eps_actual, {kept})" in sql, "compared as written"
+    for bad in (
+        {"keep_when_null": ["reported_date"]},
+        {"update": ["eps_actual"], "keep_when_null": ["reported_date"]},
+        {
+            "update": ["reported_date"],
+            "keep_when_null": ["reported_date"],
+            "merge_json": ["reported_date"],
+        },
+    ):
+        with pytest.raises(writers.WriterError):
+            writers.upsert(
+                cur,
+                "market.x",
+                [row],
+                conflict=["security_id", "period_ending", "source_code"],
+                **bad,  # type: ignore[arg-type]
+            )
+
+
 def test_update_existing_never_inserts_never_erases_and_casts_every_value() -> None:
     cur = FakeCursor()
     result = writers.update_existing(

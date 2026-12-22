@@ -334,3 +334,22 @@ To capture again: fetch the list and, for a report, post `step=9&kind=A&co_id=<c
 and fetch the `/pdf/` link it returns (one-time). Then, in a throwaway container from the code
 location's image, dump `cn_pdf.page_items(document, i)` for each page whose text names
 `部門資訊|營運部門資訊|產品別|地區別|部門損益` beside a figure, with the pages either side.
+
+## `earnings/` — the US earnings sources after nasdaq, captured 2026-12-22
+
+Umbrella `docs/specs/2026-12-22-us-earnings-after-nasdaq.md`. Captured from the node, from inside the
+muffin-ingest container, with no credential of ours reaching a file.
+
+- `alpha_vantage_calendar_2026-12-22.csv.gz`: `GET https://www.alphavantage.co/query?function=EARNINGS_CALENDAR&horizon=3month&apikey=…`,
+  101,491 bytes, 1,689 rows to 2027-03-22. **The same request with `apikey=NOT-A-KEY` and with
+  `apikey=demo` returned a byte-identical body**: the calendar does not check the key.
+- The `Information`, `Note` and `Error Message` bodies in the tests are **synthetic**, in the shapes
+  Alpha Vantage documents. A real exhausted quota was not provoked: it would spend the day's 25.
+- `yahoo_earnings_history_{AAPL,COST,DPZ,ETRA}.json.gz`: `POST https://query2.finance.yahoo.com/v1/finance/visualization?lang=en-US&region=US&crumb=…`
+  with `yahoo_earnings.query(symbol, 0)`. AAPL 127 rows (1993-01-16 to 2025-05-01), COST 134,
+  DPZ 84, ETRA 0 (a company the endpoint does not carry).
+- `yahoo_summary_earnings_AAPL.json.gz`: quoteSummary with `modules=quoteType,calendarEvents,earnings,earningsHistory`,
+  3,880 bytes. `earningsHistory` arrives wrapped (`{"raw": …, "fmt": …}`) even with `formatted=false`.
+
+Re-capture: the same requests from the node. The Yahoo history is frozen in mid-2025, so its rows
+will not change; the calendar changes daily.

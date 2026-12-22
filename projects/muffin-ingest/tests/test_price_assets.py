@@ -481,7 +481,7 @@ def test_every_pool_is_a_provider_and_is_spelled_the_same_way_twice() -> None:
         "edinet",
         "xbrl_org",
         "mops",
-        "nasdaq",
+        "alphavantage",
         "sql",
         "openfigi_filter",
         "openfigi_mapping",
@@ -546,6 +546,10 @@ def test_every_scheduled_asset_has_a_freshness_policy_and_no_backfill_lane_does(
         "raw_figi_local_symbol",
         "raw_yahoo_symbol",
         "security_symbology",
+        # Yahoo's per-ticker earnings history is frozen in mid-2025 and loaded once (umbrella
+        # docs/specs/2026-12-22-us-earnings-after-nasdaq.md): nothing ever re-asks it.
+        "raw_yahoo_earnings_history",
+        "yahoo_earnings_history",
     }
 
     # READ OFF THE SPEC. `freshness_policies_by_key` exists and is the LEGACY one — it returns

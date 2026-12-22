@@ -1,5 +1,9 @@
 {
   "asset_checks": {
+    "alpha_vantage_earnings:alpha_vantage_calendar_is_current": {
+      "additional_deps": [],
+      "blocking": false
+    },
     "cninfo_segment:every_cninfo_report_was_read": {
       "additional_deps": [],
       "blocking": false
@@ -29,10 +33,6 @@
       "blocking": false
     },
     "mops_segment:every_mops_report_was_read": {
-      "additional_deps": [],
-      "blocking": false
-    },
-    "nasdaq_earnings:nasdaq_window_is_current": {
       "additional_deps": [],
       "blocking": false
     },
@@ -122,6 +122,39 @@
     }
   },
   "assets": {
+    "alpha_vantage_earnings": {
+      "automation_condition": null,
+      "backfill_policy": null,
+      "code_version": null,
+      "deps": {
+        "raw_alpha_vantage_calendar": "TimeWindowPartitionMapping"
+      },
+      "execution_type": "MATERIALIZATION",
+      "freshness_policy": {
+        "fail_window_seconds": 129600.0,
+        "kind": "time_window",
+        "warn_window_seconds": null
+      },
+      "group_name": "earnings",
+      "io_manager_key": "io_manager",
+      "kinds": [
+        "postgres"
+      ],
+      "owners": [],
+      "partitions": {
+        "cron_schedule": "0 0 * * *",
+        "end": null,
+        "end_offset": 1,
+        "fmt": "%Y-%m-%d",
+        "kind": "time_window",
+        "start": "2026-12-22T00:00:00+00:00",
+        "timezone": "UTC"
+      },
+      "pools": [
+        "sql"
+      ],
+      "tags": {}
+    },
     "cninfo_segment": {
       "automation_condition": null,
       "backfill_policy": {
@@ -616,42 +649,6 @@
       ],
       "tags": {}
     },
-    "nasdaq_earnings": {
-      "automation_condition": null,
-      "backfill_policy": {
-        "max_partitions_per_run": 60,
-        "type": "MULTI_RUN"
-      },
-      "code_version": null,
-      "deps": {
-        "raw_nasdaq_earnings": "TimeWindowPartitionMapping"
-      },
-      "execution_type": "MATERIALIZATION",
-      "freshness_policy": {
-        "fail_window_seconds": 129600.0,
-        "kind": "time_window",
-        "warn_window_seconds": null
-      },
-      "group_name": "earnings",
-      "io_manager_key": "io_manager",
-      "kinds": [
-        "postgres"
-      ],
-      "owners": [],
-      "partitions": {
-        "cron_schedule": "0 0 * * *",
-        "end": null,
-        "end_offset": 22,
-        "fmt": "%Y-%m-%d",
-        "kind": "time_window",
-        "start": "2012-01-01T00:00:00+00:00",
-        "timezone": "UTC"
-      },
-      "pools": [
-        "sql"
-      ],
-      "tags": {}
-    },
     "nse_segment": {
       "automation_condition": null,
       "backfill_policy": {
@@ -740,6 +737,38 @@
       },
       "pools": [
         "sql"
+      ],
+      "tags": {}
+    },
+    "raw_alpha_vantage_calendar": {
+      "automation_condition": null,
+      "backfill_policy": null,
+      "code_version": null,
+      "deps": {},
+      "execution_type": "MATERIALIZATION",
+      "freshness_policy": {
+        "fail_window_seconds": 129600.0,
+        "kind": "time_window",
+        "warn_window_seconds": null
+      },
+      "group_name": "earnings",
+      "io_manager_key": "parquet_io",
+      "kinds": [
+        "alphavantage",
+        "parquet"
+      ],
+      "owners": [],
+      "partitions": {
+        "cron_schedule": "0 0 * * *",
+        "end": null,
+        "end_offset": 1,
+        "fmt": "%Y-%m-%d",
+        "kind": "time_window",
+        "start": "2026-12-22T00:00:00+00:00",
+        "timezone": "UTC"
+      },
+      "pools": [
+        "alphavantage"
       ],
       "tags": {}
     },
@@ -1242,41 +1271,6 @@
       ],
       "tags": {}
     },
-    "raw_nasdaq_earnings": {
-      "automation_condition": null,
-      "backfill_policy": {
-        "max_partitions_per_run": 60,
-        "type": "MULTI_RUN"
-      },
-      "code_version": null,
-      "deps": {},
-      "execution_type": "MATERIALIZATION",
-      "freshness_policy": {
-        "fail_window_seconds": 129600.0,
-        "kind": "time_window",
-        "warn_window_seconds": null
-      },
-      "group_name": "earnings",
-      "io_manager_key": "parquet_io",
-      "kinds": [
-        "nasdaq",
-        "parquet"
-      ],
-      "owners": [],
-      "partitions": {
-        "cron_schedule": "0 0 * * *",
-        "end": null,
-        "end_offset": 22,
-        "fmt": "%Y-%m-%d",
-        "kind": "time_window",
-        "start": "2012-01-01T00:00:00+00:00",
-        "timezone": "UTC"
-      },
-      "pools": [
-        "nasdaq"
-      ],
-      "tags": {}
-    },
     "raw_nport_filing": {
       "automation_condition": "on_missing (f6d36e4d73d5)",
       "backfill_policy": {
@@ -1697,6 +1691,67 @@
       "partitions": null,
       "pools": [
         "finviz"
+      ],
+      "tags": {}
+    },
+    "raw_yahoo_after_report": {
+      "automation_condition": null,
+      "backfill_policy": {
+        "max_partitions_per_run": 1,
+        "type": "MULTI_RUN"
+      },
+      "code_version": null,
+      "deps": {},
+      "execution_type": "MATERIALIZATION",
+      "freshness_policy": {
+        "fail_window_seconds": 129600.0,
+        "kind": "time_window",
+        "warn_window_seconds": null
+      },
+      "group_name": "earnings",
+      "io_manager_key": "parquet_io",
+      "kinds": [
+        "parquet",
+        "yahoo"
+      ],
+      "owners": [],
+      "partitions": {
+        "cron_schedule": "0 0 * * *",
+        "end": null,
+        "end_offset": 0,
+        "fmt": "%Y-%m-%d",
+        "kind": "time_window",
+        "start": "2026-12-15T00:00:00+00:00",
+        "timezone": "UTC"
+      },
+      "pools": [
+        "yfinance"
+      ],
+      "tags": {}
+    },
+    "raw_yahoo_earnings_history": {
+      "automation_condition": null,
+      "backfill_policy": {
+        "max_partitions_per_run": 200,
+        "type": "MULTI_RUN"
+      },
+      "code_version": null,
+      "deps": {},
+      "execution_type": "MATERIALIZATION",
+      "freshness_policy": null,
+      "group_name": "earnings",
+      "io_manager_key": "parquet_io",
+      "kinds": [
+        "parquet",
+        "yahoo"
+      ],
+      "owners": [],
+      "partitions": {
+        "kind": "dynamic",
+        "name": "us_earnings_history"
+      },
+      "pools": [
+        "yfinance"
       ],
       "tags": {}
     },
@@ -2765,6 +2820,69 @@
       ],
       "tags": {}
     },
+    "yahoo_earnings_after_report": {
+      "automation_condition": null,
+      "backfill_policy": {
+        "max_partitions_per_run": 1,
+        "type": "MULTI_RUN"
+      },
+      "code_version": null,
+      "deps": {
+        "raw_yahoo_after_report": "TimeWindowPartitionMapping"
+      },
+      "execution_type": "MATERIALIZATION",
+      "freshness_policy": {
+        "fail_window_seconds": 129600.0,
+        "kind": "time_window",
+        "warn_window_seconds": null
+      },
+      "group_name": "earnings",
+      "io_manager_key": "io_manager",
+      "kinds": [
+        "postgres"
+      ],
+      "owners": [],
+      "partitions": {
+        "cron_schedule": "0 0 * * *",
+        "end": null,
+        "end_offset": 0,
+        "fmt": "%Y-%m-%d",
+        "kind": "time_window",
+        "start": "2026-12-15T00:00:00+00:00",
+        "timezone": "UTC"
+      },
+      "pools": [
+        "sql"
+      ],
+      "tags": {}
+    },
+    "yahoo_earnings_history": {
+      "automation_condition": null,
+      "backfill_policy": {
+        "max_partitions_per_run": 200,
+        "type": "MULTI_RUN"
+      },
+      "code_version": null,
+      "deps": {
+        "raw_yahoo_earnings_history": "IdentityPartitionMapping"
+      },
+      "execution_type": "MATERIALIZATION",
+      "freshness_policy": null,
+      "group_name": "earnings",
+      "io_manager_key": "io_manager",
+      "kinds": [
+        "postgres"
+      ],
+      "owners": [],
+      "partitions": {
+        "kind": "dynamic",
+        "name": "us_earnings_history"
+      },
+      "pools": [
+        "sql"
+      ],
+      "tags": {}
+    },
     "yahoo_fiscal_calendar": {
       "automation_condition": null,
       "backfill_policy": {
@@ -2913,6 +3031,16 @@
         "name": "exchange_sweep"
       }
     },
+    "__anonymous_asset_job_us_earnings_history_keys": {
+      "assets": [
+        "raw_yahoo_earnings_history"
+      ],
+      "ops": [],
+      "partitions": {
+        "kind": "dynamic",
+        "name": "us_earnings_history"
+      }
+    },
     "__anonymous_asset_job_weekly_registries": {
       "assets": [
         "raw_nse_equity_list",
@@ -2922,6 +3050,22 @@
       ],
       "ops": [],
       "partitions": null
+    },
+    "alpha_vantage_calendar": {
+      "assets": [
+        "alpha_vantage_earnings",
+        "raw_alpha_vantage_calendar"
+      ],
+      "ops": [],
+      "partitions": {
+        "cron_schedule": "0 0 * * *",
+        "end": null,
+        "end_offset": 1,
+        "fmt": "%Y-%m-%d",
+        "kind": "time_window",
+        "start": "2026-12-22T00:00:00+00:00",
+        "timezone": "UTC"
+      }
     },
     "cninfo_registry": {
       "assets": [
@@ -3098,22 +3242,6 @@
         "name": "mops_filer"
       }
     },
-    "nasdaq_earnings_window": {
-      "assets": [
-        "nasdaq_earnings",
-        "raw_nasdaq_earnings"
-      ],
-      "ops": [],
-      "partitions": {
-        "cron_schedule": "0 0 * * *",
-        "end": null,
-        "end_offset": 22,
-        "fmt": "%Y-%m-%d",
-        "kind": "time_window",
-        "start": "2012-01-01T00:00:00+00:00",
-        "timezone": "UTC"
-      }
-    },
     "nightly_prices": {
       "assets": [
         "price_bar_history",
@@ -3224,6 +3352,22 @@
       ],
       "partitions": null
     },
+    "yahoo_after_report": {
+      "assets": [
+        "raw_yahoo_after_report",
+        "yahoo_earnings_after_report"
+      ],
+      "ops": [],
+      "partitions": {
+        "cron_schedule": "0 0 * * *",
+        "end": null,
+        "end_offset": 0,
+        "fmt": "%Y-%m-%d",
+        "kind": "time_window",
+        "start": "2026-12-15T00:00:00+00:00",
+        "timezone": "UTC"
+      }
+    },
     "yahoo_companies": {
       "assets": [
         "company_news",
@@ -3246,6 +3390,17 @@
         "kind": "dynamic",
         "name": "security"
       }
+    },
+    "yahoo_earnings_history_load": {
+      "assets": [
+        "raw_yahoo_earnings_history",
+        "yahoo_earnings_history"
+      ],
+      "ops": [],
+      "partitions": {
+        "kind": "dynamic",
+        "name": "us_earnings_history"
+      }
     }
   },
   "resources": {
@@ -3255,6 +3410,12 @@
     "raw_store": "RawStore"
   },
   "schedules": {
+    "alpha_vantage_calendar": {
+      "cron_schedule": "10 7 * * *",
+      "default_status": "STOPPED",
+      "execution_timezone": null,
+      "job": "alpha_vantage_calendar"
+    },
     "cninfo_filers_floor": {
       "cron_schedule": "35 7 * * *",
       "default_status": "RUNNING",
@@ -3357,12 +3518,6 @@
       "execution_timezone": "UTC",
       "job": "mops_registry"
     },
-    "nasdaq_earnings_window": {
-      "cron_schedule": "10 7 * * *",
-      "default_status": "RUNNING",
-      "execution_timezone": null,
-      "job": "nasdaq_earnings_window"
-    },
     "nightly_prices": {
       "cron_schedule": "0 0 * * *",
       "default_status": "RUNNING",
@@ -3410,6 +3565,12 @@
       "default_status": "RUNNING",
       "execution_timezone": "UTC",
       "job": "__anonymous_asset_job_weekly_registries"
+    },
+    "yahoo_after_report": {
+      "cron_schedule": "20 3 * * *",
+      "default_status": "STOPPED",
+      "execution_timezone": null,
+      "job": "yahoo_after_report"
     },
     "yahoo_companies": {
       "cron_schedule": "30 3 * * *",
@@ -3551,6 +3712,14 @@
         "__anonymous_asset_job_unfinished_sweeps"
       ],
       "minimum_interval_seconds": 900,
+      "type": "STANDARD"
+    },
+    "us_earnings_history_keys": {
+      "default_status": "RUNNING",
+      "jobs": [
+        "__anonymous_asset_job_us_earnings_history_keys"
+      ],
+      "minimum_interval_seconds": 86400,
       "type": "STANDARD"
     }
   }
