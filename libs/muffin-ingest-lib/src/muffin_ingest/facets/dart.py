@@ -180,7 +180,8 @@ _REPORT_PERIOD = re.compile(r"\((\d{4})\.(\d{2})\)")
 
 def report_period(report_name: str) -> str | None:
     """The year-month a report covers, from its name: `[기재정정]사업보고서 (2018.12)` is
-    `2018-12`. Instances before 2019 state no `xbrli:endDate`, so the name is the reliable source."""
+    `2018-12`. Instances before 2019 state no `xbrli:endDate`, so the name is the reliable
+    source."""
     m = _REPORT_PERIOD.search(report_name)
     return f"{m.group(1)}-{m.group(2)}" if m else None
 
