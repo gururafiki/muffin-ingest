@@ -27,10 +27,14 @@ with open(f"/work/gate_{label}.jsonl", "w", encoding="utf-8") as out:
                 ms=int(1000 * (time.time() - started)),
                 page=read.page,
                 period=read.period_ending,
+                # SORTED BY TEXT: two rows tying on every earlier field compare a None with a string
+                # (`parent_member`), and a plain sort raises TypeError for the whole document. The
+                # DART gate of 2026-12-22 lost 66 documents to it on both sides.
                 facts=sorted(
-                    [f.axis, f.member_code, f.metric_code, f.value, f.partition_id,
-                     f.reconciled_to, f.parent_member]
-                    for f in read.facts
+                    ([f.axis, f.member_code, f.metric_code, f.value, f.partition_id,
+                      f.reconciled_to, f.parent_member]
+                     for f in read.facts),
+                    key=lambda row: [str(x) for x in row],
                 ),
             )
         except Exception as error:  # a reader that raises is a result, recorded per document
