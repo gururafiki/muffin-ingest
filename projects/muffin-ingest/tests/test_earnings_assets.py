@@ -1,12 +1,14 @@
-"""The earnings lanes, driven end to end over captured bodies and a recording fake database.
+"""The earnings lanes, driven end to end over captured bodies and a recording fake database
+(umbrella docs/specs/2026-12-22-us-earnings-after-nasdaq.md).
 
-nasdaq's bodies are the library's `tests/fixtures/nasdaq` captures, Yahoo's summaries the company
-lane's (`tests/fixtures/yahoo_summary_*.json.gz`), all 2026-11-21 or earlier.
+Alpha Vantage's calendar and Yahoo's history are the library's `tests/fixtures/earnings` captures of
+2026-12-22; Yahoo's summaries the company lane's (`tests/fixtures/yahoo_summary_*.json.gz`).
 """
 
 from __future__ import annotations
 
 import gzip
+import json
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
@@ -21,8 +23,14 @@ from dagster._core.storage.tags import (
     ASSET_PARTITION_RANGE_END_TAG,
     ASSET_PARTITION_RANGE_START_TAG,
 )
-from muffin_ingest.providers import nasdaq
-from muffin_ingest.providers.documents import Document, DocumentRefused
+from muffin_ingest.providers import (
+    alpha_vantage,
+    yahoo_chart,
+    yahoo_earnings,
+    yahoo_session,
+    yahoo_summary,
+)
+from muffin_ingest.providers.documents import Document
 
 from muffin_ingest_dagster.defs.companies import raw as company_raw
 from muffin_ingest_dagster.defs.earnings import automation as earnings_automation
@@ -38,6 +46,11 @@ OFFERED: dict[str, list[dict[str, Any]]] = {}
 DELETES: list[tuple[str, list[Any]]] = []
 CALLS: list[str] = []
 SYMBOLS: list[tuple[str, str]] = []
+REPORTERS: list[tuple[str]] = []
+UNIVERSE: list[tuple[str, str, float]] = []
+CALENDAR: list[tuple[Any, ...]] = []
+ANCHORS: list[tuple[Any, ...]] = []
+US: list[tuple[str]] = []
 
 
 def _columns(text: str) -> list[str]:
@@ -62,7 +75,8 @@ class Cursor:
         if text.startswith("insert into"):
             table = text.split()[2]
             columns = _columns(text)
-            values = list(params)
+            count = text.split(" values ", 1)[1].split(" on conflict", 1)[0].count("(")
+            values = list(params)[: count * len(columns)]
             rows = [
                 dict(zip(columns, values[i : i + len(columns)], strict=True))
                 for i in range(0, len(values), len(columns))
@@ -74,6 +88,17 @@ class Cursor:
             self.rowcount = 2
         elif text.startswith("select upper(symbol)"):
             self.rows = list(SYMBOLS)
+        elif text.startswith("select distinct security_id::text from market.earnings_calendar"):
+            self.rows = list(REPORTERS)
+        elif "from market.earnings_calendar where security_id = any" in text:
+            self.rows = list(CALENDAR)
+        elif "from market.security_eps_history where security_id = any" in text:
+            self.rows = list(ANCHORS)
+        elif "from market.security_current" in text:
+            self.rows = list(US)
+        else:
+            # The askable-subjects query, answered with the universe this test set.
+            self.rows = list(UNIVERSE)
 
     def fetchall(self) -> list[tuple[Any, ...]]:
         return self.rows
@@ -98,60 +123,19 @@ class FakePostgres(Postgres):
 
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.setattr(earnings_partitions, "SECONDS_BETWEEN_REQUESTS", 0.0)
+    monkeypatch.setattr(prices_partitions, "CHART_SECONDS_BETWEEN_REQUESTS", 0.0)
     OFFERED.clear()
-    for held in (DELETES, CALLS, SYMBOLS):
+    for held in (DELETES, CALLS, SYMBOLS, REPORTERS, UNIVERSE, CALENDAR, ANCHORS, US):
         held.clear()
     yield
 
 
-def body(day: str) -> bytes:
-    return (FIXTURES / "nasdaq" / f"nasdaq_earnings_{day}.json").read_bytes()
-
-
-class Nasdaq:
-    """Nasdaq answering by date from the captures, recording each date and whether it was fresh."""
-
-    def __init__(self, answers: dict[str, bytes | Exception]) -> None:
-        self.answers = answers
-        self.calls: list[tuple[str, bool]] = []
-
-    def fetch(self, day: date, *, fresh: bool, **_: Any) -> Document:
-        self.calls.append((day.isoformat(), fresh))
-        answer = self.answers[day.isoformat()]
-        if isinstance(answer, Exception):
-            raise answer
-        return Document(
-            url=nasdaq.url_for(day),
-            body=answer,
-            content_type="application/json",
-            fetched_at=datetime.now(UTC),
-        )
-
-
-@contextmanager
-def answering(fake: Nasdaq) -> Iterator[Nasdaq]:
-    saved = nasdaq.fetch
-    nasdaq.fetch = fake.fetch
-    try:
-        yield fake
-    finally:
-        nasdaq.fetch = saved
-
-
-def run_days(tmp_path: Path, first: str, last: str) -> dg.ExecuteInProcessResult:
-    with dg.instance_for_test() as instance:
-        return dg.materialize(
-            [earnings_raw.raw_nasdaq_earnings, earnings_core.nasdaq_earnings],
-            instance=instance,
-            tags={ASSET_PARTITION_RANGE_START_TAG: first, ASSET_PARTITION_RANGE_END_TAG: last},
-            resources={
-                "postgres": FakePostgres(),
-                "parquet_io": ParquetIOManager(str(tmp_path)),
-                "raw_store": RawStore(base_path=str(tmp_path)),
-            },
-            raise_on_error=False,
-        )
+def resources(tmp_path: Path) -> dict[str, Any]:
+    return {
+        "postgres": FakePostgres(),
+        "parquet_io": ParquetIOManager(str(tmp_path)),
+        "raw_store": RawStore(base_path=str(tmp_path)),
+    }
 
 
 def meta(result: dg.ExecuteInProcessResult, key: str) -> dict[str, Any]:
@@ -162,144 +146,298 @@ def meta(result: dg.ExecuteInProcessResult, key: str) -> dict[str, Any]:
     raise AssertionError(f"{key} did not materialize")
 
 
-def outcomes_sum(m: dict[str, Any]) -> int:
-    return sum(int(m[o]) for o in earnings_raw.OUTCOMES)
+# --- Alpha Vantage -------------------------------------------------------------------------------
+
+AV_BODY = gzip.decompress(
+    (FIXTURES / "earnings" / "alpha_vantage_calendar_2026-12-22.csv.gz").read_bytes()
+)
 
 
-# --- nasdaq --------------------------------------------------------------------------------------
+@contextmanager
+def alpha_vantage_answering(body: bytes) -> Iterator[list[int]]:
+    calls: list[int] = []
+
+    def fetch(**_: Any) -> Document:
+        calls.append(1)
+        return Document(
+            url=alpha_vantage.calendar_url(),
+            body=body,
+            content_type="text/csv",
+            fetched_at=datetime.now(UTC),
+        )
+
+    saved = alpha_vantage.fetch_calendar
+    alpha_vantage.fetch_calendar = fetch
+    try:
+        yield calls
+    finally:
+        alpha_vantage.fetch_calendar = saved
 
 
-def _recent_days(n: int) -> list[str]:
-    """`n` consecutive days ending yesterday, so they sit inside the calendar's 90 days."""
-    today = datetime.now(UTC).date()
-    return [(today - timedelta(days=n - i)).isoformat() for i in range(n)]
+def run_alpha_vantage(tmp_path: Path, day: str) -> dg.ExecuteInProcessResult:
+    with dg.instance_for_test() as instance:
+        return dg.materialize(
+            [earnings_raw.raw_alpha_vantage_calendar, earnings_core.alpha_vantage_earnings],
+            instance=instance,
+            partition_key=day,
+            resources=resources(tmp_path),
+            raise_on_error=False,
+        )
 
 
-def test_a_range_of_days_is_asked_one_request_each_and_written(tmp_path: Path) -> None:
-    days = _recent_days(3)
-    SYMBOLS[:] = [("XOM", "x"), ("DELL", "d")]
-    fake = Nasdaq(
-        {days[0]: body("2026-10-30"), days[1]: body("2016-06-29"), days[2]: body("2026-11-24")}
-    )
-    with answering(fake):
-        result = run_days(tmp_path, days[0], days[-1])
-    assert result.success
-    assert [d for d, _ in fake.calls] == days
-
-    m = meta(result, "raw_nasdaq_earnings")
-    assert (m["answered"], m["empty"], m["unasked"]) == (2, 1, 0)
-    assert outcomes_sum(m) == m["requested"] == 3
-
-    calendar = OFFERED["market.earnings_calendar"]
-    assert len(calendar) == 66 + 52
-    assert {r["source_code"] for r in calendar} == {"nasdaq"}
-    history = OFFERED["market.security_eps_history"]
-    assert [(r["security_id"], r["surprise_pct"]) for r in history] == [("x", 8.46)]
-
-    # THE KEYS CARRY THE PROVIDER.
-    insert = next(c for c in CALLS if c.startswith("insert into market.earnings_calendar"))
-    assert "on conflict (source_code, symbol, report_date)" in insert
-    insert = next(c for c in CALLS if c.startswith("insert into market.security_eps_history"))
-    assert "on conflict (security_id, period_ending, source_code)" in insert
-
-
-def test_each_answered_day_retracts_what_it_no_longer_lists_and_old_dates_are_pruned(
+def test_today_s_calendar_is_asked_once_and_written_with_its_window_retracted(
     tmp_path: Path,
 ) -> None:
-    days = _recent_days(2)
-    fake = Nasdaq({days[0]: body("2026-10-30"), days[1]: body("2026-11-21")})
-    with answering(fake):
-        assert run_days(tmp_path, days[0], days[-1]).success
-    retractions = [d for d in DELETES if "not exists" in d[0]]
-    # ONE PER DAY, SCOPED TO THAT DATE AND TO NASDAQ: Yahoo's rows for the date are not touched.
-    assert [(p[0], p[1]) for _, p in retractions] == [
-        (date.fromisoformat(days[0]), "nasdaq"),
-        (date.fromisoformat(days[1]), "nasdaq"),
-    ]
-    # The empty day lists no symbol, so every nasdaq row for it is retracted.
-    assert retractions[1][1][2] == []
-    prunes = [d for d in DELETES if "report_date < current_date" in d[0]]
-    assert len(prunes) == 1
+    today = datetime.now(UTC).date().isoformat()
+    SYMBOLS[:] = [("KBH", "kb"), ("MOG-A", "moog")]
+    with alpha_vantage_answering(AV_BODY) as calls:
+        result = run_alpha_vantage(tmp_path, today)
+    assert result.success and calls == [1]
+    raw = meta(result, "raw_alpha_vantage_calendar")
+    assert (raw["outcome"], raw["rows"], raw["requested"]) == ("answered", 1689, 1)
+
+    calendar = OFFERED["market.earnings_calendar"]
+    assert len(calendar) == 1689 and {r["source_code"] for r in calendar} == {"alpha-vantage"}
+    assert {r["security_id"] for r in calendar if r["symbol"] in ("KBH", "MOG.A")} == {"kb", "moog"}
+    insert = next(c for c in CALLS if c.startswith("insert into market.earnings_calendar"))
+    assert "on conflict (source_code, symbol, report_date)" in insert
+
+    # THE RETRACTION IS BOUNDED BY THE ANSWER'S WINDOW, so the past dates the history reads stay.
+    (retraction,) = [(t, p) for t, p in DELETES if "not exists" in t]
+    assert "report_date between %s and %s" in retraction[0]
+    assert retraction[1][:3] == ["alpha-vantage", date.fromisoformat(today), date(2027, 3, 22)]
+    assert any("report_date < current_date - %s" in t for t, _ in DELETES), "the 90-day prune"
+    stage2 = meta(result, "alpha_vantage_earnings")
+    assert stage2["matched"] == 2 and stage2["calendar_retracted"] == 2
 
 
-def test_a_refused_day_fails_the_run_and_nothing_is_written(tmp_path: Path) -> None:
-    days = _recent_days(3)
-    refused = DocumentRefused(f"{nasdaq.url_for(date.fromisoformat(days[1]))}: HTTP 403")
-    fake = Nasdaq({days[0]: body("2026-10-30"), days[1]: refused, days[2]: body("2026-11-24")})
-    with answering(fake):
-        result = run_days(tmp_path, days[0], days[-1])
-    assert not result.success
-    assert [d for d, _ in fake.calls] == days, "a refusal of one day does not stop the others"
-    assert not OFFERED and not DELETES
-    assert not (tmp_path / "raw_nasdaq_earnings").exists()
+def test_a_spent_quota_fails_the_day_and_writes_nothing(tmp_path: Path) -> None:
+    today = datetime.now(UTC).date().isoformat()
+    with alpha_vantage_answering(json.dumps({"Information": "25 requests per day"}).encode()):
+        result = run_alpha_vantage(tmp_path, today)
+    assert not result.success and "market.earnings_calendar" not in OFFERED
 
 
-def test_a_429_stops_the_run(tmp_path: Path) -> None:
-    days = _recent_days(3)
-    throttled = DocumentRefused(f"{nasdaq.url_for(date.fromisoformat(days[1]))}: HTTP 429")
-    fake = Nasdaq({days[0]: body("2026-10-30"), days[1]: throttled, days[2]: body("2026-11-24")})
-    with answering(fake):
-        result = run_days(tmp_path, days[0], days[-1])
-    assert not result.success
-    assert [d for d, _ in fake.calls] == days[:2]
-
-
-def test_a_day_asked_again_keeps_every_answer(tmp_path: Path) -> None:
-    (day,) = _recent_days(1)
-    for answer in (body("2026-11-24"), body("2026-10-30")):
-        with answering(Nasdaq({day: answer})):
-            assert run_days(tmp_path, day, day).success
-    stored = pq.read_table(tmp_path / "raw_nasdaq_earnings" / f"{day}.parquet").to_pylist()
-    assert sorted(len(r["body"]) for r in stored) == sorted(
-        [len(body("2026-11-24")), len(body("2026-10-30"))]
-    )
-
-
-def test_the_window_is_asked_past_the_cache_and_older_days_through_it(tmp_path: Path) -> None:
+def test_a_past_day_cannot_be_asked_for(tmp_path: Path) -> None:
     today = datetime.now(UTC).date()
-    old = (today - timedelta(days=200)).isoformat()
-    edge = (today - timedelta(days=earnings_partitions.WINDOW_PAST_DAYS)).isoformat()
-    before = (today - timedelta(days=earnings_partitions.WINDOW_PAST_DAYS + 1)).isoformat()
-    for day in (old, before, edge):
-        fake = Nasdaq({day: body("2016-06-29")})
-        with answering(fake):
-            assert run_days(tmp_path, day, day).success
-        assert fake.calls == [(day, day == edge)]
+    if today <= date(2026, 12, 22):
+        pytest.skip("no past partition exists before the grid's second day")
+    with alpha_vantage_answering(AV_BODY) as calls:
+        result = run_alpha_vantage(tmp_path, (today - timedelta(days=1)).isoformat())
+    assert not result.success and calls == []
 
 
-def test_the_window_schedule_is_declared_running() -> None:
-    """The edge's `earnings-calendar` and `earnings-history` retired in muffin-deployment#532, so
-    if this does not run, nothing collects nasdaq's calendar. Declared in code, so a reset of
-    Dagster's state cannot stop it."""
-    schedule = earnings_automation.nasdaq_earnings_window
-    assert schedule.default_status == dg.DefaultScheduleStatus.RUNNING
-
-
-def test_the_schedule_asks_the_past_week_and_the_next_three_in_one_run() -> None:
-    tick = datetime(2026, 11, 21, 7, 10, tzinfo=UTC)
-    with (
-        dg.instance_for_test() as instance,
-        dg.build_schedule_context(instance=instance, scheduled_execution_time=tick) as context,
-    ):
-        requests = earnings_automation.nasdaq_earnings_window(context)
-    assert isinstance(requests, list)
-    (request,) = requests
-    assert isinstance(request, dg.RunRequest)
-    assert request.run_key == "nasdaq_earnings_window:2026-11-21"
-    assert request.tags[ASSET_PARTITION_RANGE_START_TAG] == "2026-11-14"
-    assert request.tags[ASSET_PARTITION_RANGE_END_TAG] == "2026-12-12"
-    # The grid reaches the window's last day, or the run would name a partition that does not exist.
-    keys = earnings_partitions.nasdaq_days.get_partition_keys(
-        current_time=datetime(2026, 11, 21, 7, 10, tzinfo=UTC)
-    )
-    assert keys[0] == "2012-01-01" and keys[-1] == "2026-12-12"
-
-
-# --- Yahoo ---------------------------------------------------------------------------------------
+# --- the visit after a report --------------------------------------------------------------------
 
 AAPL = "11111111-1111-1111-1111-111111111111"
 TOYOTA = "22222222-2222-2222-2222-222222222222"
 NESTLE = "33333333-3333-3333-3333-333333333333"
+EARNINGS_ONLY = gzip.decompress(
+    (FIXTURES / "earnings" / "yahoo_summary_earnings_AAPL.json.gz").read_bytes()
+)
+
+
+class Yahoo:
+    def __init__(self, answers: dict[str, bytes | Exception]) -> None:
+        self.answers = answers
+        self.calls: list[tuple[str, tuple[str, ...]]] = []
+
+    def open_session(self, **_: Any) -> yahoo_session.Session:
+        return yahoo_session.Session(cookie="A3=c", crumb="k", opened_at=datetime.now(UTC))
+
+    def summary(
+        self,
+        symbol: str,
+        session: yahoo_session.Session,
+        *,
+        modules: tuple[str, ...] = yahoo_summary.MODULES,
+        **_: Any,
+    ) -> Document:
+        self.calls.append((symbol, modules))
+        answer = self.answers[symbol]
+        if isinstance(answer, Exception):
+            raise answer
+        return Document(
+            url=f"q/{symbol}",
+            body=answer,
+            content_type="application/json",
+            fetched_at=datetime.now(UTC),
+        )
+
+    def history(self, symbol: str, session: yahoo_session.Session, **_: Any) -> list[Document]:
+        self.calls.append((symbol, ()))
+        answer = self.answers[symbol]
+        if isinstance(answer, Exception):
+            raise answer
+        return [
+            Document(
+                url="viz",
+                body=answer,
+                content_type="application/json",
+                fetched_at=datetime.now(UTC),
+            )
+        ]
+
+
+@contextmanager
+def yahoo(fake: Yahoo) -> Iterator[Yahoo]:
+    saved = (yahoo_session.open_session, yahoo_summary.fetch, yahoo_earnings.fetch)
+    yahoo_session.open_session = fake.open_session
+    yahoo_summary.fetch = fake.summary
+    yahoo_earnings.fetch = fake.history
+    try:
+        yield fake
+    finally:
+        yahoo_session.open_session, yahoo_summary.fetch, yahoo_earnings.fetch = saved
+
+
+def run_after_report(tmp_path: Path, day: str) -> dg.ExecuteInProcessResult:
+    with dg.instance_for_test() as instance:
+        return dg.materialize(
+            [earnings_raw.raw_yahoo_after_report, earnings_core.yahoo_earnings_after_report],
+            instance=instance,
+            partition_key=day,
+            resources=resources(tmp_path),
+            raise_on_error=False,
+        )
+
+
+def test_yesterday_s_reporters_are_asked_for_their_earnings_and_dated_by_the_day(
+    tmp_path: Path,
+) -> None:
+    REPORTERS[:] = [(AAPL,), (TOYOTA,)]
+    UNIVERSE[:] = [(AAPL, "AAPL", 10.0), (NESTLE, "NESN.SW", 1.0)]
+    with yahoo(Yahoo({"AAPL": EARNINGS_ONLY})) as fake:
+        result = run_after_report(tmp_path, "2026-12-17")
+    assert result.success, "Toyota is a reporter the price lane cannot ask, Nestlé did not report"
+    assert fake.calls == [("AAPL", yahoo_summary.EARNINGS_MODULES)]
+    raw = meta(result, "raw_yahoo_after_report")
+    assert (raw["requested"], raw["not_askable"], raw["answered"], raw["unasked"]) == (2, 1, 1, 0)
+    assert sum(int(raw[o]) for o in earnings_raw.AFTER_REPORT_OUTCOMES) + raw["not_askable"] == 2
+
+    history = OFFERED["market.security_eps_history"]
+    assert {r["source_code"] for r in history} == {"yfinance"} and len(history) == 4
+    # THE DAY DATES ONLY THE QUARTER IT CAN BE THE REPORT OF: 78 days after 2026-09-30, while the
+    # June quarter, 170 days before, is another report.
+    dated = {r["period_ending"]: r["reported_date"] for r in history}
+    assert dated[date(2026, 9, 30)] == date(2026, 12, 17) and dated[date(2026, 6, 30)] is None
+    assert "market.earnings_calendar" not in OFFERED, "the calendar stays the company lane's"
+    insert = next(c for c in CALLS if c.startswith("insert into market.security_eps_history"))
+    assert "reported_date = coalesce(excluded.reported_date, stored_row.reported_date)" in insert
+
+
+def test_a_throttle_leaves_the_day_unmaterialised_so_it_is_asked_again(tmp_path: Path) -> None:
+    REPORTERS[:] = [(AAPL,), (NESTLE,)]
+    UNIVERSE[:] = [(AAPL, "AAPL", 10.0), (NESTLE, "NESN.SW", 1.0)]
+    with yahoo(
+        Yahoo(
+            {
+                "AAPL": yahoo_chart.YahooRefused("HTTP 429 Too Many Requests"),
+                "NESN.SW": EARNINGS_ONLY,
+            }
+        )
+    ):
+        result = run_after_report(tmp_path, "2026-12-17")
+    assert not result.success and "market.security_eps_history" not in OFFERED
+
+
+def test_the_after_report_schedule_asks_yesterday_and_each_earlier_day_no_run_completed() -> None:
+    def requested(tick: datetime) -> list[str]:
+        with (
+            dg.instance_for_test() as instance,
+            dg.build_schedule_context(instance=instance, scheduled_execution_time=tick) as context,
+        ):
+            requests = earnings_automation.yahoo_after_report(context)
+        assert isinstance(requests, list)
+        runs = [r for r in requests if isinstance(r, dg.RunRequest)]
+        assert len(runs) == len(requests) and len({r.run_key for r in runs}) == len(runs)
+        return [str(r.partition_key) for r in runs]
+
+    assert requested(datetime(2026, 12, 25, 3, 20, tzinfo=UTC)) == [
+        "2026-12-21",
+        "2026-12-22",
+        "2026-12-23",
+        "2026-12-24",
+    ]
+    # Never a day before the grid begins.
+    assert requested(datetime(2026, 12, 16, 3, 20, tzinfo=UTC)) == ["2026-12-15"]
+
+
+def test_the_new_schedules_ship_stopped_until_their_live_run() -> None:
+    assert (
+        earnings_automation.alpha_vantage_calendar.default_status
+        == dg.DefaultScheduleStatus.STOPPED
+    )
+    assert earnings_automation.yahoo_after_report.default_status == dg.DefaultScheduleStatus.STOPPED
+
+
+def test_the_alpha_vantage_schedule_asks_today_once() -> None:
+    tick = datetime(2026, 12, 23, 7, 10, tzinfo=UTC)
+    with (
+        dg.instance_for_test() as instance,
+        dg.build_schedule_context(instance=instance, scheduled_execution_time=tick) as context,
+    ):
+        requests = earnings_automation.alpha_vantage_calendar(context)
+    assert isinstance(requests, list)
+    (request,) = requests
+    assert isinstance(request, dg.RunRequest)
+    assert (request.partition_key, request.run_key) == (
+        "2026-12-23",
+        "alpha_vantage_calendar:2026-12-23",
+    )
+
+
+# --- Yahoo's frozen history ----------------------------------------------------------------------
+
+HISTORY_BODY = gzip.decompress(
+    (FIXTURES / "earnings" / "yahoo_earnings_history_AAPL.json.gz").read_bytes()
+)
+EMPTY_BODY = gzip.decompress(
+    (FIXTURES / "earnings" / "yahoo_earnings_history_ETRA.json.gz").read_bytes()
+)
+
+
+def test_the_history_is_loaded_per_company_and_dated_by_nasdaq_where_it_can_be(
+    tmp_path: Path,
+) -> None:
+    UNIVERSE[:] = [(AAPL, "AAPL", 10.0), (TOYOTA, "ETRA", 1.0)]
+    ANCHORS[:] = [(AAPL, "nasdaq", date(2025, 5, 1), date(2025, 3, 31))]
+    with dg.instance_for_test() as instance:
+        instance.add_dynamic_partitions(earnings_partitions.US_EARNINGS_HISTORY, [AAPL, TOYOTA])
+        with yahoo(Yahoo({"AAPL": HISTORY_BODY, "ETRA": EMPTY_BODY})):
+            result = dg.materialize(
+                [earnings_raw.raw_yahoo_earnings_history, earnings_core.yahoo_earnings_history],
+                instance=instance,
+                tags={ASSET_PARTITION_RANGE_START_TAG: AAPL, ASSET_PARTITION_RANGE_END_TAG: TOYOTA},
+                resources=resources(tmp_path),
+            )
+    assert result.success
+    raw = meta(result, "raw_yahoo_earnings_history")
+    assert (raw["answered"], raw["empty"], raw["unasked"], raw["requested"]) == (1, 1, 0, 2)
+    history = OFFERED["market.security_eps_history"]
+    assert {r["source_code"] for r in history} == {"yfinance-history"}
+    assert {r["security_id"] for r in history} == {AAPL}
+    newest = max(history, key=lambda r: r["period_ending"])
+    assert (newest["period_ending"], newest["reported_date"]) == (
+        date(2025, 3, 31),
+        date(2025, 5, 1),
+    )
+    stage2 = meta(result, "yahoo_earnings_history")
+    assert stage2["matched_to_nasdaq"] == 1 and stage2["companies"] == 2
+
+
+def test_the_history_grid_sensor_adds_us_equities_and_requests_nothing() -> None:
+    US[:] = [(AAPL,), (TOYOTA,)]
+    with dg.instance_for_test() as instance:
+        instance.add_dynamic_partitions(earnings_partitions.US_EARNINGS_HISTORY, [AAPL])
+        context = dg.build_sensor_context(instance=instance)
+        result = earnings_automation.us_earnings_history_keys(context, postgres=FakePostgres())
+    assert isinstance(result, dg.SensorResult) and not result.run_requests
+    (request,) = result.dynamic_partitions_requests or []
+    assert list(request.partition_keys) == [TOYOTA]
+
+
+# --- the company lane's Yahoo earnings -----------------------------------------------------------
 
 
 def _store_summary(tmp_path: Path, sid: str, symbol: str) -> None:
@@ -322,11 +460,13 @@ def _store_summary(tmp_path: Path, sid: str, symbol: str) -> None:
     pq.write_table(table, folder / f"{sid}.parquet")
 
 
-def test_yahoo_earnings_reads_the_stored_summaries_and_replaces_each_company_s_dates(
+def test_yahoo_earnings_reads_the_stored_summaries_replaces_each_company_s_dates_and_dates_quarters(
     tmp_path: Path,
 ) -> None:
     for sid, symbol in ((AAPL, "AAPL"), (TOYOTA, "7203.T"), (NESTLE, "NESN.SW")):
         _store_summary(tmp_path, sid, symbol)
+    # Alpha Vantage named Apple's June 2026 quarter as reported on 30 July.
+    CALENDAR[:] = [(AAPL, date(2026, 7, 30), "2026-06", "alpha-vantage", None)]
     with dg.instance_for_test() as instance:
         instance.add_dynamic_partitions(
             prices_partitions.SECURITY_PARTITION, [AAPL, TOYOTA, NESTLE]
@@ -336,17 +476,18 @@ def test_yahoo_earnings_reads_the_stored_summaries_and_replaces_each_company_s_d
             selection=[earnings_core.yahoo_earnings],
             instance=instance,
             tags={ASSET_PARTITION_RANGE_START_TAG: AAPL, ASSET_PARTITION_RANGE_END_TAG: NESTLE},
-            resources={
-                "postgres": FakePostgres(),
-                "parquet_io": ParquetIOManager(str(tmp_path)),
-                "raw_store": RawStore(base_path=str(tmp_path)),
-            },
+            resources=resources(tmp_path),
         )
     assert result.success
     calendar = OFFERED.get("market.earnings_calendar", [])
     history = OFFERED["market.security_eps_history"]
     assert {r["source_code"] for r in calendar + history} == {"yfinance"}
     assert len(history) == 8, "four quarters each for Apple and Toyota, none for Nestlé"
+    june = next(
+        r for r in history if r["security_id"] == AAPL and r["period_ending"] == date(2026, 6, 30)
+    )
+    assert june["reported_date"] == date(2026, 7, 30)
+    assert meta(result, "yahoo_earnings")["history_dated"] == 1
 
     # EVERY ANSWERED COMPANY'S YAHOO DATES ARE REPLACED, Nestlé's (which states none) included.
     retractions = [p for t, p in DELETES if "not exists" in t]

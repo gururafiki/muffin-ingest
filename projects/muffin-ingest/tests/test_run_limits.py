@@ -14,6 +14,8 @@ from dagster._core.storage.tags import MAX_RUNTIME_SECONDS_TAG
 
 from muffin_ingest_dagster.defs.companies.automation import COMPANY_SCHEDULE
 from muffin_ingest_dagster.defs.companies.raw import CompanyRun
+from muffin_ingest_dagster.defs.earnings.automation import AFTER_REPORT_SCHEDULE
+from muffin_ingest_dagster.defs.earnings.raw import AfterReportRun
 from muffin_ingest_dagster.defs.edinet.automation import DAILY_SCHEDULE as EDINET_DAILY
 from muffin_ingest_dagster.defs.edinet.raw import EdinetDayRun, EdinetFilingRun
 from muffin_ingest_dagster.defs.esef.raw import EsefRun
@@ -74,6 +76,8 @@ def test_the_two_sweeps_get_room_for_their_work_and_the_rest_are_short() -> None
 
     ESEF is the twelfth: five filers' lists and reports, one request every eight seconds, within a
     budget.
+
+    The visit after a report is the thirteenth: up to ~350 paced summary requests, within a budget.
     """
     limits = _limits()
     assert limits[SWEEP_SCHEDULE] == runtime.PRICE_RUN[MAX_RUNTIME_SECONDS_TAG]
@@ -95,6 +99,7 @@ def test_the_two_sweeps_get_room_for_their_work_and_the_rest_are_short() -> None
         EDINET_DAILY,
         "esef_filers_floor",
         "mops_filers_floor",
+        AFTER_REPORT_SCHEDULE,
     }
     assert limits["cninfo_filers_floor"] == runtime.CNINFO_RUN[MAX_RUNTIME_SECONDS_TAG]
     assert limits["cninfo_retention"] == runtime.CNINFO_RUN[MAX_RUNTIME_SECONDS_TAG]
@@ -124,6 +129,10 @@ def test_the_two_sweeps_get_room_for_their_work_and_the_rest_are_short() -> None
     assert float(runtime.MOPS_RUN[MAX_RUNTIME_SECONDS_TAG]) >= 2 * MopsRun().budget_seconds, (
         "below 2x the budget"
     )
+    assert limits[AFTER_REPORT_SCHEDULE] == runtime.COMPANY_RUN[MAX_RUNTIME_SECONDS_TAG]
+    assert (
+        float(runtime.COMPANY_RUN[MAX_RUNTIME_SECONDS_TAG]) >= 2 * AfterReportRun().budget_seconds
+    ), "below 2x the budget"
     others = {name: limit for name, limit in limits.items() if name not in long_lanes}
     assert set(others.values()) == {runtime.SHORT_RUN[MAX_RUNTIME_SECONDS_TAG]}, others
     assert float(runtime.PRICE_RUN[MAX_RUNTIME_SECONDS_TAG]) >= 3 * 579, "below 3x the slowest run"

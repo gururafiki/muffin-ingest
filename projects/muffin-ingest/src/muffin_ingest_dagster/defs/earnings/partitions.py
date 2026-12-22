@@ -1,26 +1,47 @@
-"""The nasdaq lane's daily grid, and what bounds a run."""
+"""The earnings lanes' grids, and what bounds a run (umbrella
+docs/specs/2026-12-22-us-earnings-after-nasdaq.md).
+
+THREE GRIDS, ONE PER WAY A PROVIDER IS ASKED (ingestion rule 6):
+  * `alpha_vantage_days`: one request a day returns the whole forward calendar, so the partition is
+    the day it was asked for. Alpha Vantage serves no past snapshot, so no backfill exists before
+    the first day.
+  * `report_days`: the companies that reported on a day are asked the next morning, one request
+    each, in ONE run. Partitioning that visit by company would make Dagster run each scattered
+    reporter alone (it runs only contiguous ranges): up to 437 runs on a peak day.
+  * `us_earnings_history`: one request per US company, loaded once. A grid of its own, holding only
+    US equities, so the load is contiguous: ~16 runs of 200 rather than one run per US company
+    scattered through the 14,000-key security grid.
+"""
 
 from datetime import timedelta
 
 import dagster as dg
 
-#: ONE PARTITION PER DATE, NASDAQ'S OWN GRAIN, from 2012 (the start of the stored history) to 21
-#: days ahead. `end_offset=1` is today, so 22 reaches today + 21: the forward window the calendar
-#: serves. About 5,450 keys, far under Dagster's 100,000 per asset.
-nasdaq_days = dg.DailyPartitionsDefinition(start_date="2012-01-01", timezone="UTC", end_offset=22)
+#: THE NAMES ARE STATE: Dagster keys partition status on them.
+alpha_vantage_days = dg.DailyPartitionsDefinition(
+    start_date="2026-12-22", timezone="UTC", end_offset=1
+)
+#: The first report day the visit can be asked about: the week before the lane began.
+REPORT_DAYS_START = "2026-12-15"
+report_days = dg.DailyPartitionsDefinition(start_date=REPORT_DAYS_START, timezone="UTC")
 
-#: The window the daily schedule re-asks: a past week, in which actuals are filled in, and the
-#: days ahead, in which dates are added and moved.
-WINDOW_PAST_DAYS = 7
-WINDOW_AHEAD_DAYS = 21
+US_EARNINGS_HISTORY = "us_earnings_history"
+us_earnings_history = dg.DynamicPartitionsDefinition(name=US_EARNINGS_HISTORY)
 
-#: Days a backfill run covers. A day costs one request at ~2.3 s plus the pacing, so 60 days are
-#: about four minutes, short of the run limit with room for a slow provider.
-DAYS_PER_RUN = 60
+#: Days a backfill of the after-report visit covers in one run: the companies of a day are the unit.
+REPORT_DAYS_PER_RUN = 1
 
-#: Spacing between two requests. The validation paced at one second over 50 days with no refusal.
-SECONDS_BETWEEN_REQUESTS = 1.0
+#: Companies per history run: ~200 requests at the price lane's 1.4 s is ~5 minutes.
+HISTORY_COMPANIES_PER_RUN = 200
 
-#: THE SCHEDULE RE-ASKS THE WINDOW DAILY, and the company job visits a seventh of the grid daily,
-#: so a day and a half without a materialisation is a lane that stopped, as for the company lane.
+#: The after-report schedule also re-asks this many earlier days whose partition is missing, so a
+#: day whose run was refused is asked again rather than left behind.
+REPORT_LOOKBACK_DAYS = 3
+
+#: Wall-clock budget of one after-report run. ~350 companies on the busiest day at 1.4 s each is
+#: ~8 minutes; the run limit (30) is twice this, so stage 2 always has room after it.
+REPORT_BUDGET_SECONDS = 900
+
+#: ALPHA VANTAGE IS ASKED DAILY and the after-report visit runs daily, so a day and a half without a
+#: materialisation is a lane that stopped.
 FRESH = dg.FreshnessPolicy.time_window(fail_window=timedelta(hours=36))

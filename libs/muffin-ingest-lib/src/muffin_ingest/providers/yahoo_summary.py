@@ -67,6 +67,13 @@ MODULES: tuple[str, ...] = (
 )
 
 
+#: THE EARNINGS MODULES ALONE, for the visit the morning after a company reports (umbrella
+#: docs/specs/2026-12-22-us-earnings-after-nasdaq.md): `earningsHistory` is the surprise, the rest
+#: is what `facets.earnings.normalise_yahoo` reads beside it. Measured 2026-12-22 on AAPL: 3.9 KB
+#: against 294 KB for every module, in the same one request.
+EARNINGS_MODULES: tuple[str, ...] = ("quoteType", "calendarEvents", "earnings", "earningsHistory")
+
+
 #: YAHOO'S TWO WORDINGS FOR A SYMBOL IT DOES NOT CARRY, measured from the node 2026-10-18:
 #: `Quote not found for symbol: ZZQQXX` (and `ZZQQXX.BK`, `BDMS-F.BK`), and
 #: `Quote not found for ticker symbol: KEY/R.TO` for every symbol containing a `/` (`ACS/D.MC`,
@@ -120,7 +127,13 @@ def _refusal(status: int, body: bytes) -> yahoo_chart.YahooRefused | None:
     return None
 
 
-def fetch(symbol: str, session: Session, *, timeout_s: float = 20.0) -> Document:
+def fetch(
+    symbol: str,
+    session: Session,
+    *,
+    modules: tuple[str, ...] = MODULES,
+    timeout_s: float = 20.0,
+) -> Document:
     """The response body, exactly as Yahoo sent it, with the crumb redacted from the stored URL.
 
     A refusal raises; an answer, including one stating that the symbol does not exist, is returned.
@@ -132,7 +145,7 @@ def fetch(symbol: str, session: Session, *, timeout_s: float = 20.0) -> Document
     # `formatted=false`, AS yfinance ASKS: numbers arrive bare (`0.0133`) rather than as
     # `{"raw": 0.0133, "fmt": "1.33%"}`, so the body is smaller. Not complete, though: officers'
     # pay stays wrapped either way, so `value` reads both shapes.
-    params = {"modules": ",".join(MODULES), "formatted": "false", "crumb": session.crumb}
+    params = {"modules": ",".join(modules), "formatted": "false", "crumb": session.crumb}
     refusal: yahoo_chart.YahooRefused | None = None
     with metrics.request("yahoo-summary") as outcome:
         try:

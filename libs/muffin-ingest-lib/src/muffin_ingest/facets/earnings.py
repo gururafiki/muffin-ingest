@@ -1,4 +1,12 @@
-"""Earnings dates and surprises, from nasdaq's daily calendar and Yahoo's stored summaries.
+"""Earnings dates and surprises: Alpha Vantage's calendar, Yahoo's summaries and Yahoo's frozen
+per-ticker history; nasdaq's stored calendar is still read here for a replay.
+
+SINCE 2026-12-22 (umbrella docs/specs/2026-12-22-us-earnings-after-nasdaq.md) nasdaq no longer
+answers us, and its lane is retired. Upcoming US dates and consensus come from Alpha Vantage
+(`normalise_alpha_vantage`); actuals and surprises from Yahoo's `earningsHistory`, read at the
+weekly company visit and the morning after each report (`normalise_yahoo`), dated by the stored
+calendar (`report_dates`); and the older quarters from Yahoo's per-ticker history, loaded once
+(`normalise_yahoo_history`).
 
 Stage 2 of Phase 6b's earnings lanes (umbrella docs/specs/2026-11-21-macro-and-events.md, decision
 3: both sources, every row naming its provider, the serving views choosing per company). Rows go to
@@ -27,6 +35,8 @@ YAHOO, from the `raw_yahoo_summary` documents the company lane already stores (n
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import re
 from calendar import monthrange
@@ -36,11 +46,13 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from muffin_ingest.providers import yahoo_chart, yahoo_summary
+from muffin_ingest.providers import alpha_vantage, yahoo_chart, yahoo_earnings, yahoo_summary
 
 #: The source each provider's rows are written under.
 NASDAQ = "nasdaq"
 YAHOO = "yfinance"
+ALPHA_VANTAGE = alpha_vantage.SOURCE
+YAHOO_HISTORY = "yfinance-history"
 
 #: How long a calendar row is kept, the edge's prune: a date older than this serves no page.
 CALENDAR_DAYS = 90
@@ -437,3 +449,352 @@ def normalise_yahoo(rows: Sequence[Mapping[str, Any]], *, today: date) -> Normal
                 }
             )
     return out
+
+
+# --- Alpha Vantage's calendar --------------------------------------------------------------------
+
+#: Alpha Vantage's `timeOfTheDay`, in the vocabulary the calendar already holds (nasdaq's, which the
+#: stock page renders). Blank is the commonest value (1,641 of 1,689 on 2026-12-22): not supplied.
+_AV_TIMES = {"pre-market": "pre-market", "post-market": "after-hours", "": "not-supplied"}
+
+
+def av_security_symbol(symbol: str) -> str:
+    """Alpha Vantage's spelling of a share class (`MOG.A`) in ours (`MOG-A`)."""
+    return symbol.strip().upper().replace(".", "-")
+
+
+@dataclass(frozen=True)
+class AlphaVantageAnswer:
+    outcome: str
+    rows: tuple[dict[str, str], ...] = ()
+
+
+def read_alpha_vantage(body: bytes) -> AlphaVantageAnswer:
+    """One stored answer, classified, with its CSV rows when it is the calendar."""
+    outcome = alpha_vantage.classify(body)
+    if outcome != "answered":
+        return AlphaVantageAnswer(outcome)
+    text = body.decode("utf-8", errors="replace").lstrip("﻿")
+    rows = tuple(dict(r) for r in csv.DictReader(io.StringIO(text)))
+    return AlphaVantageAnswer("answered", rows)
+
+
+def _iso_date(text: Any) -> date | None:
+    try:
+        return date.fromisoformat(str(text).strip())
+    except ValueError:
+        return None
+
+
+def normalise_alpha_vantage(
+    rows: Sequence[Mapping[str, Any]], *, ids: Mapping[str, str]
+) -> tuple[Normalised, tuple[date, date] | None]:
+    """The newest readable answer to calendar rows, and the window of dates it covers.
+
+    ONE ANSWER IS THE WHOLE FORWARD CALENDAR, so the newest one decides: a company it no longer
+    lists has moved its report or reported. The window runs from the day the answer was asked for
+    (`day`) to its last date; only rows inside it may be retracted, because the rows dated before it
+    are the report dates the history is dated by.
+
+    `ids` maps an upper-case symbol to its security; a symbol is looked up in our spelling first.
+    """
+    stats = {f"documents_{o}": 0 for o in alpha_vantage.OUTCOMES}
+    stats.update({"legacy_rows": 0, "listed": 0, "matched": 0, "with_estimate": 0, "undated": 0})
+    newest: tuple[Mapping[str, Any], AlphaVantageAnswer] | None = None
+    for row in sorted(rows, key=_fetch_order, reverse=True):
+        if row.get("body") is None:
+            stats["legacy_rows"] += 1
+            continue
+        answer = read_alpha_vantage(bytes(row["body"]))
+        stats[f"documents_{answer.outcome}"] += 1
+        if newest is None and answer.outcome == "answered":
+            newest = (row, answer)
+    out = Normalised(stats=stats)
+    if newest is None:
+        return out, None
+    document, answer = newest
+    day = _iso_date(document.get("day"))
+    fetched = str(document.get("fetched_at") or "") or None
+    for item in answer.rows:
+        symbol = str(item.get("symbol") or "").strip().upper()
+        report = _iso_date(item.get("reportDate"))
+        if not symbol or report is None:
+            stats["undated"] += 1
+            continue
+        stats["listed"] += 1
+        sid = ids.get(av_security_symbol(symbol)) or ids.get(symbol)
+        stats["matched"] += sid is not None
+        estimate = money(item.get("estimate"))
+        stats["with_estimate"] += estimate is not None
+        fiscal = _iso_date(item.get("fiscalDateEnding"))
+        name = str(item.get("name") or "").strip()
+        out.calendar.append(
+            {
+                "source_code": ALPHA_VANTAGE,
+                "symbol": symbol,
+                "report_date": report,
+                "security_id": sid,
+                "name": name or None,
+                "eps_consensus": estimate,
+                # THE FORM THE CALENDAR ALREADY HOLDS: the quarter's month, `2026-09`.
+                "period_ending": fiscal.isoformat()[:7] if fiscal else None,
+                "reporting_time": _AV_TIMES.get(
+                    str(item.get("timeOfTheDay") or "").strip().lower(), "not-supplied"
+                ),
+                "as_of": fetched,
+            }
+        )
+    dates = [r["report_date"] for r in out.calendar]
+    if day is None:
+        return out, None
+    out.answered.append(day.isoformat())
+    return out, (day, max([day, *dates]))
+
+
+# --- Yahoo's per-ticker history, loaded once -----------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Anchors:
+    """What the stored history already says about one company's quarters.
+
+    `reports` are nasdaq's (report date, quarter end) pairs, which date the overlap exactly.
+    `residues` are the quarter-end months of the company's cycle, as `month % 3`.
+    """
+
+    reports: tuple[tuple[date, date], ...] = ()
+    residues: frozenset[int] = frozenset()
+
+
+def _month_end(year: int, month: int) -> date:
+    return date(year, month, monthrange(year, month)[1])
+
+
+def _quarter_before(report: date, residues: frozenset[int], lag_days: int) -> date | None:
+    """The latest month end in the cycle that falls at least `lag_days` before the report."""
+    limit = report - timedelta(days=lag_days)
+    year, month = limit.year, limit.month
+    for _ in range(14):
+        end = _month_end(year, month)
+        if month % 3 in residues and end <= limit:
+            return end
+        month -= 1
+        if month == 0:
+            year, month = year - 1, 12
+    return None
+
+
+def _report_day(row: Mapping[str, Any]) -> date | None:
+    """The report's day in the exchange's zone: Yahoo's UTC moment plus its stated offset."""
+    text = row.get("startdatetime")
+    if not isinstance(text, str) or not text:
+        return None
+    try:
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    offset = row.get("gmtOffsetMilliSeconds")
+    if isinstance(offset, int | float) and not isinstance(offset, bool):
+        moment = moment + timedelta(milliseconds=offset)
+    return moment.date()
+
+
+def _finite(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    number = float(value)
+    return number if number == number and abs(number) != float("inf") else None
+
+
+#: THE LAG between a quarter's end and its report: the default, and the most a learned lag may be.
+#: Measured 2026-12-22 on 2,230 reports nasdaq dates: requiring 7 days placed 2,206 correctly.
+DEFAULT_LAG_DAYS = 7
+
+#: A matched report within this many days of nasdaq's date is the same report.
+SAME_REPORT_DAYS = 3
+
+
+def normalise_yahoo_history(
+    rows: Sequence[Mapping[str, Any]], *, anchors: Mapping[str, Anchors]
+) -> Normalised:
+    """Stored pages to history rows under `yfinance-history`, each dated to its fiscal quarter.
+
+    THE ENDPOINT NAMES NO PERIOD (`quarter` reads `1` on every row), so it is derived:
+      * a report nasdaq dates within 3 days gives nasdaq's quarter end;
+      * otherwise the latest month end in the company's quarter cycle at least L days before the
+        report. L is 7, or less where the company's matched reports show it reports sooner: its
+        smallest lag less 3 days. A 52/53-week reporter such as COST reports BEFORE the month end
+        its quarter is labelled with, so a fixed 7 misses it. NEVER MORE THAN 7: a lag learned
+        upwards (a company whose matched reports were all annual, 60 days late) would push a quick
+        quarterly report into the quarter before.
+    Measured 2026-12-22 by leave-one-out over 1,282 nasdaq-dated reports of 30 US companies: this
+    rule placed 1,282; the learned lag alone 1,280; a fixed 7 days 1,259 (every miss COST's).
+    A quarter reached twice keeps the newer report. Each company's pages come from its newest fetch.
+    """
+    stats = {
+        "pages": 0,
+        "unreadable": 0,
+        "companies": 0,
+        "earnings_rows": 0,
+        "other_events": 0,
+        "without_figures": 0,
+        "undated": 0,
+        "matched_to_nasdaq": 0,
+        "derived": 0,
+        "no_quarter": 0,
+        "quarters": 0,
+        "collapsed": 0,
+    }
+    # EACH COMPANY'S PAGES COME FROM ONE RUN, THE NEWEST: a page of an older run must not be
+    # read beside the newer answer's pages as if they were one answer.
+    runs: dict[str, dict[str, list[Mapping[str, Any]]]] = {}
+    for row in rows:
+        sid = row.get("security_id")
+        if sid is None or row.get("body") is None:
+            continue
+        runs.setdefault(str(sid), {}).setdefault(str(row.get("run_id") or ""), []).append(row)
+    pages = {
+        sid: max(
+            by_run.values(), key=lambda docs: max(str(d.get("fetched_at") or "") for d in docs)
+        )
+        for sid, by_run in runs.items()
+    }
+
+    out = Normalised(stats=stats)
+    for sid, documents in sorted(pages.items()):
+        stats["companies"] += 1
+        anchor = anchors.get(sid, Anchors())
+        events: list[tuple[date, dict[str, Any], str | None]] = []
+        for document in documents:
+            stats["pages"] += 1
+            answer = yahoo_earnings.read(bytes(document["body"]))
+            if answer is None:
+                stats["unreadable"] += 1
+                continue
+            fetched = str(document.get("fetched_at") or "") or None
+            for item in answer.rows:
+                if str(item.get("eventtype")) != yahoo_earnings.EARNINGS_EVENT:
+                    stats["other_events"] += 1
+                    continue
+                stats["earnings_rows"] += 1
+                actual = _finite(item.get("epsactual"))
+                estimate = _finite(item.get("epsestimate"))
+                if actual is None and estimate is None:
+                    stats["without_figures"] += 1
+                    continue
+                day = _report_day(item)
+                if day is None:
+                    stats["undated"] += 1
+                    continue
+                events.append((day, item, fetched))
+        matched: dict[date, date] = {}
+        lags: list[int] = []
+        for day, _, _ in events:
+            near = [
+                (abs((d - day).days), p)
+                for d, p in anchor.reports
+                if abs((d - day).days) <= SAME_REPORT_DAYS
+            ]
+            if near:
+                period = min(near)[1]
+                matched[day] = period
+                lags.append((day - period).days)
+        lag = min(DEFAULT_LAG_DAYS, min(lags) - SAME_REPORT_DAYS) if lags else DEFAULT_LAG_DAYS
+        residues = anchor.residues or frozenset({0})
+        by_quarter: dict[date, dict[str, Any]] = {}
+        for day, item, fetched in events:
+            found = matched.get(day)
+            if found is not None:
+                stats["matched_to_nasdaq"] += 1
+            else:
+                found = _quarter_before(day, residues, lag)
+                if found is None:
+                    stats["no_quarter"] += 1
+                    continue
+                stats["derived"] += 1
+            period = found
+            actual = _finite(item.get("epsactual"))
+            estimate = _finite(item.get("epsestimate"))
+            pct = _finite(item.get("epssurprisepct"))
+            row = {
+                "security_id": sid,
+                "period_ending": period,
+                "source_code": YAHOO_HISTORY,
+                "eps_actual": actual,
+                "eps_estimated": estimate,
+                "surprise": None
+                if actual is None or estimate is None
+                else round(actual - estimate, 6),
+                # ALREADY A PERCENT (AAPL 2025-05-01: 1.41), unlike `earningsHistory`'s fraction.
+                "surprise_pct": pct,
+                "reported_date": day,
+                "as_of": fetched,
+            }
+            held = by_quarter.get(period)
+            if held is not None:
+                stats["collapsed"] += 1
+                if held["reported_date"] >= day:
+                    continue
+            by_quarter[period] = row
+        stats["quarters"] += len(by_quarter)
+        out.history.extend(by_quarter[p] for p in sorted(by_quarter))
+        out.answered.append(sid)
+    return out
+
+
+# --- Report dates for Yahoo's quarters -----------------------------------------------------------
+
+#: A report falls this many days after its quarter's end at most, for the fallback match: 10-K
+#: deadlines run to 90 days, and a foreign filer's a little more.
+REPORT_WITHIN_DAYS = 100
+
+
+def report_dates(
+    history: Sequence[Mapping[str, Any]],
+    calendar: Sequence[Mapping[str, Any]],
+    *,
+    today: date,
+    extra: Mapping[str, date] | None = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """History rows with `reported_date` filled from the stored calendar, and how many were dated.
+
+    Yahoo's `earningsHistory` carries no report date; the calendar does. In order:
+      1. an Alpha Vantage or nasdaq row of the same security whose quarter month equals the
+         quarter's (`2026-09`), the source's own statement of which quarter it reports;
+      2. otherwise the earliest Yahoo date that is not an estimate, or a date the run supplies
+         (`extra`: the day the after-report visit was asked for), 1 to 100 days after the quarter
+         end.
+    Only dates on or before `today` count. A row already dated is left as it is.
+    """
+    by_period: dict[tuple[str, str], list[date]] = {}
+    loose: dict[str, list[date]] = {}
+    for row in calendar:
+        sid = row.get("security_id")
+        day = row.get("report_date")
+        if sid is None or not isinstance(day, date) or day > today:
+            continue
+        source = row.get("source_code")
+        period = row.get("period_ending")
+        if source in (ALPHA_VANTAGE, NASDAQ) and isinstance(period, str) and period:
+            by_period.setdefault((str(sid), period[:7]), []).append(day)
+        elif source == YAHOO and row.get("is_date_estimate") is False:
+            loose.setdefault(str(sid), []).append(day)
+    for sid, day in (extra or {}).items():
+        if day <= today:
+            loose.setdefault(str(sid), []).append(day)
+
+    out: list[dict[str, Any]] = []
+    dated = 0
+    for row in history:
+        new = dict(row)
+        period = row.get("period_ending")
+        if new.get("reported_date") is None and isinstance(period, date):
+            sid = str(row.get("security_id"))
+            exact = [d for d in by_period.get((sid, period.isoformat()[:7]), []) if d > period]
+            near = [d for d in loose.get(sid, []) if 1 <= (d - period).days <= REPORT_WITHIN_DAYS]
+            found = min(exact) if exact else (min(near) if near else None)
+            if found is not None:
+                new["reported_date"] = found
+                dated += 1
+        out.append(new)
+    return out, dated

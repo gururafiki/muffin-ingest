@@ -212,6 +212,7 @@ def upsert(
     compare: Sequence[str] | None = None,
     computed: Sequence[str] = (),
     constraint: str | None = None,
+    keep_when_null: Sequence[str] = (),
 ) -> WriteResult:
     """Insert many rows, updating on conflict — and dedupe on the conflict key first, always.
 
@@ -252,6 +253,13 @@ def upsert(
     runs on the whole conflict key, and without it a cross-tab cell and the flat member of the same
     axis collapse into one row before the statement ever sees them.
 
+    `keep_when_null` NAMES UPDATED COLUMNS WHOSE STORED VALUE A NULL NEVER REPLACES: the update
+    writes `coalesce(offered, stored)`. For a fact only some reads can state. Yahoo's
+    `earningsHistory` carries no report date; the date comes from the stored calendar, which is
+    pruned after 90 days, so the weekly visit re-reading an old quarter would otherwise erase the
+    date the visit after the report wrote (umbrella
+    docs/specs/2026-12-22-us-earnings-after-nasdaq.md).
+
     `constraint` NAMES THE UNIQUE CONSTRAINT THE STATEMENT CONFLICTS ON, in place of the column list
     Postgres would otherwise infer it from. `conflict` still keys the dedupe and must be that
     constraint's columns. For a table whose key is about to gain a column: `on conflict (a, b)`
@@ -270,6 +278,10 @@ def upsert(
         raise WriterError("only_replacing guards an update; it needs `update` and a column")
     if merge_json and update is None:
         raise WriterError("merge_json merges on update; with DO NOTHING there is nothing to merge")
+    if keep_when_null and update is None:
+        raise WriterError(
+            "keep_when_null guards an update; with DO NOTHING there is nothing to keep"
+        )
     if compare is not None and update is None:
         raise WriterError("compare guards an update; with DO NOTHING there is nothing to compare")
     if update is not None and set(computed) & set(update):
@@ -312,6 +324,13 @@ def upsert(
         unknown = merged - set(setters)
         if unknown:
             raise WriterError(f"merge_json column(s) {sorted(unknown)} are not being updated")
+        kept = {_ident(c) for c in keep_when_null}
+        if kept - set(setters):
+            raise WriterError(
+                f"keep_when_null column(s) {sorted(kept - set(setters))} are not updated"
+            )
+        if kept & merged:
+            raise WriterError("a column is either merged or kept, not both")
         compared = list(setters) if compare is None else [_ident(c) for c in compare]
         if not compared or set(compared) - set(setters):
             raise WriterError(
@@ -321,6 +340,8 @@ def upsert(
         def offered_value(c: str) -> str:
             if c in merged:
                 return f"coalesce({_STORED}.{c}, '{{}}'::jsonb) || jsonb_strip_nulls(excluded.{c})"
+            if c in kept:
+                return f"coalesce(excluded.{c}, {_STORED}.{c})"
             return f"excluded.{c}"
 
         assignments = ", ".join(f"{_ident(c)} = {offered_value(c)}" for c in setters)

@@ -97,11 +97,11 @@ CACHE_LOCATIONS: dict[str, str] = {
     "cninfo-static": "static.cninfo.com.cn",
     "wikidata": "query.wikidata.org",
     "yahoo": "query2.finance.yahoo.com",
-    # Phase 6b: per-company RSS headlines (not cached) and nasdaq's earnings calendar by date.
+    # Phase 6b: per-company RSS headlines (not cached).
     "yahoo-rss": "feeds.finance.yahoo.com",
-    "nasdaq": "api.nasdaq.com",
     # Japan's monthly CPI, which OECD stopped publishing in 2021-06 (BIS's WS_LONG_CPI).
     "bis": "stats.bis.org",
+    # Alpha Vantage's earnings calendar, which replaced nasdaq's on 2026-12-22 (not cached).
     "alphavantage": "www.alphavantage.co",
     "tiingo": "api.tiingo.com",
     "openbb": "openbb-api",
