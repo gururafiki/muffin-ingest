@@ -3412,7 +3412,7 @@
   "schedules": {
     "alpha_vantage_calendar": {
       "cron_schedule": "10 7 * * *",
-      "default_status": "STOPPED",
+      "default_status": "RUNNING",
       "execution_timezone": null,
       "job": "alpha_vantage_calendar"
     },
@@ -3568,7 +3568,7 @@
     },
     "yahoo_after_report": {
       "cron_schedule": "20 3 * * *",
-      "default_status": "STOPPED",
+      "default_status": "RUNNING",
       "execution_timezone": null,
       "job": "yahoo_after_report"
     },
