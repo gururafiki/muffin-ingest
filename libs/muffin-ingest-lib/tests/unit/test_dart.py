@@ -13,7 +13,10 @@ Trimmed 2026-12-22 from the node's raw files: Shinhan's (`00382199`, rcept 20261
 Hana's (`00547583`, rcept 20260814004019) FY2025 annual reports, cut to their segment tables: every
 fact of a concept tagged on a segment context, with its undimensioned and column figures, the
 contexts and units those facts use, and a label linkbase holding those concepts' standard Korean
-labels. Shinhan tags no total-income line; Hana labels its own 총영업이익.
+labels. Shinhan tags no total-income line; Hana labels its own 총영업이익. Woori's (`01350869`,
+rcept 20260313001235) the same way, 2026-12-23. EACH FACT SITS IN THE ORDER ITS CONTEXT IS FIRST
+USED IN THE FULL INSTANCE: the reader keeps the first of equally ranked totals, and a first trim
+that put the segment-total column before the consolidated context made Woori reconcile by accident.
 """
 
 from __future__ import annotations
@@ -39,6 +42,7 @@ SAMSUNG_2015 = (FIXTURES / "samsung_20150331002915.zip").read_bytes()
 HPSP_FY2025 = (FIXTURES / "hpsp_20260319000776.zip").read_bytes()
 SHINHAN_FY2025 = (FIXTURES / "shinhan_20261007000218.zip").read_bytes()
 HANA_FY2025 = (FIXTURES / "hana_20260814004019.zip").read_bytes()
+WOORI_FY2025 = (FIXTURES / "woori_20260313001235.zip").read_bytes()
 VOCABULARY = json.loads((FIXTURES.parent / "segments" / "vocabulary.json").read_bytes())
 AXES = [AxisSpec(**a) for a in VOCABULARY["axes"]]
 CONCEPTS = [ConceptSpec(**c) for c in VOCABULARY["concepts"]]
@@ -312,6 +316,34 @@ def test_a_filing_that_already_places_a_split_keeps_it() -> None:
     facts = segments.segment_facts(text, BANK_VOCABULARY)
     assert segments.places_a_revenue_split(facts)
     assert fd.with_bank_total_income(text, b"not a zip", BANK_VOCABULARY, facts) == (facts, None)
+
+
+def test_a_cell_missing_the_consolidation_qualifier_reconciles_to_the_column_carrying_it() -> None:
+    """Woori tags its segment cells without `SegmentConsolidationItemsAxis` and its segment total on
+    it, at `OperatingSegmentsMember`. Offered only the consolidated 10.96 T won, its seven segments
+    placed nothing; offered the column they sum to, both its operating profit and its rebuilt total
+    income place (FY2025 12.67 T, FY2024 11.83 T)."""
+    facts, bank = _read_bank(WOORI_FY2025)
+    assert bank == "rebuilt"
+    for year, total, members in (
+        ("2025-12-31", 12_668_304_000_000, 7),
+        ("2024-12-31", 11_825_116_000_000, 6),
+    ):
+        split = _total_income_split(facts, year)
+        assert len(split) == members
+        assert sum(v for v, _, _ in split.values()) == total
+        assert {to for _, to, _ in split.values()} == {total}
+    profit = [
+        f
+        for f in facts
+        if f.metric_code == "operating_income"
+        and f.partition_id
+        and f.period_type == "annual"
+        and f.period_ending == "2025-12-31"
+        and not f.parent_member
+    ]
+    assert len(profit) == 7
+    assert {f.reconciled_to for f in profit} == {5_303_903_000_000}
 
 
 def test_a_concept_s_standard_korean_label_is_read() -> None:
