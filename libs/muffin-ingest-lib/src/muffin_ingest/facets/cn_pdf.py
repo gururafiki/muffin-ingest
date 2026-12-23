@@ -83,6 +83,9 @@ _UNIT = re.compile(
 #: 2026-11-26). Read only from the header block, outside the name column. The bracket closes on the
 #: unit, so a price's `（元/吨）` is no unit.
 _HEADER_UNIT = re.compile(r"[（(]\s*(亿元|千万元|百万元|万元|千元|元)\s*[)）]")
+#: A unit in the revenue label's cell of the current form, which may name the currency:
+#: `营业收入（人民币百万元）` (中国石化 FY2025). The bracket closes on the unit, as above.
+_CELL_UNIT = re.compile(r"[（(]\s*(?:人民币)?\s*(亿元|千万元|百万元|万元|千元|元)\s*[)）]")
 _SCALE = {
     "元": 1,
     "千元": 1_000,
@@ -117,11 +120,43 @@ CN_TABLES: tuple[tuple[str, str], ...] = (
     ("主营业务分行业情况", "cninfo:分行业"),
     ("主营业务分产品情况", "cninfo:分产品"),
     ("主营业务分地区情况", "cninfo:分地区"),
+    # A SECURITIES FIRM'S FORM: its lines are businesses (`业务类别`), not industries. 广发证券
+    # (000776) and 国信证券 (002736) head the table `主营业务分业务情况`.
+    ("主营业务分业务情况", "cninfo:分业务"),
 )
 
-NAME_HDR = ("分行业", "分产品", "分地区")
+#: The headings that open the mandated tables: the industry table's, or a securities firm's
+#: business table in its place (广发证券 prints no `主营业务分行业情况` at all).
+_OPENING_HEADINGS = (CN_TABLES[0][0], "主营业务分业务情况")
+#: The axis a securities firm's business table is read on (`segment_facts_from_pdf`).
+_BROKER_AXIS = "cninfo:分业务"
+_REGION_HEADING, _REGION_AXIS = CN_TABLES[2]
+#: How many pages after its business table a securities firm's region table is looked for.
+_BROKER_REGION_PAGES = 10
+#: A count column's empty cell: `-`, or `---` (国元证券 (000728) FY2016, beside `合计`).
+_DASHES = re.compile(r"^[-\uff0d\u2014\u2013]+$")
+#: The grand total that ends a region table with no cost column (`costless`, `counts`): its next
+#: rows are another table's. 华西证券 (002926) FY2017 follows its regions' revenue with their
+#: operating profit, same layout, no heading the reader knows; 天士力 (600436) FY2011 its regions'
+#: `合计` with its five largest suppliers, whose purchases fell in the revenue column.
+#: A year over a column (`2025年`, or its `年` alone beside the digits): a header's, not a label
+#: that starts another table.
+_YEAR_LABEL = re.compile(r"^\s*(?:\d{4})?\s*年度?\s*$")
+_GRAND_TOTAL = re.compile(r"^(?:合计|总计)\s*[:：]?$")
+
+NAME_HDR = ("分行业", "分产品", "分地区", "业务类别")
+#: A region table's name labels when it has no cost column (华能国际 FY2012: `地区`).
+REGION_NAME_HDR = ("地区", "分地区")
+#: The older form's revenue label, read in this form only as a region table's.
+_OLDER_REV_HDR = "主营业务收入"
 REV_HDR = "营业收入"
 COST_HDR = "营业成本"
+#: A SECURITIES FIRM'S LABELS: its revenue is `营业总收入` (fee, interest and investment income,
+#: 广发证券, 国信证券) and its cost column is OPERATING EXPENDITURE, `营业支出` (国信证券, 中金公司)
+#: or `营业总支出` (广发证券), which is no cost of revenue and is stored as its own metric.
+REV_LABELS = (REV_HDR, "营业总收入")
+COST_LABELS = (COST_HDR, "营业支出", "营业总支出")
+EXPENDITURE_LABELS = ("营业支出", "营业总支出")
 
 #: SHENZHEN'S FORM: ONE TABLE, `营业收入构成` ("revenue composition"). Measured 2026-11-16 in the
 #: Dagster drain's first runs: 0 of 562 Shenzhen reports gave rows, against 61 of 163 Shanghai
@@ -442,6 +477,9 @@ class CnSegmentRow:
     #: kept as a figure in partition 0, in no target and no split (the user, 2026-12-07: every
     #: figure of the disclosure is kept).
     kept: bool = False
+    #: What the cost column measures, from its label: `营业成本` is cost of revenue, while a
+    #: securities firm's `营业支出` is its operating expenditure (`EXPENDITURE_LABELS`).
+    cost_metric: str = "cost_of_revenue"
 
 
 @dataclass(frozen=True, slots=True)
@@ -596,6 +634,8 @@ class _Row:
     names: list[tuple[float, str]]
     #: A row of a group kept as figures (`CnSegmentRow.kept`).
     kept: bool = False
+    #: `CnSegmentRow.cost_metric`.
+    cost_metric: str = "cost_of_revenue"
 
 
 def _distance(row: _Row, y: float) -> float:
@@ -624,6 +664,7 @@ def parse_segment_page(
     composition: bool = False,
     older: bool = False,
     headerless: bool = False,
+    read_before: frozenset[str] = frozenset(),
 ) -> list[CnSegmentRow]:
     """Rebuild the mandated tables from one page's positioned text, or with `composition` the
     Shenzhen `营业收入构成` table (`COMPOSITION`), read with the same machinery: its amount column
@@ -685,13 +726,16 @@ def parse_segment_page(
     name_end = rev_end = cost_end = 0.0
     rev, cost = _Column(), _Column()
     cost_held: float | None = None
+    #: What the open table's cost column measures (`CnSegmentRow.cost_metric`).
+    cost_metric = "cost_of_revenue"
     top: float | None = None
     #: The row just emitted is still owed its cost (its cell is being set).
     owed = False
     #: The unit in force when the open table's heading was read.
     opened_at = scale
-    #: The axes whose table header has been read: each is read once.
-    read: set[str] = set()
+    #: The axes whose table header has been read: each is read once. `read_before` names those an
+    #: earlier page read (a securities firm's business table, pages before its regions).
+    read: set[str] = set(read_before)
     #: Reading the composition table (from its heading until it ends), and whether its header has
     #: been read (a second heading after it is another year's table).
     composing = composed = False
@@ -703,6 +747,11 @@ def parse_segment_page(
     #: The table's edges, once its header is read: nothing ending left of `name_lo` or starting
     #: right of `name_hi` is the table's (`_GUTTER`).
     name_lo, name_hi = 0.0, _NO_EDGE
+    #: A count column between the names and the revenue (a securities firm's `营业部数量`): its
+    #: figures are dropped from every line, never read as a name's suffix or as revenue.
+    counts: tuple[float, float] | None = None
+    #: A region table with no cost column is open (`_REGION_AXIS`, the current form).
+    costless = False
     #: Where the older form's header line was: the header's other lines are no rows.
     header_y: float | None = None
 
@@ -716,6 +765,18 @@ def parse_segment_page(
 
     heights = [sum(i.y for i in line) / len(line) for line in lines]
     to_the_fen = any(_MONEY_TO_THE_FEN.match(i.s.strip()) for i in items)
+    #: The table states its unit as yuan (`单位：元`), rather than yuan being the default.
+    yuan_stated = False
+    fen_in: dict[tuple[float, float], bool] = {}
+
+    def column_to_the_fen(lo: float, hi: float) -> bool:
+        """Whether a money column prints to the fen anywhere on the page: judged in the column,
+        not the page, since a change column's `24,827.63` (%) is no money (中金公司 FY2025)."""
+        if (lo, hi) not in fen_in:
+            fen_in[(lo, hi)] = any(
+                _MONEY_TO_THE_FEN.match(i.s.strip()) for i in items if lo < _end(i) <= hi
+            )
+        return fen_in[(lo, hi)]
 
     def column(n: int, lo: float, hi: float) -> list[str]:
         return [i.s.strip() for i in lines[n] if lo < _end(i) <= hi and _NUMERIC.match(i.s.strip())]
@@ -742,11 +803,17 @@ def parse_segment_page(
                     out.append(fragment + "0")
                 else:
                     out.append(fragment)
-            elif (scale > 1 or (older and not to_the_fen)) and (
-                _WHOLE.match(so_far) or _WHOLE.match(fragment)
-            ):
+            elif (
+                scale > 1
+                or (older and not to_the_fen)
+                or (yuan_stated and not column_to_the_fen(lo, hi))
+            ) and (_WHOLE.match(so_far) or _WHOLE.match(fragment)):
                 # A table in 千元 or larger may print whole numbers, the composition table and the
                 # mandated one alike (中国中铁 (601390) FY2022 and FY2023, `1,087,585,457` 千元).
+                # So may one that STATES yuan, where its money columns print nothing to the fen:
+                # TCL科技 (000100) FY2025 and 中金公司 (601995) FY2025 state whole yuan under
+                # `单位：元` / `单位：人民币元`. Never on yuan by default: a 千元 table whose unit
+                # line is missed would read 1,000 times too small, where the default leaves it.
                 # Whole unless the next fragment in its column continues it.
                 following = next(
                     (c for n in range(k + 1, len(lines)) if (c := column(n, lo, hi))), []
@@ -782,6 +849,7 @@ def parse_segment_page(
         unit = _UNIT.search(joined)
         if unit is not None:
             scale = _SCALE[unit.group(1)]
+            yuan_stated = unit.group(1) == "元"
         heading = next((h for h, _ in CN_TABLES if h in joined), None)
         table = None if heading is None else dict(CN_TABLES)[heading]
         if older:
@@ -803,6 +871,7 @@ def parse_segment_page(
             if not older:
                 name_end = rev_end = cost_end = name_lo = 0.0
                 name_hi = _NO_EDGE
+                counts, costless = None, False
             continue
         if composition and _COMPOSITION_HEADING.match(joined):
             close()
@@ -812,6 +881,7 @@ def parse_segment_page(
             opened_at = scale
             name_end = rev_end = cost_end = name_x = name_lo = 0.0
             name_hi = _NO_EDGE
+            counts, costless = None, False
             continue
         if not axis and headerless and older:
             opened = _header_axis(lines, k, heights)
@@ -827,6 +897,18 @@ def parse_segment_page(
             # names, and a `说明` there ended the product table before its first row and the
             # region table after its second.
             line = [i for i in line if _end(i) > name_lo and i.x < name_hi]
+            if not line:
+                continue
+            joined = "".join(i.s for i in line)
+        if counts is not None:
+            line = [
+                i
+                for i in line
+                if not (
+                    counts[0] < _end(i) <= counts[1]
+                    and (_NUMERIC.match(i.s.strip()) or _DASHES.match(i.s.strip()))
+                )
+            ]
             if not line:
                 continue
             joined = "".join(i.s for i in line)
@@ -1000,12 +1082,111 @@ def parse_segment_page(
                 negate = True
 
         name_h = None if composing else next((i for i in line if i.s.strip() in NAME_HDR), None)
-        rev_h = next((i for i in line if _labelled(i, REV_HDR)), None)
-        cost_h = next((i for i in line if _labelled(i, COST_HDR)), None)
+        rev_h = next(
+            (i for i in line for h in REV_LABELS if _labelled(i, h) or _unit_labelled(i, h)), None
+        )
+        cost_h = next(
+            (i for i in line for h in COST_LABELS if _labelled(i, h) or _unit_labelled(i, h)), None
+        )
+        if name_h is None and not composing and rev_h is not None and cost_h is not None:
+            # THE NAME LABEL ON ANOTHER LINE OF THE HEADER: 中国石化 (600028) FY2025 centres
+            # `分行业` 11 pt below the line holding `营业收入（人` and `营业成本（人`, whose cells
+            # run onto a second line (`民币百万元）`). Only left of the revenue label, and only
+            # where nothing between them names revenue: 海汽集团 (600676) FY2025 heads its values
+            # `主营业务收入` on the `分行业` line, and the `营业收入` above heads
+            # `营业收入比上年增减`, which opened the table on the changes and read every figure as
+            # part of a name. NEVER THE OLDER FORM'S `分行业或分产品` set over two lines (北京医疗
+            # 600055 FY2007: `分行业或` above, `分产品` below): read here, its industry table
+            # stopped the older forms, which also read the region table printed before it.
+            rev_x = rev_h.x
+            near = [
+                n for n in range(max(0, k - 3), min(len(lines), k + 4)) if abs(heights[n] - y) <= 15
+            ]
+            split_label = any(j.s.strip().startswith("分行业或") for n in near for j in lines[n])
+            name_h = next(
+                (
+                    i
+                    for n in near
+                    if n != k and not split_label
+                    for i in lines[n]
+                    if i.s.strip() in NAME_HDR
+                    and _end(i) <= rev_x
+                    and not any("收入" in j.s for j in lines[n] if _end(i) <= j.x < rev_x)
+                ),
+                None,
+            )
+        #: The region label's left and right edges, on a line of the header block.
+        region: tuple[float, float] | None = None
+        block: list[TextItem] = []
+        if axis == _REGION_AXIS and read and not composing and rev_h is None and cost_h is None:
+            # IN THE OLDER FORM'S WORDS: 江西铜业 (600362) FY2013 heads its regions `地区 |
+            # 主营业务收入 | 主营业务收入比上年增减（％）` on the page after an industry table this
+            # form reads; the older forms read it while this form read nothing, and once the
+            # industry table read here (whole yuan) they no longer ran.
+            rev_h = next((i for i in line if _labelled(i, _OLDER_REV_HDR)), None)
+        if axis == _REGION_AXIS and read and not composing and rev_h is not None and cost_h is None:
+            # A REGION TABLE WITH NO COST COLUMN: 华能国际 (600011) FY2012 heads its regions
+            # `地区 | 营业收入 | 营业收入比上年增减（％）`; its revenue column runs to the next
+            # label. A securities firm's (长江证券 (000783) FY2016) sets `地区` on the line above,
+            # letter-spaced by some (西部证券 FY2025, `地 区`), and a count of its branches
+            # (`营业部数量`) before the revenue. Only in a report whose tables this form already
+            # reads: a row read here stops the older forms' reading, so an older report must read
+            # nothing here (大同煤业).
+            near = [
+                n for n in range(max(0, k - 3), min(len(lines), k + 4)) if abs(heights[n] - y) <= 15
+            ]
+            block = [i for n in near for i in lines[n]]
+            for n in near:
+                left = [i for i in lines[n] if _end(i) <= rev_h.x and i.s.strip()]
+                if left and re.sub(r"\s", "", "".join(i.s for i in left)) in REGION_NAME_HDR:
+                    region = (min(i.x for i in left), max(_end(i) for i in left))
+                    break
+        if region is not None and rev_h is not None:
+            beyond = [i.x for i in line if i.x > rev_h.x and not _NUMERIC.match(i.s.strip())]
+            if beyond and axis in read and rows:
+                # THE HEADER REPEATED WHERE THE TABLE RUNS ONTO THE NEXT PAGE (华西证券 FY2017,
+                # page 41): the table stays open, and the header's lines above it (`2017年`,
+                # `地区`) are no name of the row before the break (`湖北年地区`).
+                names = [(ny, t) for ny, t in names if ny >= rows[-1].bottom]
+                continue
+            if beyond:
+                close()
+                read.add(axis)
+                name_end, rev_end = rev_h.x, min(beyond)
+                cost_end = rev_end
+                name_x = (region[0] + region[1]) / 2
+                name_lo = max(0.0, name_x - (name_end - name_x))
+                name_hi = rev_end + _GUTTER
+                between = [
+                    i.x
+                    for i in block
+                    if region[1] < i.x < rev_h.x and not _NUMERIC.match(i.s.strip())
+                ]
+                counts = (min(between), rev_h.x) if between else None
+                costless = True
+                cost_metric = "cost_of_revenue"
+                continue
         if name_h is not None and rev_h is not None and cost_h is not None:
             close()
             read.add(axis)
+            counts, costless = None, False
             name_end, rev_end = rev_h.x, cost_h.x
+            expenditure = any(
+                _labelled(cost_h, h) or _unit_labelled(cost_h, h) for h in EXPENDITURE_LABELS
+            )
+            cost_metric = "operating_expenses" if expenditure else "cost_of_revenue"
+            # A UNIT IN THE REVENUE LABEL'S OWN CELL is this table's: 中国石化 states
+            # `营业收入（人民币百万元）` there, over two lines, and nowhere a `单位` line reaches.
+            cell = "".join(
+                i.s
+                for n in range(max(0, k - 3), min(len(lines), k + 4))
+                if abs(heights[n] - y) <= 15
+                for i in lines[n]
+                if rev_h.x - 2 <= i.x < cost_h.x
+            )
+            stated = _CELL_UNIT.search(cell)
+            if stated is not None:
+                scale = opened_at = _SCALE[stated.group(1)]
             name_x = (name_h.x + _end(name_h)) / 2
             # The name column is no wider to the left of its label's centre than to the right of
             # it, up to where the revenue label starts: a label set at the column's left edge
@@ -1036,6 +1217,22 @@ def parse_segment_page(
             name_hi = _end(cost_h) + _GUTTER
             continue
         if not rev_end:
+            continue
+        if costless and any(
+            _CJK.search(i.s) and not _YEAR_LABEL.match(i.s) and name_end < _end(i) <= rev_end
+            for i in line
+        ):
+            # A LABEL IN THE REVENUE COLUMN IS ANOTHER TABLE'S HEADER: 山东海化 (600229) FY2014
+            # follows its two regions with its provinces under `主营业务收入 | 主营业务成本 |
+            # 毛利率`, no heading the reader knows, and read on as regions they named rows
+            # `2014年产品销售省市及地区主营业务收入山东890,581,230.48`. No row of a region table
+            # sets words there. What the break between the two set below the last row goes too.
+            if rows:
+                names = [(ny, t) for ny, t in names if ny >= rows[-1].bottom]
+            close()
+            axis, counts, costless = "", None, False
+            name_end = rev_end = cost_end = name_lo = 0.0
+            name_hi = _NO_EDGE
             continue
 
         here = [s for s in (i.s.strip() for i in line if _end(i) <= name_end) if s]
@@ -1070,12 +1267,18 @@ def parse_segment_page(
                 bottom=y,
                 names=[],
                 kept=axis in kept_axes,
+                cost_metric=cost_metric,
             )
         )
         owed = cost_held is None and cost.open
         if not owed:
             cost = _Column()
         cost_held, top = None, None
+        if (counts is not None or costless) and _GRAND_TOTAL.match("".join(here)):
+            close()
+            axis, counts, costless = "", None, False
+            name_end = rev_end = cost_end = name_lo = 0.0
+            name_hi = _NO_EDGE
     close()
 
     out: list[CnSegmentRow] = []
@@ -1110,14 +1313,16 @@ def parse_segment_page(
             # The composition table's own total (`营业收入合计`), above its first group: what
             # each group is a split of. A row there that is no total belongs to no group.
             out.extend(
-                CnSegmentRow(r.axis, n, r.revenue, None, stated_total=True)
+                CnSegmentRow(
+                    r.axis, n, r.revenue, None, stated_total=True, cost_metric=r.cost_metric
+                )
                 for n, r in named
                 if _TOTAL.search(n)
             )
             continue
         if table_rows and table_rows[0].kept:
             out.extend(
-                CnSegmentRow(r.axis, n, r.revenue, r.cost, kept=True)
+                CnSegmentRow(r.axis, n, r.revenue, r.cost, kept=True, cost_metric=r.cost_metric)
                 for n, r in named
                 if n and not _TOTAL.search(n)
             )
@@ -1242,6 +1447,14 @@ def _label_spans(line: Sequence[TextItem], label: str) -> list[TextItem]:
     return sorted(spans, key=lambda i: i.x)
 
 
+def _unit_labelled(item: TextItem, label: str) -> bool:
+    """A header item that is the label followed by its unit in brackets: `营业收入（人` (中国石化
+    sets `营业收入（人民币百万元）` over two lines of its cell). Only the bracket may follow, so
+    `营业收入比上年增减` is still not the revenue label."""
+    text = item.s.strip()
+    return text.startswith(label + "（") or text.startswith(label + "(")
+
+
 def _labelled(item: TextItem, label: str) -> bool:
     """A header item that IS the label, or starts with it as a word: 中科软's FY2025 header sets
     `营业成本 毛利率` as one run (pdf.js kept the two apart), and a column is placed by where its
@@ -1299,7 +1512,14 @@ def _without_restated_totals(
             )
         floor = row.bottom
         if _OF_WHICH.match(name):
-            part = CnSegmentRow(row.axis, _label(name), row.revenue, row.cost, parent=parent or "")
+            part = CnSegmentRow(
+                row.axis,
+                _label(name),
+                row.revenue,
+                row.cost,
+                parent=parent or "",
+                cost_metric=row.cost_metric,
+            )
             out.append(part)
             since.append(part)
             above.append(part)
@@ -1313,7 +1533,7 @@ def _without_restated_totals(
                 revenue = -abs(revenue)
                 cost = None if cost is None else -abs(cost)
             name = _label(name)
-            kept = CnSegmentRow(row.axis, name, revenue, cost)
+            kept = CnSegmentRow(row.axis, name, revenue, cost, cost_metric=row.cost_metric)
             out.append(kept)
             since.append(kept)
             above.append(kept)
@@ -1332,7 +1552,9 @@ def _without_restated_totals(
         if restates_since and run_heading and word == "小计":
             run = out[run_start:]
             del out[run_start:]
-            heading = CnSegmentRow(row.axis, run_heading, row.revenue, row.cost)
+            heading = CnSegmentRow(
+                row.axis, run_heading, row.revenue, row.cost, cost_metric=row.cost_metric
+            )
             out.append(heading)
             out.extend(
                 r if r.parent not in (None, "") else replace(r, parent=run_heading) for r in run
@@ -1342,7 +1564,14 @@ def _without_restated_totals(
             out, above, stated_from = _eliminations_deducted(
                 out, above, stated_from, gross, row.revenue
             )
-            stated = CnSegmentRow(row.axis, name, row.revenue, row.cost, stated_total=True)
+            stated = CnSegmentRow(
+                row.axis,
+                name,
+                row.revenue,
+                row.cost,
+                stated_total=True,
+                cost_metric=row.cost_metric,
+            )
             level = [r.revenue for r in out[stated_from:] if r.parent is None]
             gross = stated if level and _near(_add_in_order(level), row.revenue) else None
             out.append(stated)
@@ -1350,7 +1579,7 @@ def _without_restated_totals(
         elif group and not (restates_since or restates_above):
             # A named total restating nothing is its group's own row: 中信建投's `境外小计`, and
             # 哈投's `热电业务合计` printed above its parts (which `_nested` then gives it).
-            kept = CnSegmentRow(row.axis, group, row.revenue, row.cost)
+            kept = CnSegmentRow(row.axis, group, row.revenue, row.cost, cost_metric=row.cost_metric)
             out.append(kept)
             above.append(kept)
             parent = group
@@ -1598,6 +1827,30 @@ def fiscal_year_end_from(text: str) -> str | None:
     return None
 
 
+#: The reporting period as a report's definitions state it: `“报告期” 指 自2025年1月1日起至2025年
+#: 12月31日` (中金公司 FY2025, whose cover sets `2025年报` vertically beside its name).
+_REPORTING_PERIOD = re.compile(
+    r"报告期[”\"」』]?\s*指\s*(?:自\s*)?(\d{4})\s*年\s*0?1\s*月\s*0?1\s*日\s*(?:起)?\s*至\s*"
+    r"(\d{4})\s*年\s*12\s*月\s*31\s*日"
+)
+#: Or as the year alone: `报告期 指 2024 年度` (长江证券 FY2024, whose cover is an image). A year
+#: followed by a month opens a date range, which the pattern above reads or refuses.
+_REPORTING_YEAR = re.compile(r"报告期[”\"」』]?\s*指\s*(\d{4})\s*年度?(?!\s*\d)")
+
+
+def reporting_period_from(text: str) -> str | None:
+    """The period from a definition of `报告期` spanning one calendar year, for a report whose
+    title states no year the reader can read (`fiscal_year_end_from`). Both dates must name the
+    same year: a definition spanning two is no annual period."""
+    for m in _REPORTING_PERIOD.finditer(text):
+        if m.group(1) == m.group(2) and 1990 <= int(m.group(1)) <= 2100:
+            return f"{m.group(1)}-12-31"
+    for m in _REPORTING_YEAR.finditer(text):
+        if 1990 <= int(m.group(1)) <= 2100:
+            return f"{m.group(1)}-12-31"
+    return None
+
+
 #: How close a split must come to its total. The tables are stated to the fen, and a 万元 table to
 #: 0.01 万元 a cell (100 yuan), so rounding is at most a few thousand yuan; SEC's 0.5% let five of
 #: 1225177612's six products, 18,395.9 m, pass for its stated 18,386.3 m. 0.01% refuses that and
@@ -1606,6 +1859,8 @@ TOLERANCE_FRACTION = 0.0001
 
 #: `营业收入` and `营业成本` are the two metrics these tables carry.
 _METRICS = (("revenue", "revenue"), ("cost", "cost_of_revenue"))
+#: Cost-column metrics kept beside the split rather than in it (`CnSegmentRow.cost_metric`).
+_BESIDE_THE_SPLIT = frozenset({"operating_expenses"})
 
 
 def _merged(rows: Sequence[CnSegmentRow]) -> list[CnSegmentRow]:
@@ -1668,7 +1923,15 @@ def facts_from_rows(
     by_axis: dict[str, list[CnSegmentRow]] = {}
     under: dict[tuple[str, str], list[CnSegmentRow]] = {}
     orphans: list[CnSegmentRow] = []
-    stated = [round(r.revenue, 2) for r in rows if r.stated_total]
+    # A REGION TABLE WITH NO COST COLUMN STATES 营业收入, all revenue, where the tables with one
+    # state 主营业务: 华能国际 (600011) FY2012's regions sum to 132,368.7 m against 131,937.0 m of
+    # electricity and heat. Beside a table with a cost column its total never sets the target,
+    # or a main-business split that reconciled (山东海化 FY2014, 南通 9900019963 FY2014) would no
+    # longer. The older forms' partial lists are judged against the largest table, region tables
+    # included (大同煤业), so this is the current form's alone.
+    costed = {r.axis for r in rows if r.cost is not None and not r.stated_total}
+    costless = set() if partial_lists or not costed else {r.axis for r in rows} - costed
+    stated = [round(r.revenue, 2) for r in rows if r.stated_total and r.axis not in costless]
     for row in rows:
         if row.stated_total:
             continue
@@ -1713,7 +1976,8 @@ def facts_from_rows(
     elif stated:
         target = max(stated)
     else:
-        target = max(totals, key=lambda t: (totals.count(t), t)) if totals else 0.0
+        ranked = [t for axis, t in zip(by_axis, totals, strict=True) if axis not in costless]
+        target = max(ranked, key=lambda t: (ranked.count(t), t)) if ranked else 0.0
 
     def facts(
         r: CnSegmentRow, parent: str | None, against: float, partition: int
@@ -1722,7 +1986,8 @@ def facts_from_rows(
             SegmentFact(
                 axis=r.axis,
                 member_code=f"cninfo:{r.name}",
-                metric_code=code,
+                # The cost column measures what its label says (`CnSegmentRow.cost_metric`).
+                metric_code=code if key == "revenue" else r.cost_metric,
                 period_type="annual",
                 period_start=period_start,
                 period_ending=period_ending,
@@ -1732,15 +1997,19 @@ def facts_from_rows(
                 currency="CNY",
                 parent_axis=None if parent is None else r.axis,
                 parent_member=None if parent is None else f"cninfo:{parent}",
-                reconciled_to=against if against > 0 else None,
-                partition_id=partition,
+                # A SECURITIES FIRM'S EXPENDITURE IS KEPT BESIDE THE SPLIT, at partition 0 with no
+                # target, as a second revenue line is: shown in "More from the filing", never
+                # served as a split of its own or as cost of revenue.
+                reconciled_to=against if against > 0 and not beside else None,
+                partition_id=0 if beside else partition,
             )
             for key, code in _METRICS
             if (value := r.revenue if key == "revenue" else r.cost) is not None
+            for beside in [key != "revenue" and r.cost_metric in _BESIDE_THE_SPLIT]
         ]
 
     out: list[SegmentFact] = []
-    for rs in by_axis.values():
+    for axis, rs in by_axis.items():
         # A REVENUE TOTAL IS POSITIVE, the rule SEC's path has applied since muffin-ingest#185.
         # Partitioned against a total of zero or less, `assign_partitions` finds a subset adding up
         # to it and places that: China Eastern's FY2020 report read its change column (-75.14%
@@ -1754,6 +2023,12 @@ def facts_from_rows(
             if target > 0
             else {}
         )
+        if axis in costless and not all(parts.get(f"cninfo:{r.name}") for r in rs):
+            # A TABLE OF ALL REVENUE IS PLACED WHOLE OR NOT AT ALL: matched against a target it
+            # did not set, a subset of its regions can add up to the main business by chance.
+            # 华西证券 (002926) FY2017's 17 regions sum to 2,669.8 m against business lines of
+            # 2,652.5 m, and 15 of them were served as its geography.
+            parts = {}
         for r in rs:
             out.extend(facts(r, None, target, parts.get(f"cninfo:{r.name}", 0)))
     for (axis, parent), rs in under.items():
@@ -1823,13 +2098,28 @@ def join_pages(
             and not any(o is not item and abs(o.y - item.y) < 3.0 for o in page)
         )
 
+    def top_line(page: Sequence[TextItem]) -> tuple[str, float]:
+        """A page's highest line, its text without spaces, and where it sits."""
+        if not page:
+            return "", 0.0
+        y = max(i.y for i in page)
+        return re.sub(r"\s", "", "".join(i.s for i in page if y - i.y < 3.0)), y
+
     on_first = {(i.s.strip(), round(i.x), round(i.y)) for i in first}
     ruled = {(round(r.y), round(r.x0), round(r.x1)) for r in first_rules}
     head = [i for i in first if not folio(i, first)]
+    # A RUNNING HEADER SET ON THE OTHER SIDE of each facing page: 长江证券 (000783) FY2016 sets
+    # it right on page 35 and left on page 36, so it is no item the first page holds where it
+    # holds it, and its words joined the name of the row the break cut (`四川省长江证券股份有限
+    # 公司年年度报告`). The second page's highest line, when it reads as the first's, goes too.
+    (first_top, _), (second_top, second_y) = top_line(first), top_line(second)
+    mirrored = bool(first_top) and first_top == second_top
     tail = [
         i
         for i in second
-        if not folio(i, second) and (i.s.strip(), round(i.x), round(i.y)) not in on_first
+        if not folio(i, second)
+        and (i.s.strip(), round(i.x), round(i.y)) not in on_first
+        and not (mirrored and second_y - i.y < 3.0)
     ]
     tail_rules = [r for r in second_rules if (round(r.y), round(r.x0), round(r.x1)) not in ruled]
     if not tail:
@@ -1900,23 +2190,48 @@ def segment_facts_from_pdf(
 
     A report none of those yields anything from is read from its segment NOTE (`cn_note`), when a
     note vocabulary is given: banks, insurers and many state firms state their operating segments
-    only there. Never beside a main-business table, so every report read before reads as before."""
+    only there. So is a report whose tables split its business into fewer than two industries: a
+    table read once the reader learns its form must never take the note's figures away. 爱普股份
+    (GD165419) read its note (日用香精 167.1 m, FY2025) until its tables, stated in whole yuan, were
+    read; their one industry line (香精) splits nothing, and its products (日用香精 156.3 m) are
+    another measure. 国金证券's note restates its industry table to the yuan, so it stays unread."""
     import pypdfium2 as pdfium
 
     read_items = items_of or page_items
     document = pdfium.PdfDocument(body)
     try:
         found = _tables(document, scan_pages, read_items)
-        if found.facts or note is None or found.period_ending is None:
+        # A SECURITIES FIRM'S BUSINESS TABLE IS READ BESIDE ITS NOTE, never instead of it: the
+        # note states each segment's operating profit and eliminations, which the business table
+        # does not, and reports whose note was read before read as before, with the business lines
+        # added (国元证券 FY2018-FY2025, 中信建投 FY2019-FY2020, measured 2026-12-23).
+        # Its region table (`broker_regions` in `_tables`) is read with it, and the note still
+        # beside both.
+        broker = any(f.axis == _BROKER_AXIS for f in found.facts)
+        if (
+            (found.facts and not broker and _splits_the_business(found.facts))
+            or note is None
+            or found.period_ending is None
+        ):
             return found
         from muffin_ingest.facets import cn_note
 
         read = cn_note.read_document(document, found.period_ending, note, read_items)
         if not read.facts:
             return found
-        return CnParseResult(read.facts, read.pages[0], found.period_ending, form="note")
+        return CnParseResult(
+            [*read.facts, *found.facts], read.pages[0], found.period_ending, form="note"
+        )
     finally:
         document.close()
+
+
+def _splits_the_business(facts: Sequence[SegmentFact]) -> bool:
+    """Whether the main tables split the business into two or more industries."""
+    industry = CN_TABLES[0][1]
+    return (
+        len({f.member_code for f in facts if f.axis == industry and f.metric_code == "revenue"}) > 1
+    )
 
 
 def _tables(
@@ -1968,6 +2283,27 @@ def _tables(
                 return CnParseResult(facts, index + 1, period)
         return None
 
+    def broker_regions(index: int, rows: list[CnSegmentRow], carried: int) -> list[CnSegmentRow]:
+        """A SECURITIES FIRM'S REGION TABLE, pages after its business table: 长江证券 (000783)
+        FY2016 states its business lines on page 32 and `主营业务分地区情况` on page 35, after the
+        review of each business. Read alone, the older forms had read it (counts fused into the
+        names, `上海市18`); once the business table is read they no longer run, and the regions
+        were lost. Only a securities firm's (rows on `_BROKER_AXIS` and none on a region axis),
+        and only the region table: anything else on its page stays unread, as before."""
+        if not any(r.axis == _BROKER_AXIS for r in rows) or any(
+            r.axis == _REGION_AXIS for r in rows
+        ):
+            return []
+        for later in range(index + 2, min(index + 2 + _BROKER_REGION_PAGES, len(document))):
+            items = read_items(document, later)
+            if _REGION_HEADING in "".join(i.s for i in items):
+                found = parse_segment_page(
+                    *joined(later, items), carried, read_before=frozenset({_BROKER_AXIS})
+                )
+                return [r for r in found if r.axis == _REGION_AXIS]
+            carried = unit_stated_last(items, carried)
+        return []
+
     period: str | None = None
     carried = 1  # the unit the previous page stated last
     #: Pages carrying the composition heading's words, with the unit in force above each.
@@ -1976,8 +2312,8 @@ def _tables(
         items = read_items(document, index)
         text = "".join(i.s for i in items)
         if period is None:
-            period = fiscal_year_end_from(text)
-        if CN_TABLES[0][0] not in text:
+            period = fiscal_year_end_from(text) or reporting_period_from(text)
+        if not any(h in text for h in _OPENING_HEADINGS):
             if _COMPOSITION_WORDS.search(text) and _composition_heading_on(items):
                 candidates.append((index, carried))
             carried = unit_stated_last(items, carried)
@@ -1987,6 +2323,7 @@ def _tables(
             return CnParseResult([], index + 1, period)
         if not rows:
             return older(period) or CnParseResult([], index + 1, period)
+        rows = [*rows, *broker_regions(index, rows, unit_stated_last(items, carried))]
         return CnParseResult(facts_from_rows(rows, period), index + 1, period)
     for index, unit in candidates:
         rows = parse_segment_page(

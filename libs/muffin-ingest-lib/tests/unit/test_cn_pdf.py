@@ -2550,6 +2550,170 @@ def test_a_table_in_thousands_may_print_whole_numbers_and_wrap_them() -> None:
     assert [r.revenue for r in rows if r.stated_total] == [1154358492000.0]
 
 
+#: Two rows of TCL科技 (000100) FY2025's industry table, printed in whole yuan.
+_WHOLE_YUAN = [
+    ("半导体显示业务", "120,720,415,020", "103,450,000,000"),
+    ("分销业务", "34,649,079,784", "33,000,000,000"),
+]
+
+
+def test_a_table_stating_yuan_prints_whole_numbers_where_its_money_prints_none_to_the_fen() -> None:
+    """TCL科技 (000100) FY2023-2026 states `单位：元` and prints every figure whole:
+    `120,720,415,020`. Read as figures still being set, no cell completed and four reports had no
+    split. 中金公司 (601995) FY2025 does the same beside a change column printing `24,827.63` (a
+    percentage): money to the fen is judged in the money column, not anywhere on the page. Where a
+    money column does print to the fen, a whole fragment is still being set; and on yuan by
+    DEFAULT, as before, a whole number is no figure."""
+    stated = [it("单位：元", 400.0, 760.0), it("毛利率", 330.0, 728.6)]
+    read = [
+        ("半导体显示业务", 120720415020.0, 103450000000.0),
+        ("分销业务", 34649079784.0, 33000000000.0),
+    ]
+    assert [(r.name, r.revenue, r.cost) for r in segments(_rows_of(_WHOLE_YUAN, stated))] == read
+    change = [TextItem("24,827.63", 335.0, 700.0, 380.0)]
+    rows = segments(_rows_of(_WHOLE_YUAN, stated + change))
+    assert [(r.name, r.revenue, r.cost) for r in rows] == read
+    in_the_column = [TextItem("232,511,791.93", 160.0, 790.0, 245.0)]
+    assert segments(_rows_of(_WHOLE_YUAN, stated + in_the_column)) == []
+    assert segments(_rows_of(_WHOLE_YUAN, [it("毛利率", 330.0, 728.6)])) == []
+
+
+def _huaneng(*, after_a_table: bool) -> list[TextItem]:
+    """华能国际 (600011) FY2012 page 13 (元): its regions headed `地区 | 营业收入 |
+    营业收入比上年增减（％）`, with no cost column, under an industry table with one."""
+    items = [it("单位：元", 400.0, 790.0)]
+    if after_a_table:
+        items += [
+            it("主营业务分行业情况", 271.4, 770.0),
+            it("分行业", 103.3, 750.0),
+            it("营业收入", 172.6, 750.0),
+            it("营业成本", 257.7, 750.0),
+            it("电力及热力", 95.5, 730.0),
+            TextItem("131,936,955,273", 160.0, 730.0, 245.0),
+            TextItem("110,000,000,000", 250.0, 730.0, 320.0),
+        ]
+    return [
+        *items,
+        it("主营业务分地区情况", 271.4, 700.0),
+        it("地区", 103.3, 680.0),
+        it("营业收入", 172.6, 680.0),
+        it("营业收入比上年增减（％）", 257.7, 680.0),
+        it("中国境内", 95.5, 660.0),
+        TextItem("112,698,929,531", 160.0, 660.0, 245.0),
+        TextItem("-1.52", 300.0, 660.0, 330.0),
+        it("中国境外", 95.5, 644.0),
+        TextItem("19,669,747,969", 160.0, 644.0, 245.0),
+        TextItem("10.21", 300.0, 644.0, 330.0),
+    ]
+
+
+def test_a_region_table_with_no_cost_column_is_read_after_a_table_this_form_reads() -> None:
+    """Read whole, 华能国际's FY2012 industry table stopped the older forms, which had read its
+    regions; with no cost label the current form never opened the region table, and the regions
+    were lost. Its revenue column runs to the next label, and the change beside it is no cost.
+    Only after a table this form reads: alone, a region table with no cost column is the older
+    forms' to read (大同煤业, `test_the_current_forms_read_nothing_of_an_older_table`)."""
+    rows = cn_pdf.parse_segment_page(_huaneng(after_a_table=True))
+    assert [(r.axis, r.name, r.revenue, r.cost) for r in rows] == [
+        ("cninfo:分行业", "电力及热力", 131936955273.0, 110000000000.0),
+        ("cninfo:分地区", "中国境内", 112698929531.0, None),
+        ("cninfo:分地区", "中国境外", 19669747969.0, None),
+    ]
+    assert cn_pdf.parse_segment_page(_huaneng(after_a_table=False)) == []
+
+
+def _costless_regions(rows: list[tuple[str, str]], after: list[TextItem]) -> list[TextItem]:
+    """An industry table summing to 1,000.00 (a cost column), then a region table with none."""
+    items = [
+        it("单位：元", 400.0, 800.0),
+        it("主营业务分行业情况", 271.4, 790.0),
+        it("分行业", 103.3, 775.0),
+        it("营业收入", 172.6, 775.0),
+        it("营业成本", 257.7, 775.0),
+        it("制造业", 95.5, 760.0),
+        TextItem("1,000.00", 160.0, 760.0, 245.0),
+        TextItem("600.00", 250.0, 760.0, 320.0),
+        it("主营业务分地区情况", 271.4, 740.0),
+        it("地区", 103.3, 725.0),
+        it("营业收入", 172.6, 725.0),
+        it("营业收入比上年增减（％）", 257.7, 725.0),
+    ]
+    for n, (name, revenue) in enumerate(rows):
+        y = 710.0 - 15 * n
+        items += [it(name, 95.5, y), TextItem(revenue, 160.0, y, 245.0)]
+        items.append(TextItem("1.00", 300.0, y, 330.0))
+    return items + after
+
+
+def test_a_region_table_with_no_cost_column_ends_at_its_total_or_at_another_header() -> None:
+    """Read on, the table took what followed: 天士力 (600436) FY2011's five largest suppliers after
+    its `合计`, their purchases in the revenue column, and 山东海化 (600229) FY2014's provinces
+    under `主营业务收入 | 主营业务成本 | 毛利率`, which named rows `2014年产品销售省市及地区…`.
+    It ends at its grand total, and at words in its revenue column, which no region sets."""
+    suppliers = [
+        it("前五名供应商采购金额", 60.0, 660.0),
+        TextItem("74,048,029.29", 160.0, 660.0, 245.0),
+        it("占采购总额比重", 260.0, 660.0),
+    ]
+    rows = cn_pdf.parse_segment_page(
+        _costless_regions([("境内", "800.00"), ("境外", "200.00"), ("合计", "1,000.00")], suppliers)
+    )
+    assert [(r.axis, r.name) for r in rows if r.axis == "cninfo:分地区" and not r.stated_total] == [
+        ("cninfo:分地区", "境内"),
+        ("cninfo:分地区", "境外"),
+    ]
+    provinces = [
+        it("2014年", 100.0, 675.0),
+        it("产品销售省市及地区", 82.0, 668.0),
+        it("毛利率", 200.0, 668.0),
+        it("山东", 103.0, 655.0),
+        TextItem("890.00", 160.0, 655.0, 245.0),
+    ]
+    rows = cn_pdf.parse_segment_page(
+        _costless_regions([("国内", "800.00"), ("国外", "200.00")], provinces)
+    )
+    assert [r.name for r in rows if r.axis == "cninfo:分地区"] == ["国内", "国外"]
+
+
+def test_the_older_forms_still_judge_a_partial_list_by_the_region_table() -> None:
+    """In the older forms the industry and product tables list only the lines over 10% of revenue,
+    and the region table states the main-business revenue (大同煤业 601001 FY2010: one coal line of
+    10,290.0 m against regions of 10,322.2 m). There a region table with no cost column is still a
+    candidate for the target, or the partial list would be served as whole."""
+    rows = [
+        CnSegmentRow("cninfo:分行业", "煤炭", 10_290.0, 8_000.0),
+        CnSegmentRow("cninfo:分地区", "国内", 10_000.0, None),
+        CnSegmentRow("cninfo:分地区", "国外", 322.2, None),
+        CnSegmentRow("cninfo:分地区", "合计", 10_322.2, None, stated_total=True),
+    ]
+    facts = cn_pdf.facts_from_rows(rows, "2010-12-31", partial_lists=True)
+    placed = {f.member_code: f.partition_id for f in facts if f.metric_code == "revenue"}
+    assert placed == {"cninfo:煤炭": 0, "cninfo:国内": 1, "cninfo:国外": 1}
+
+
+def test_a_region_table_with_no_cost_column_never_sets_the_target_and_is_placed_whole() -> None:
+    """It states all revenue where the industry table states the main business (华能国际 FY2012:
+    132,368.7 m of regions against 131,937.0 m of electricity and heat), so beside a table with a
+    cost column its total never sets the target: the industry split, which reconciles, stays
+    placed. And it is placed whole or not at all: 华西证券 FY2017's 17 regions sum past the
+    business lines, and 15 of them happened to add up to those."""
+    facts = cn_pdf.facts_from_rows(
+        cn_pdf.parse_segment_page(
+            _costless_regions([("境内", "900.00"), ("境外", "100.00"), ("其他", "50.00")], [])
+        ),
+        "2014-12-31",
+    )
+    placed = sorted(
+        (f.axis, f.member_code, f.partition_id) for f in facts if f.metric_code == "revenue"
+    )
+    assert placed == [
+        ("cninfo:分地区", "cninfo:其他", 0),
+        ("cninfo:分地区", "cninfo:境内", 0),
+        ("cninfo:分地区", "cninfo:境外", 0),
+        ("cninfo:分行业", "cninfo:制造业", 1),
+    ]
+
+
 def test_prose_from_the_name_column_across_the_revenue_column_ends_a_mandated_table() -> None:
     """Above, the note and the review after the table yield no row: `391.92` sits in the revenue
     column. A table in 元 is read as before: its whole numbers are no figures."""
@@ -2829,3 +2993,416 @@ def test_a_note_under_the_table_ends_it_and_is_no_part_of_the_last_name() -> Non
         TextItem("400.00", 160.0, 684.0, 245.0),
     ]
     assert [r.name for r in cn_pdf.parse_segment_page(items)] == ["华东地区", "其他地区"]
+
+
+# 中国石化 (600028) FY2025, page 32: the unit is set inside the label cells over two lines
+# (`营业收入（人` / `民币百万元）`), `分行业` sits on the line below the labels, and the line above
+# them repeats `营业收入 | 营业成本` over the change columns. Coordinates measured on the report.
+SINOPEC = [
+    it("(3) 主营业务分行业情况", 81.0, 640.0),
+    it("营业收入", 358.0, 600.0),
+    it("营业成本", 422.0, 600.0),
+    it("毛利率", 490.0, 597.0),
+    it("营业收入（人", 135.0, 590.0),
+    it("营业成本（人", 218.0, 590.0),
+    it("毛利率", 301.0, 590.0),
+    it("比上年同", 358.0, 590.0),
+    it("比上年同", 422.0, 590.0),
+    it("分行业", 74.0, 585.0),
+    it("比上年", 490.0, 585.0),
+    it("民币百万元）", 135.0, 580.0),
+    it("民币百万元）", 218.0, 580.0),
+    it("(%)", 314.0, 580.0),
+    it("期增减", 364.0, 580.0),
+    it("期增减", 429.0, 580.0),
+    it("勘探及开发", 62.0, 560.0),
+    it("285,992", 166.0, 560.0),
+    it("201,833", 249.0, 560.0),
+    it("24.1", 323.0, 560.0),
+    it("(3.8)", 386.0, 560.0),
+    it("炼油", 62.0, 545.0),
+    it("1,328,509", 156.0, 545.0),
+    it("1,070,616", 239.0, 545.0),
+    it("1.9", 330.0, 545.0),
+    it("(10.3)", 379.0, 545.0),
+    it("其他", 62.0, 530.0),
+    it("1,315,600", 156.0, 530.0),
+    it("1,298,145", 239.0, 530.0),
+    it("1.3", 330.0, 530.0),
+    it("(9.7)", 386.0, 530.0),
+    it("合 计", 62.0, 515.0),
+    it("2,930,101", 159.0, 515.0),
+    it("2,570,594", 242.0, 515.0),
+]
+
+
+def test_a_header_stating_its_unit_in_its_label_cells_is_read_in_that_unit() -> None:
+    """Sinopec's split was unread: no line held `分行业`, `营业收入` and `营业成本` alone. The
+    labels carry their unit in brackets, the name label is on the next line, and the unit is the
+    cell's `（人民币百万元）`, which no `单位` line states. The line above repeats the labels over
+    the change columns; the header under it re-reads the columns."""
+    assert [(r.name, r.revenue, r.cost) for r in segments(SINOPEC)] == [
+        ("勘探及开发", 285_992_000_000.0, 201_833_000_000.0),
+        ("炼油", 1_328_509_000_000.0, 1_070_616_000_000.0),
+        ("其他", 1_315_600_000_000.0, 1_298_145_000_000.0),
+    ]
+    facts = cn_pdf.facts_from_rows(cn_pdf.parse_segment_page(SINOPEC), "2025-12-31")
+    assert {f.metric_code for f in facts} == {"revenue", "cost_of_revenue"}
+
+
+# 广发证券 (000776) FY2024, page 39: a securities firm's form, with its own heading and labels, and
+# the labels repeated above over the change columns. Measured on the report.
+GF_SECURITIES = [
+    it("1、主营业务分业务情况", 62.0, 640.0),
+    it("营业总收入", 332.0, 612.0),
+    it("营业总支出", 389.0, 612.0),
+    it("营业利润", 287.0, 606.0),
+    it("业务类别", 75.0, 600.0),
+    it("营业总收入", 144.0, 600.0),
+    it("营业总支出", 222.0, 600.0),
+    it("比上年同期", 332.0, 600.0),
+    it("比上年同期", 389.0, 600.0),
+    it("率", 300.0, 594.0),
+    it("增减", 345.0, 594.0),
+    it("增减", 402.0, 594.0),
+    it("投资银行业务", 60.0, 575.0),
+    TextItem("785,958,572.09", 148.0, 575.0, 208.0),
+    TextItem("666,264,151.58", 226.0, 575.0, 285.0),
+    TextItem("15.23%", 297.0, 575.0, 330.0),
+    it("财富管理业务", 60.0, 560.0),
+    TextItem("11,740,446,536.70", 137.0, 560.0, 208.0),
+    TextItem("5,241,291,134.70", 219.0, 560.0, 285.0),
+    TextItem("55.36%", 297.0, 560.0, 330.0),
+    it("合计", 60.0, 545.0),
+    TextItem("12,526,405,108.79", 137.0, 545.0, 208.0),
+    TextItem("5,907,555,286.28", 219.0, 545.0, 285.0),
+    TextItem("52.84%", 297.0, 545.0, 330.0),
+]
+
+
+def test_a_securities_firm_s_business_table_is_read_and_its_expenditure_is_no_cost_of_revenue() -> (
+    None
+):
+    """A broker's lines are businesses (`业务类别`), its revenue `营业总收入`, and its other column
+    `营业总支出`, operating expenditure: stored as such, never as cost of revenue."""
+    rows = segments(GF_SECURITIES)
+    assert [(r.axis, r.name, r.revenue) for r in rows] == [
+        ("cninfo:分业务", "投资银行业务", 785_958_572.09),
+        ("cninfo:分业务", "财富管理业务", 11_740_446_536.70),
+    ]
+    facts = cn_pdf.facts_from_rows(cn_pdf.parse_segment_page(GF_SECURITIES), "2024-12-31")
+    assert sorted({f.metric_code for f in facts}) == ["operating_expenses", "revenue"]
+    assert all(f.partition_id == 1 for f in facts if f.metric_code == "revenue")
+    # Kept beside the split, as a second revenue line is: at partition 0 with no target.
+    expenditure = [f for f in facts if f.metric_code == "operating_expenses"]
+    assert [(f.value, f.partition_id, f.reconciled_to) for f in expenditure] == [
+        (666_264_151.58, 0, None),
+        (5_241_291_134.70, 0, None),
+    ]
+
+
+def test_a_securities_firm_s_heading_opens_the_mandated_tables() -> None:
+    """广发证券 prints no `主营业务分行业情况`, so its business table was never opened."""
+    pages = {0: [TextItem("2024年年度报告", 200.0, 790.0, 300.0)], 1: GF_SECURITIES}
+    result = cn_pdf.segment_facts_from_pdf(_blank_pages(2), items_of=lambda _d, i: pages[i])
+    assert result.page == 2 and result.period_ending == "2024-12-31"
+    assert {f.member_code for f in result.facts if f.metric_code == "revenue"} == {
+        "cninfo:投资银行业务",
+        "cninfo:财富管理业务",
+    }
+
+
+def test_the_reporting_period_s_definition_dates_a_report_whose_title_states_no_year() -> None:
+    """中金公司's cover sets `2025年报` vertically beside its name; its definitions state the
+    period."""
+    assert (
+        cn_pdf.reporting_period_from("“报告期”指自2025年1月1日起至2025年12月31日") == "2025-12-31"
+    )
+    assert cn_pdf.reporting_period_from("报告期 指 2024年01月01日至2024年12月31日") == "2024-12-31"
+    assert cn_pdf.reporting_period_from("报告期指2024年1月1日至2025年12月31日") is None
+    assert cn_pdf.reporting_period_from("报告期内，2025年1月1日至2025年12月31日") is None
+    # 长江证券 FY2024 defines it as the year alone.
+    assert cn_pdf.reporting_period_from("报告期 指 2024 年度\r\n新三板 指") == "2024-12-31"
+    assert cn_pdf.reporting_period_from("“报告期”指2025年") == "2025-12-31"
+    assert cn_pdf.reporting_period_from("报告期 指 2024年1月1日至2025年12月31日") is None
+    pages = {
+        0: [TextItem("中国国际金融股份有限公司", 600.0, 700.0, 720.0)],
+        1: [TextItem("“报告期”指自2025年1月1日起至2025年12月31日", 38.0, 600.0, 380.0)],
+        2: GF_SECURITIES,
+    }
+    result = cn_pdf.segment_facts_from_pdf(_blank_pages(3), items_of=lambda _d, i: pages[i])
+    assert result.period_ending == "2025-12-31"
+    assert {f.metric_code for f in result.facts} == {"revenue", "operating_expenses"}
+    # Without the definition, no period, so nothing is read (as before).
+    pages[1] = [TextItem("释义", 38.0, 600.0, 80.0)]
+    result = cn_pdf.segment_facts_from_pdf(_blank_pages(3), items_of=lambda _d, i: pages[i])
+    assert result.period_ending is None and result.facts == []
+
+
+def _region_row(name: str, count: str, revenue: str, y: float) -> list[TextItem]:
+    """One row of a securities firm's region table: name, branches, revenue, last year's two."""
+    return [
+        it(name, 84.0, y),
+        TextItem(count, 159.0, y, 167.0),
+        TextItem(revenue, 236.0, y, 296.0),
+        TextItem(count, 319.0, y, 326.0),
+        TextItem("1,000.00", 389.0, y, 441.0),
+        TextItem("31.23%", 516.0, y, 538.0),
+    ]
+
+
+def _region_header(y: float, measure: str = "营业收入") -> list[TextItem]:
+    """The header of 西部证券's FY2025 region tables (page 35): `地 区` letter-spaced above a
+    branch count before each year's figure."""
+    return [
+        TextItem("2025", 204.0, y + 14, 219.0),
+        it("年", 221.0, y + 14),
+        TextItem("地", 84.0, y + 7, 92.0),
+        TextItem("区", 99.0, y + 7, 107.0),
+        it(f"{measure}比上年同期增减", 450.0, y + 7),
+        it("营业部数量", 144.0, y),
+        it(measure, 229.0, y),
+        it("营业部数量", 304.0, y),
+        it(measure, 380.0, y),
+    ]
+
+
+#: 西部证券 (002673) FY2025: the running header on the right of page 35 and the left of page 36,
+#: the region table across the break with its header repeated, then the same layout for operating
+#: profit, which no heading the reader knows announces.
+WESTERN_REGIONS = [
+    it("西部证券股份有限公司2025年年度报告全文", 363.0, 790.0),
+    it("（四）主营业务分地区情况", 57.0, 760.0),
+    it("单位：人民币元", 471.0, 745.0),
+    *_region_header(700.0),
+    *_region_row("陕西省", "57", "8,000,000,000.00", 680.0),
+    *_region_row("北京市", "2", "2,500,000,000.00", 665.0),
+]
+WESTERN_REGIONS_NEXT = [
+    it("西部证券股份有限公司2025年年度报告全文", 57.0, 790.0),
+    *_region_header(750.0),
+    *_region_row("上海市", "5", "1,900,000,000.00", 730.0),
+    *_region_row("境外", "---", "126,405,108.79", 715.0),
+    *_region_row("合计", "64", "12,526,405,108.79", 700.0),
+    it("营业利润地区分部情况", 73.0, 670.0),
+    *_region_header(640.0, "营业利润"),
+    *_region_row("陕西省", "57", "733,450,998.40", 620.0),
+]
+
+
+def test_a_running_header_set_on_the_other_side_of_the_next_page_is_not_joined() -> None:
+    """长江证券 (000783) FY2016 sets its running header right on page 35 and left on page 36:
+    no item the first page holds where it holds it, so joined it named the row the break cut
+    (`四川省长江证券股份有限公司年年度报告`). The second page's top line goes when it reads as
+    the first's; another top line stays."""
+    header = "长江证券股份有限公司2016年年度报告"
+    first = [it(header, 381.0, 790.0), it("四川省", 83.0, 120.0)]
+    second = [it(header, 57.0, 790.0), it("新疆维吾尔自治区", 61.0, 760.0)]
+    items, _ = cn_pdf.join_pages(first, [], second, [])
+    assert [i.s for i in items].count(header) == 1
+    other = [it("第五节 重要事项", 57.0, 790.0), it("新疆维吾尔自治区", 61.0, 760.0)]
+    items, _ = cn_pdf.join_pages(first, [], other, [])
+    assert "第五节 重要事项" in [i.s for i in items]
+
+
+def test_a_securities_firm_s_regions_are_read_pages_after_its_business_table() -> None:
+    """长江证券 (000783) FY2016 states its business lines on page 32 and its regions on page 35.
+    The older forms had read the regions, counts fused into the names (`上海市18`); once the
+    business table was read they no longer ran, and the regions were lost. Read now, from a
+    region heading within ten pages: without the branch counts, across the break whose header
+    repeats (`湖北年地区`), without the mirrored running header (`四川省长江证券股份有限公司
+    年年度报告`), and ending at the grand total, before the operating-profit table below it."""
+    cover = [TextItem("2025年年度报告", 200.0, 790.0, 300.0)]
+    pages = {0: cover, 1: GF_SECURITIES, 4: WESTERN_REGIONS, 5: WESTERN_REGIONS_NEXT}
+    result = cn_pdf.segment_facts_from_pdf(_blank_pages(8), items_of=lambda _d, i: pages.get(i, []))
+    regions = [
+        (f.member_code, f.value, f.partition_id)
+        for f in result.facts
+        if f.axis == "cninfo:分地区" and f.metric_code == "revenue"
+    ]
+    assert sorted(regions) == [
+        ("cninfo:上海市", 1900000000.0, 1),
+        ("cninfo:北京市", 2500000000.0, 1),
+        ("cninfo:境外", 126405108.79, 1),
+        ("cninfo:陕西省", 8000000000.0, 1),
+    ]
+    business = {f.member_code for f in result.facts if f.axis == "cninfo:分业务"}
+    assert business == {"cninfo:投资银行业务", "cninfo:财富管理业务"}
+    # Beyond ten pages it is not looked for.
+    far = {0: cover, 1: GF_SECURITIES, 13: WESTERN_REGIONS, 14: WESTERN_REGIONS_NEXT}
+    result = cn_pdf.segment_facts_from_pdf(_blank_pages(16), items_of=lambda _d, i: far.get(i, []))
+    assert not any(f.axis == "cninfo:分地区" for f in result.facts)
+
+
+def test_a_securities_firm_s_note_is_read_beside_its_business_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """国元证券's segment note was read before its business table could be: the note states each
+    segment's operating profit, which the table does not. The table is added; the note is kept. The
+    note stage finds its pages from the PDF's own text, so its result is given here."""
+    from muffin_ingest.facets import cn_note
+    from muffin_ingest.facets.segments import SegmentFact
+
+    from . import cninfo_note_rules as rules
+
+    def note_fact(member: str, value: float) -> SegmentFact:
+        return SegmentFact(
+            axis="cninfo:经营分部",
+            member_code=f"cninfo:{member}",
+            metric_code="operating_income",
+            period_type="annual",
+            period_start="2024-01-01",
+            period_ending="2024-12-31",
+            value=value,
+            currency="CNY",
+            parent_axis=None,
+            parent_member=None,
+            reconciled_to=10.0,
+            partition_id=1,
+        )
+
+    noted = cn_note.NoteResult(
+        facts=[note_fact("甲业务", 7.0), note_fact("乙业务", 3.0)], pages=[3]
+    )
+    monkeypatch.setattr(cn_note, "read_document", lambda *_a, **_k: noted)
+    cover = [TextItem("2024年年度报告", 200.0, 790.0, 300.0)]
+    pages = {0: cover, 1: GF_SECURITIES}
+    result = cn_pdf.segment_facts_from_pdf(
+        _blank_pages(2), items_of=lambda _d, i: pages[i], note=rules.vocabulary()
+    )
+    assert {(f.axis, f.metric_code) for f in result.facts} == {
+        ("cninfo:分业务", "revenue"),
+        ("cninfo:分业务", "operating_expenses"),
+        ("cninfo:经营分部", "operating_income"),
+    }
+    assert result.form == "note" and result.page == 3
+
+    monkeypatch.setattr(cn_note, "read_document", lambda *_a, **_k: cn_note.NoteResult())
+    result = cn_pdf.segment_facts_from_pdf(
+        _blank_pages(2), items_of=lambda _d, i: pages[i], note=rules.vocabulary()
+    )
+    assert {f.axis for f in result.facts} == {"cninfo:分业务"} and result.form == ""
+
+    # Its regions, read pages after the business table, do not stop the note being read.
+    monkeypatch.setattr(cn_note, "read_document", lambda *_a, **_k: noted)
+    with_regions = {**pages, 4: WESTERN_REGIONS, 5: WESTERN_REGIONS_NEXT}
+    result = cn_pdf.segment_facts_from_pdf(
+        _blank_pages(8), items_of=lambda _d, i: with_regions.get(i, []), note=rules.vocabulary()
+    )
+    assert {f.axis for f in result.facts} == {"cninfo:分业务", "cninfo:分地区", "cninfo:经营分部"}
+
+    # A report whose tables split its business into two or more industries never runs it.
+    monkeypatch.setattr(cn_note, "read_document", lambda *_a, **_k: noted)
+    pages = {0: [TextItem("2025年年度报告", 200.0, 790.0, 300.0)], 1: SINOPEC}
+    result = cn_pdf.segment_facts_from_pdf(
+        _blank_pages(2), items_of=lambda _d, i: pages[i], note=rules.vocabulary()
+    )
+    assert {f.axis for f in result.facts} == {"cninfo:分行业"} and result.form == ""
+
+    # One industry line splits nothing: 爱普股份 (GD165419) read its note until its tables were
+    # read, and its note is read beside them (2026-12-23).
+    one_line = SINOPEC[: SINOPEC.index(next(i for i in SINOPEC if i.s == "炼油"))]
+    pages = {0: [TextItem("2025年年度报告", 200.0, 790.0, 300.0)], 1: one_line}
+    result = cn_pdf.segment_facts_from_pdf(
+        _blank_pages(2), items_of=lambda _d, i: pages[i], note=rules.vocabulary()
+    )
+    assert {f.member_code for f in result.facts if f.axis == "cninfo:分行业"} == {
+        "cninfo:勘探及开发"
+    }
+    assert "cninfo:经营分部" in {f.axis for f in result.facts} and result.form == "note"
+
+
+#: 海汽集团 (600676) FY2025, page 12: `营业收入`/`营业成本` above the line head the change columns
+#: (`营业收入比上年增减`); the value columns are `主营业务收入`/`主营业务成本`, on the `分行业`
+#: line.
+HAIQI = [
+    it("(1) 主营业务分行业情况", 63.8, 354.3),
+    it("单位：元", 416.0, 340.6),
+    it("主营业务分行业情况", 257.2, 328.0),
+    it("营业收入", 356.5, 315.8),
+    it("营业成本", 402.2, 315.8),
+    it("毛利率", 319.8, 310.0),
+    it("分行业", 93.5, 304.1),
+    it("主营业务收入", 165.0, 304.1),
+    it("主营业务成本", 246.4, 304.1),
+    it("比上年增", 356.5, 304.1),
+    it("比上年增", 402.2, 304.1),
+    it("毛利率比上年增减", 445.1, 304.1),
+    it("减（%）", 358.8, 292.5),
+    it("减（%）", 404.5, 292.5),
+    it("道路货运与物流服务", 63.8, 280.2),
+    it("1,591,500,065.83", 156.0, 280.2),
+    it("1,549,649,703.75", 241.1, 280.2),
+    it("2.63", 329.9, 280.2),
+    it("-10.94", 368.4, 280.2),
+    it("-11.95", 412.4, 280.2),
+    it("其他", 63.8, 220.4),
+    it("123,398,798.65", 165.0, 220.4),
+    it("179,097,453.14", 250.1, 220.4),
+    it("-45.14", 319.8, 220.4),
+    it("-25.49", 373.0, 220.4),
+    it("44.89", 416.9, 220.4),
+]
+
+
+def test_a_name_label_on_another_line_never_opens_a_table_on_the_change_columns() -> None:
+    """海汽集团 (600676) FY2025: the `分行业` line carries its own value labels (`主营业务收入`),
+    so the `营业收入` above it heads a change column. Opened there, every figure became part of a
+    name (`其他123,398,798.65179,097,453.14-45.14`) and the changes became the values; this form
+    reads nothing, and the older forms read the table as before."""
+    assert cn_pdf.parse_segment_page(HAIQI) == []
+
+
+#: 北京医疗 (600055) FY2007, page 22: the older form's `分行业或分产品`, set over two lines.
+BEIJING_MEDICAL = [
+    it("2、主营业务分行业情况", 100.3, 160.3),
+    it("营业收入", 360.2, 139.8),
+    it("营业利", 313.0, 139.7),
+    it("营业成本比", 417.5, 139.8),
+    it("营业利润率", 485.0, 139.8),
+    it("分行业或", 85.3, 133.0),
+    it("营业收入", 158.2, 126.2),
+    it("营业成本", 242.9, 126.2),
+    it("润率", 318.2, 126.2),
+    it("比上年增", 360.2, 126.2),
+    it("上年增减", 422.7, 126.2),
+    it("比上年增减", 485.0, 126.2),
+    it("分产品", 90.5, 119.4),
+    it("医疗器械", 81.2, 89.8),
+    it("504,160,653.66", 142.7, 89.8),
+    it("344,944,345.90", 227.4, 89.8),
+    it("31.58", 319.6, 89.8),
+    it("1.39", 384.8, 89.8),
+]
+
+
+def test_the_older_form_s_split_name_label_is_left_to_the_older_forms() -> None:
+    """北京医疗 (600055) FY2007 sets `分行业或` above and `分产品` below its labels' line. Read as
+    中国石化's name label on another line, its industry table stopped the older forms, which also
+    read the region table printed before it."""
+    assert cn_pdf.parse_segment_page(BEIJING_MEDICAL) == []
+
+
+def test_a_region_table_in_the_older_form_s_words_is_read_after_a_table_this_form_reads() -> None:
+    """江西铜业 (600362) FY2013 heads its regions
+    `地区 | 主营业务收入 | 主营业务收入比上年增减（％）`
+    after an industry table this form reads: the older forms read both while this form read
+    nothing, and once the industry table read here they no longer ran."""
+    regions = [
+        it("主营业务分地区情况", 111.0, 470.0),
+        it("地区", 139.8, 450.0),
+        it("主营业务收入", 255.6, 450.0),
+        it("主营业务收入比上年增减（％）", 385.3, 450.0),
+        it("中国大陆", 95.1, 430.0),
+        it("155,854", 300.0, 430.0),
+        it("7.62", 529.8, 430.0),
+        it("香港", 95.1, 412.0),
+        it("8,725", 312.0, 412.0),
+        it("37.36", 524.1, 412.0),
+    ]
+    rows = cn_pdf.parse_segment_page([*SINOPEC, *regions])
+    found = {r.name: r.revenue for r in rows if r.axis == "cninfo:分地区"}
+    assert set(found) == {"中国大陆", "香港"}
+    assert found["中国大陆"] / found["香港"] == pytest.approx(155_854 / 8_725)
+    # Without a table this form reads first, it reads nothing: the older forms' reading stands.
+    assert not [r for r in cn_pdf.parse_segment_page(regions) if r.axis == "cninfo:分地区"]

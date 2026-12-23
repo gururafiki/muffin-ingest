@@ -660,3 +660,72 @@ def test_a_lone_year_under_the_header_names_the_table_s_year() -> None:
         "资金业务": 10,
     }
     assert split(result, "revenue", FY) == {}
+
+
+def test_a_numbered_caption_over_the_first_segment_is_no_part_of_its_name() -> None:
+    """中国长城 (000066) sets `2.分部报告的财务信息` directly over its first segment, and the column
+    was named `2.分部报告的财务信息计算产业` (FY2024, 2026-12-23)."""
+    page = bank_page(
+        line(740, ("金额单位为人民币百万元", 90)),
+        line(720, ("2025年", 300)),
+        # Centred over 公司业务 (220-260), as 000066 sets it.
+        line(700, ("2.分部报告的财务信息", 190)),
+    )
+    assert (
+        split(cn_note.read_page_lines([(0, page)], FY, rules.vocabulary()), "revenue", FY)
+        == EXPECTED
+    )
+
+
+def test_a_table_whose_figures_wrap_onto_a_second_line_is_refused() -> None:
+    """平煤股份 (000983) sets each figure over two lines (`21,806,002,4` then `36.63`): the first
+    halves sit on a line with no label, and read as a header row they named the columns. Such a
+    table is refused and counted, never read with figures for names (FY2025, 2026-12-23)."""
+    page = [
+        line(760, ("分部信息", 90)),
+        line(740, ("金额单位为人民币百万元", 90)),
+        line(720, ("2025年", 300)),
+        line(680, ("公司业务", 220), ("个人业务", 300), ("资金业务", 380), ("合计", 460)),
+        line(660, ("60,1", 230), ("30,2", 310), ("10,3", 390), ("100,6", 465)),
+        line(648, ("营业收入", 90), ("00", 230), ("00", 310), ("00", 390), ("00", 465)),
+    ]
+    result = cn_note.read_page_lines([(0, page)], FY, rules.vocabulary())
+    assert result.wrapped == 1
+    assert result.facts == []
+
+
+def _one_year_per_column(years: tuple[str, str, str, str]) -> Lines:
+    names = (("集装箱制造分部", 220), ("物流服务分部", 300), ("其他分部", 380), ("合计", 460))
+    return [
+        line(780, ("金额单位为人民币百万元", 90)),
+        line(760, ("十二、分部信息", 90)),
+        line(700, *names),
+        line(686, *((y, x + 4) for y, (_, x) in zip(years, names, strict=True))),
+        line(660, ("对外交易收入", 90), ("60", 230), ("30", 310), ("10", 390), ("100", 465)),
+    ]
+
+
+def test_one_year_under_every_column_names_the_table_s_year() -> None:
+    """中集集团 (000039) prints `2024` under each column of its prior-year table, and left as a row
+    the year was taken from the notes' running header: its 2024 split was stored as FY2025's
+    (FY2025, 2026-12-23)."""
+    page = [
+        line(800, ("截至2025年12月31日止年度财务报表附注", 90)),
+        *_one_year_per_column(("2024", "2024", "2024", "2024")),
+    ]
+    result = cn_note.read_page_lines([(0, page)], FY, rules.vocabulary())
+    assert split(result, "revenue", "2024-12-31") == {
+        "集装箱制造分部": 60,
+        "物流服务分部": 30,
+        "其他分部": 10,
+    }
+    assert split(result, "revenue", FY) == {}
+
+
+def test_different_years_one_under_each_column_name_no_year() -> None:
+    """A year under each column, the years differing, is no table's year: taken as one, the newest
+    year's columns would be read and 其他分部's dropped in silence. The line is left as a row, and
+    a row with no label over figures is refused."""
+    page = _one_year_per_column(("2025", "2025", "2024", "2025"))
+    result = cn_note.read_page_lines([(0, page)], FY, rules.vocabulary())
+    assert result.facts == []

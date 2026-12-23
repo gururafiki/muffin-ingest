@@ -128,10 +128,12 @@ YOUYI_NO_THIRD_TABLE = [i for i in YOUYI if not 445.0 < i.y < 500.0]
 YOUYI_NO_THIRD_HEADING = [i for i in YOUYI if not 488.0 < i.y < 500.0]
 
 
-def rows(items: list[TextItem], **kw: bool) -> list[tuple[str, str, float, float | None]]:
+def rows(
+    items: list[TextItem], headerless: bool = False
+) -> list[tuple[str, str, float, float | None]]:
     return [
         (r.axis, r.name, r.revenue, r.cost)
-        for r in cn_pdf.parse_segment_page(items, [], older=True, **kw)
+        for r in cn_pdf.parse_segment_page(items, [], older=True, headerless=headerless)
         if not r.stated_total
     ]
 
