@@ -84,11 +84,14 @@ def test_the_registry_maps_a_listed_company_s_stock_code_to_its_corp_code() -> N
         "<stock_code> </stock_code></list>"
         "<list><corp_code>00144164</corp_code><stock_code>018670</stock_code></list>"
         "<list><corp_code>00000001</corp_code><stock_code>018670</stock_code></list>"
+        # KRX's alphanumeric codes for new listings (Samsung Epis Holdings, 2024).
+        "<list><corp_code>01960063</corp_code><stock_code>0126Z0</stock_code></list>"
         "</result>"
     ).encode()
     assert fd.corp_codes(_zip({"CORPCODE.xml": xml})) == {
         "005930": "00126380",
         "018670": "00144164",
+        "0126Z0": "01960063",
     }
     with pytest.raises(ValueError, match="no XML"):
         fd.corp_codes(_zip({"readme.txt": b"x"}))
