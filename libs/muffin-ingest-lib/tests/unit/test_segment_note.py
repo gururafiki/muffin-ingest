@@ -2312,3 +2312,56 @@ def test_a_grouped_table_dates_an_unmatched_line_by_its_own_column() -> None:
         ("A事業", "2026-03-31", 75e6), ("B事業", "2026-03-31", 45e6),
         ("A事業", "2025-03-31", 60e6), ("B事業", "2025-03-31", 30e6),
     }  # fmt: skip
+
+
+def test_a_coincidence_of_another_year_still_dates_by_the_table_s_period() -> None:
+    """The bound covers figures tagged with a metric's own concept only. E00066's capex line
+    (¥2,739 m) adds up to its other current assets a year later and to nothing of its own year;
+    it is placed in the year its table states, its value standing, as before the bound. Bounding
+    every anchor unplaced 1,453 such figures in 289 reports (2026-12-23 gate)."""
+    html = (
+        "<p>3 報告セグメントごとの売上高、利益又は損失、資産その他の項目の金額に関する情報</p>"
+        "<p>当連結会計年度（自 2022年4月1日 至 2023年3月31日）</p><p>(単位:百万円)</p><table>"
+        + _rows(
+            ("", "建設事業", "製造販売事業", "合計"),
+            ("外部顧客への売上高", "100,000", "18,720", "118,720"),
+            ("有形固定資産及び無形固定資産の増加額", "1,144", "1,595", "2,739"),
+        )
+        + "</table>"
+    )
+    anchors = [
+        sn.Anchor("x:NetSales", 118_720e6, "2022-04-01", "2023-03-31", None, "JPY"),
+        sn.Anchor("x:OtherCA", 2_739e6, None, None, "2024-03-31", "JPY"),
+    ]
+    r = sn.read_note(html, anchors, VOCABULARY, axis_prefix="edinet:", axes=AXES)
+    capex = {
+        (f.member_code.removeprefix("edinet:"), str(f.period_ending), bool(f.partition_id))
+        for f in r.facts if f.metric_code == "capital_expenditure"
+    }  # fmt: skip
+    assert capex == {("建設事業", "2023-03-31", True), ("製造販売事業", "2023-03-31", True)}
+
+
+def test_a_table_takes_the_period_its_line_states_over_a_misdated_tag() -> None:
+    """E00566's FY2016 report dates its prior year 2014-04-01..2015-03-31 in its XBRL, and
+    「自平成27年4月1日 至平成28年3月31日」 above the table; the figures equal the misdated tags.
+    The revenue tag dates a table and is of another period, so it anchors nothing; operating
+    profit equals its own misdated tag and is dated by the period line."""
+    html = (
+        "<p>3.報告セグメントごとの売上高、利益又は損失、資産、負債その他の項目の金額に関する情報</p>"
+        "<p>前事業年度(自平成27年4月1日 至平成28年3月31日)</p><p>(単位:千円)</p><table>"
+        + _rows(
+            ("", "繊維事業", "環境事業", "合計"),
+            ("外部顧客への売上高", "401,612", "545", "402,157"),
+            ("セグメント利益", "9,034", "△2,527", "6,507"),
+        )
+        + "</table>"
+    )
+    anchors = [
+        sn.Anchor("x:NetSales", 402_157e3, "2014-04-01", "2015-03-31", None, "JPY"),
+        sn.Anchor("x:OperatingIncome", 6_507e3, "2014-04-01", "2015-03-31", None, "JPY"),
+    ]
+    r = sn.read_note(html, anchors, VOCABULARY, axis_prefix="edinet:", axes=AXES)
+    assert r.facts
+    assert {(str(f.period_start), str(f.period_ending)) for f in r.facts} == {
+        ("2015-04-01", "2016-03-31")
+    }
