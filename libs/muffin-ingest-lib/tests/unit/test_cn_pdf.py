@@ -2622,6 +2622,98 @@ def test_a_region_table_with_no_cost_column_is_read_after_a_table_this_form_read
     assert cn_pdf.parse_segment_page(_huaneng(after_a_table=False)) == []
 
 
+def _costless_regions(rows: list[tuple[str, str]], after: list[TextItem]) -> list[TextItem]:
+    """An industry table summing to 1,000.00 (a cost column), then a region table with none."""
+    items = [
+        it("单位：元", 400.0, 800.0),
+        it("主营业务分行业情况", 271.4, 790.0),
+        it("分行业", 103.3, 775.0),
+        it("营业收入", 172.6, 775.0),
+        it("营业成本", 257.7, 775.0),
+        it("制造业", 95.5, 760.0),
+        TextItem("1,000.00", 160.0, 760.0, 245.0),
+        TextItem("600.00", 250.0, 760.0, 320.0),
+        it("主营业务分地区情况", 271.4, 740.0),
+        it("地区", 103.3, 725.0),
+        it("营业收入", 172.6, 725.0),
+        it("营业收入比上年增减（％）", 257.7, 725.0),
+    ]
+    for n, (name, revenue) in enumerate(rows):
+        y = 710.0 - 15 * n
+        items += [it(name, 95.5, y), TextItem(revenue, 160.0, y, 245.0)]
+        items.append(TextItem("1.00", 300.0, y, 330.0))
+    return items + after
+
+
+def test_a_region_table_with_no_cost_column_ends_at_its_total_or_at_another_header() -> None:
+    """Read on, the table took what followed: 天士力 (600436) FY2011's five largest suppliers after
+    its `合计`, their purchases in the revenue column, and 山东海化 (600229) FY2014's provinces
+    under `主营业务收入 | 主营业务成本 | 毛利率`, which named rows `2014年产品销售省市及地区…`.
+    It ends at its grand total, and at words in its revenue column, which no region sets."""
+    suppliers = [
+        it("前五名供应商采购金额", 60.0, 660.0),
+        TextItem("74,048,029.29", 160.0, 660.0, 245.0),
+        it("占采购总额比重", 260.0, 660.0),
+    ]
+    rows = cn_pdf.parse_segment_page(
+        _costless_regions([("境内", "800.00"), ("境外", "200.00"), ("合计", "1,000.00")], suppliers)
+    )
+    assert [(r.axis, r.name) for r in rows if r.axis == "cninfo:分地区" and not r.stated_total] == [
+        ("cninfo:分地区", "境内"),
+        ("cninfo:分地区", "境外"),
+    ]
+    provinces = [
+        it("2014年", 100.0, 675.0),
+        it("产品销售省市及地区", 82.0, 668.0),
+        it("毛利率", 200.0, 668.0),
+        it("山东", 103.0, 655.0),
+        TextItem("890.00", 160.0, 655.0, 245.0),
+    ]
+    rows = cn_pdf.parse_segment_page(
+        _costless_regions([("国内", "800.00"), ("国外", "200.00")], provinces)
+    )
+    assert [r.name for r in rows if r.axis == "cninfo:分地区"] == ["国内", "国外"]
+
+
+def test_the_older_forms_still_judge_a_partial_list_by_the_region_table() -> None:
+    """In the older forms the industry and product tables list only the lines over 10% of revenue,
+    and the region table states the main-business revenue (大同煤业 601001 FY2010: one coal line of
+    10,290.0 m against regions of 10,322.2 m). There a region table with no cost column is still a
+    candidate for the target, or the partial list would be served as whole."""
+    rows = [
+        CnSegmentRow("cninfo:分行业", "煤炭", 10_290.0, 8_000.0),
+        CnSegmentRow("cninfo:分地区", "国内", 10_000.0, None),
+        CnSegmentRow("cninfo:分地区", "国外", 322.2, None),
+        CnSegmentRow("cninfo:分地区", "合计", 10_322.2, None, stated_total=True),
+    ]
+    facts = cn_pdf.facts_from_rows(rows, "2010-12-31", partial_lists=True)
+    placed = {f.member_code: f.partition_id for f in facts if f.metric_code == "revenue"}
+    assert placed == {"cninfo:煤炭": 0, "cninfo:国内": 1, "cninfo:国外": 1}
+
+
+def test_a_region_table_with_no_cost_column_never_sets_the_target_and_is_placed_whole() -> None:
+    """It states all revenue where the industry table states the main business (华能国际 FY2012:
+    132,368.7 m of regions against 131,937.0 m of electricity and heat), so beside a table with a
+    cost column its total never sets the target: the industry split, which reconciles, stays
+    placed. And it is placed whole or not at all: 华西证券 FY2017's 17 regions sum past the
+    business lines, and 15 of them happened to add up to those."""
+    facts = cn_pdf.facts_from_rows(
+        cn_pdf.parse_segment_page(
+            _costless_regions([("境内", "900.00"), ("境外", "100.00"), ("其他", "50.00")], [])
+        ),
+        "2014-12-31",
+    )
+    placed = sorted(
+        (f.axis, f.member_code, f.partition_id) for f in facts if f.metric_code == "revenue"
+    )
+    assert placed == [
+        ("cninfo:分地区", "cninfo:其他", 0),
+        ("cninfo:分地区", "cninfo:境内", 0),
+        ("cninfo:分地区", "cninfo:境外", 0),
+        ("cninfo:分行业", "cninfo:制造业", 1),
+    ]
+
+
 def test_prose_from_the_name_column_across_the_revenue_column_ends_a_mandated_table() -> None:
     """Above, the note and the review after the table yield no row: `391.92` sits in the revenue
     column. A table in 元 is read as before: its whole numbers are no figures."""
