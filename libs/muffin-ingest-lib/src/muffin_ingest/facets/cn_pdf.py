@@ -2169,7 +2169,11 @@ def segment_facts_from_pdf(
 
     A report none of those yields anything from is read from its segment NOTE (`cn_note`), when a
     note vocabulary is given: banks, insurers and many state firms state their operating segments
-    only there. Never beside a main-business table, so every report read before reads as before."""
+    only there. So is a report whose tables split its business into fewer than two industries: a
+    table read once the reader learns its form must never take the note's figures away. 爱普股份
+    (GD165419) read its note (日用香精 167.1 m, FY2025) until its tables, stated in whole yuan, were
+    read; their one industry line (香精) splits nothing, and its products (日用香精 156.3 m) are
+    another measure. 国金证券's note restates its industry table to the yuan, so it stays unread."""
     import pypdfium2 as pdfium
 
     read_items = items_of or page_items
@@ -2183,7 +2187,11 @@ def segment_facts_from_pdf(
         # Its region table (`broker_regions` in `_tables`) is read with it, and the note still
         # beside both.
         broker = any(f.axis == _BROKER_AXIS for f in found.facts)
-        if (found.facts and not broker) or note is None or found.period_ending is None:
+        if (
+            (found.facts and not broker and _splits_the_business(found.facts))
+            or note is None
+            or found.period_ending is None
+        ):
             return found
         from muffin_ingest.facets import cn_note
 
@@ -2195,6 +2203,14 @@ def segment_facts_from_pdf(
         )
     finally:
         document.close()
+
+
+def _splits_the_business(facts: Sequence[SegmentFact]) -> bool:
+    """Whether the main tables split the business into two or more industries."""
+    industry = CN_TABLES[0][1]
+    return (
+        len({f.member_code for f in facts if f.axis == industry and f.metric_code == "revenue"}) > 1
+    )
 
 
 def _tables(

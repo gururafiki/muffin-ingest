@@ -3291,10 +3291,22 @@ def test_a_securities_firm_s_note_is_read_beside_its_business_table(
     )
     assert {f.axis for f in result.facts} == {"cninfo:分业务", "cninfo:分地区", "cninfo:经营分部"}
 
-    # A report whose main table is NO broker's never runs the note stage.
+    # A report whose tables split its business into two or more industries never runs it.
     monkeypatch.setattr(cn_note, "read_document", lambda *_a, **_k: noted)
     pages = {0: [TextItem("2025年年度报告", 200.0, 790.0, 300.0)], 1: SINOPEC}
     result = cn_pdf.segment_facts_from_pdf(
         _blank_pages(2), items_of=lambda _d, i: pages[i], note=rules.vocabulary()
     )
     assert {f.axis for f in result.facts} == {"cninfo:分行业"} and result.form == ""
+
+    # One industry line splits nothing: 爱普股份 (GD165419) read its note until its tables were
+    # read, and its note is read beside them (2026-12-23).
+    one_line = SINOPEC[: SINOPEC.index(next(i for i in SINOPEC if i.s == "炼油"))]
+    pages = {0: [TextItem("2025年年度报告", 200.0, 790.0, 300.0)], 1: one_line}
+    result = cn_pdf.segment_facts_from_pdf(
+        _blank_pages(2), items_of=lambda _d, i: pages[i], note=rules.vocabulary()
+    )
+    assert {f.member_code for f in result.facts if f.axis == "cninfo:分行业"} == {
+        "cninfo:勘探及开发"
+    }
+    assert "cninfo:经营分部" in {f.axis for f in result.facts} and result.form == "note"
