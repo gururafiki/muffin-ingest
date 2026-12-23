@@ -81,6 +81,14 @@ class NoteVocabulary:
     #: income, over the line's label (`_concept_decides`). Europe only: its labels are ambiguous
     #: across industries, and a Japanese label (業務粗利益) is not.
     concept_decides: bool = False
+    #: A line LABELLED AS REVENUE (or a bank's total income) may add up to its total less its
+    #: adjustment columns, a figure derived and offered beside the tagged one (`_read_lines`).
+    #: Japan: an adjustment column there can carry revenue of its own. Europe derives it for every
+    #: line (`spaced`); a Japanese line adds up to its 計上額 through its 調整額 by construction, so
+    #: deriving it for every line re-reconciled Toyota's segment assets and stored every gross
+    #: revenue line as a second revenue metric. China's and Taiwan's notes offer their
+    #: eliminations as anchors in `read_grid` instead, and were not measured against this.
+    derives_revenue_less_adjustments: bool = False
 
 
 STRUCTURAL = frozenset({"total", "adjustment", "subtotal", "subset", "skip"})
@@ -819,9 +827,10 @@ _FRAGMENT = re.compile(
     r"^(?:[、，,]|[ぁ-ゖ]{1,3}、|及び|並びに|又は|のれん$)"
     r"|\d\s*(?:百万円|千円|億円|円)|は、|の調整額$"
 )
-#: A sentence introducing the table below it: 「報告セグメントの情報は、以下の通りであります。」.
+#: A sentence introducing the table below it: 「報告セグメントの情報は、以下の通りであります。」, or
+#: Nidec's 「セグメント別の外部顧客に対する売上高及びその他の財務情報は次のとおりです。」.
 _INTRODUCES_JA = re.compile(
-    r"以下の(?:とおり|通り)(?:であります|です|となっております|となります)?。$"
+    r"(?:以下|次)の(?:とおり|通り)(?:であります|です|となっております|となります)?。$"
 )
 #: A footnote's numbered item: 「2.調整額は…」, 「(注)1.…」, full-width stops included.
 _FOOTNOTE_ITEM = re.compile(r"^(?:\(注|注\s*\d|※|\*|\d+\s*[.\uff0e])")
@@ -2164,11 +2173,20 @@ def _read_lines(
             continue
         member_sum = sum(v for _, v in line.members) * scale
         sum_slack = scale * (len(line.members) + 1)
-        if vocabulary.spaced and line.adjustment:
+        if line.adjustment and (
+            vocabulary.spaced
+            or (
+                vocabulary.derives_revenue_less_adjustments
+                and _metric(line.label, (), vocabulary) in LEARNS_FROM
+            )
+        ):
             # SEGMENTS STATED BEFORE THEIR ELIMINATIONS add up to the total less them (Inditex's
             # three segments sum €40,107 m beside intersegment (243) and a total of €39,864 m).
             # The derived figure is offered beside the tagged one, never instead of it: only the
-            # members' own sum can choose it.
+            # members' own sum can choose it. IN JAPAN, ON THE REVENUE LINE ALONE, where the
+            # adjustment column carries revenue of its own: オムロン's 消去調整他 holds ¥17,207 m of
+            # external sales and キヤノン's その他及び全社 ¥144,682 m, so their segments add up to
+            # revenue less it.
             hits += [
                 replace(a, value=a.value - line.adjustment * scale)
                 for a in hits

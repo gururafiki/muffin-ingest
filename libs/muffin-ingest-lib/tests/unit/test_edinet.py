@@ -326,8 +326,18 @@ def test_segment_revenue_anchors_on_its_tagged_total_beside_consolidated_matches
         "信用保証業": 912e6,
         "その他": 2_006e6,
     }
-    revenue = [f for f in r.note.facts if f.metric_code == "revenue"]
+    revenue = [
+        f for f in r.note.facts
+        if f.metric_code == "revenue" and f.axis == "edinet:報告セグメント"
+    ]  # fmt: skip
     assert {f.reconciled_to for f in revenue} == {84_288e6, 105_863e6}
+    # Its services add up to the consolidated 経常収益, `OrdinaryIncomeBNK` (2026-12-23).
+    assert split(r, "製品及びサービス", "2026-03-31") == {
+        "貸出業務": 54_234e6,
+        "有価証券投資業務": 25_572e6,
+        "リース業務": 11_687e6,
+        "その他": 14_189e6,
+    }
     depreciation = [
         f for f in r.note.facts
         if f.metric_code == "depreciation" and f.period_ending == "2025-03-31"
@@ -466,6 +476,36 @@ def test_a_us_gaap_filer_s_segment_note_is_a_section_of_its_notes_block() -> Non
     # A notes block with no segment note is no note.
     no_note = KOMATSU_NOTES.replace(f"24{STOP}セグメント情報", f"24{STOP}金融商品")
     assert fe.read_report(_usgaap_instance(no_note), edinet_rules.vocabulary()).block is None
+
+
+#: オムロン letters its notes with full-width capitals (W, X, Y) and a full-width space.
+W, X, Y, SPACE = "\uff37", "\uff38", "\uff39", "\u3000"
+
+OMRON_NOTES = "".join([
+    f"<p>{W}{SPACE}構造改革費用</p>",
+    _segment_table("報告セグメント別の構造改革費用", ["甲", "乙"], ["4,000,000", "132,751"]),
+    f"<p>{X}{SPACE}セグメント情報</p>",
+    _segment_table("【オペレーティング・セグメント情報】", ["IAB", "HCB", "SSB"],
+                   ["3,796,100", "100,520", "236,131"]),
+    f"<p>{Y}{SPACE}非継続事業</p>",
+    _segment_table("製品別売上高", ["丙", "丁"], ["4,000,000", "132,751"]),
+])  # fmt: skip
+
+
+def test_a_us_gaap_filer_s_lettered_segment_note_runs_to_the_next_letter() -> None:
+    """オムロン (E01755) letters its notes, X セグメント情報 then Y 非継続事業 (full-width), and
+    heads its segment table 【オペレーティング・セグメント情報】. The tables of the notes before
+    and after it add up to the revenue too, and are not its."""
+    r = fe.read_report(_usgaap_instance(OMRON_NOTES), edinet_rules.vocabulary())
+    assert r.block == NOTES
+    assert split(r, "報告セグメント", "2026-03-31") == {
+        "IAB": 3_796_100_000_000.0,
+        "HCB": 100_520_000_000.0,
+        "SSB": 236_131_000_000.0,
+    }
+    members = {f.member_code for f in r.note.facts}
+    assert not members & {"edinet:甲", "edinet:乙", "edinet:丙", "edinet:丁"}
+    assert split(r, "製品及びサービス", "2026-03-31") == {}
 
 
 def test_a_report_with_no_note_reads_nothing() -> None:

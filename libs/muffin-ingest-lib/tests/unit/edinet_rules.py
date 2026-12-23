@@ -30,12 +30,16 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
     # 情報」, Kubota 「事業別」; Honda and Daicel write 「製品およびサービス」 in hiragana. Each
     # alternative is one at least one held report reads differently without (2026-11-29).
     ("heading", r"報告セグメント|事業の種類別|事業別", "business", 30),
-    # A US GAAP filer's segment note (2026-12-23): 富士フイルム heads its segments 「(1) 事業
-    # セグメント」, and キヤノン introduces them with 「…におけるセグメント情報は以下のとおりで
-    # あります。」, its regions with 「…における地域別セグメント情報は以下の…」.
-    ("heading", r"事業セグメント", "business", 30),
+    # A US GAAP filer's segment note (2026-12-23): オムロン heads its segment table 「【オペレー
+    # ティング・セグメント情報】」, 富士フイルム 「(1) 事業セグメント」, and キヤノン introduces
+    # them with 「…におけるセグメント情報は以下のとおりであります。」, its regions with 「…における
+    # 地域別セグメント情報は以下の…」.
+    ("heading", r"事業セグメント|オペレーティング・セグメント", "business", 30),
     ("heading", r"(?<!地域別)(?<!地域)セグメント情報は以下", "business", 30),
     ("heading", r"製品(及び|および)サービス", "product", 20),
+    # Nidec heads its products 「・製品別売上高情報」, and a bank its services 「1.サービスごとの
+    # 情報」 (ゆうちょ銀行, 秋田銀行).
+    ("heading", r"製品別|サービスごと|サービス別", "product", 20),
     ("heading", r"地域", "geography", 10),
     # Labels: structure first, then the metrics, capital expenditure before long-lived assets.
     ("label", r"^うち", "subset", 130),
@@ -49,9 +53,19 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
     # A share of the total is no member: Nagase heads a column 「構成比率(%)」.
     ("label", r"構成比", "skip", 119),
     ("label", r"小計", "subtotal", 115),
+    # Kokusai Electric sets 「海外計」 between its overseas regions and 「合計」.
+    ("label", r"^海外(計|合計|小計)$", "subtotal", 115),
     (
         "label",
         r"^\(?(連結|連結合計|連結計|合計|合計額|総計|計)\)?$|計上額$|^報告セグメント(合)?計$",
+        "total",
+        110,
+    ),
+    # Nidec closes its tables with 「連結売上高」, and IIJ heads its total column 「連結損益計算書」
+    # with no 計上額.
+    (
+        "label",
+        r"^連結(売上高|売上収益|営業収益|経常収益)(合計)?$|^連結(損益計算書|財務諸表)$",
         "total",
         110,
     ),
@@ -62,6 +76,9 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
         "revenue",
         100,
     ),
+    # キヤノン labels its external sales 「外部顧客向け」: a line labelled as revenue may add up to
+    # revenue less its adjustment column, and only such a line.
+    ("label", r"^外部顧客向け(売上高|売上収益|営業収益)?$", "revenue", 100),
     # A bank's business lines are its gross operating profit, a total income (the user's decision
     # of 2026-11-27), never revenue; any other gross profit stays skipped.
     ("label", r"^(業務粗利益|連結粗利益|実質業務粗利益)$", "total_income", 96),
@@ -101,6 +118,12 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
         "revenue",
         10,
     ),
+    # A bank's revenue is its 経常収益, `OrdinaryIncomeBNK`: ゆうちょ銀行 tags nothing else its
+    # services add up to. As a concept it names a line only when the members sum to it; a
+    # label (外部顧客に対する経常収益) would also name 武蔵野銀行's line, which adds up to its
+    # segment total and not to that figure. `OrdinaryIncome` alone is an industrial's ordinary
+    # PROFIT.
+    ("concept", r"^OrdinaryIncomeBNK$", "revenue", 10),
 )
 
 AXES = (
