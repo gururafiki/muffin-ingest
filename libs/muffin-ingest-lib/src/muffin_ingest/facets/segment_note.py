@@ -81,6 +81,14 @@ class NoteVocabulary:
     #: income, over the line's label (`_concept_decides`). Europe only: its labels are ambiguous
     #: across industries, and a Japanese label (業務粗利益) is not.
     concept_decides: bool = False
+    #: A line LABELLED AS REVENUE (or a bank's total income) may add up to its total less its
+    #: adjustment columns, a figure derived and offered beside the tagged one (`_read_lines`).
+    #: Japan: an adjustment column there can carry revenue of its own. Europe derives it for every
+    #: line (`spaced`); a Japanese line adds up to its 計上額 through its 調整額 by construction, so
+    #: deriving it for every line re-reconciled Toyota's segment assets and stored every gross
+    #: revenue line as a second revenue metric. China's and Taiwan's notes offer their
+    #: eliminations as anchors in `read_grid` instead, and were not measured against this.
+    derives_revenue_less_adjustments: bool = False
 
 
 STRUCTURAL = frozenset({"total", "adjustment", "subtotal", "subset", "skip"})
@@ -741,7 +749,12 @@ def _kind(texts: Sequence[str], vocabulary: NoteVocabulary) -> str | None:
                 pieces = []
                 sentence = joined[:-1].rsplit("。", 1)[-1] + "。"
                 if _INTRODUCES_JA.search(sentence) and not _FOOTNOTE_ITEM.match(sentence):
-                    named = next((e.kind for e in ordered if re.search(e.pattern, sentence)), None)
+                    # A PARENTHESIS DEFINES A TERM AND NAMES NO TABLE: 京セラ and リコー introduce
+                    # their regions with 「…地域別非流動資産（有形固定資産、のれん及び無形資産）残高
+                    # は以下のとおりです。」, and the のれん inside it named a goodwill table
+                    # (2026-12-23 gate).
+                    bare = _PARENTHETICAL.sub("", sentence)
+                    named = next((e.kind for e in ordered if re.search(e.pattern, bare)), None)
                     found = named or found
             continue
         pieces = []
@@ -819,10 +832,13 @@ _FRAGMENT = re.compile(
     r"^(?:[、，,]|[ぁ-ゖ]{1,3}、|及び|並びに|又は|のれん$)"
     r"|\d\s*(?:百万円|千円|億円|円)|は、|の調整額$"
 )
-#: A sentence introducing the table below it: 「報告セグメントの情報は、以下の通りであります。」.
+#: A sentence introducing the table below it: 「報告セグメントの情報は、以下の通りであります。」, or
+#: Nidec's 「セグメント別の外部顧客に対する売上高及びその他の財務情報は次のとおりです。」.
 _INTRODUCES_JA = re.compile(
-    r"以下の(?:とおり|通り)(?:であります|です|となっております|となります)?。$"
+    r"(?:以下|次)の(?:とおり|通り)(?:であります|です|となっております|となります)?。$"
 )
+#: A parenthesis inside a sentence, full-width or not, with nothing nested.
+_PARENTHETICAL = re.compile(r"[（(][^（()）]*[）)]")
 #: A footnote's numbered item: 「2.調整額は…」, 「(注)1.…」, full-width stops included.
 _FOOTNOTE_ITEM = re.compile(r"^(?:\(注|注\s*\d|※|\*|\d+\s*[.\uff0e])")
 
@@ -1537,7 +1553,17 @@ def read_note(
         """The table's facts, and whether a geography reading was refused for no place."""
         refused = False
         if scale is not None:
-            facts, refused = _read_table(table, anchors, vocabulary, scale, table_kind, hint,
+            # THE DERIVED FIGURE IS THE LAST RESORT (Japan): a table is read first as it was before
+            # the reader derived revenue less an adjustment column. E00024 (FY2023) placed its
+            # revenue AND its profit against the segment totals it tags; offered first, the derived
+            # consolidated figure matched revenue alone, the segment-total pass never ran, and
+            # profit lost its own target (2026-12-23 gate). オムロン and キヤノン match neither.
+            plain = (
+                replace(vocabulary, derives_revenue_less_adjustments=False)
+                if vocabulary.derives_revenue_less_adjustments
+                else vocabulary
+            )
+            facts, refused = _read_table(table, anchors, plain, scale, table_kind, hint,
                                          axis=axes[table_kind], prefix=axis_prefix,
                                          by_tag=by_tag, other=other)  # fmt: skip
             if fallback and not _learns(facts):
@@ -1548,7 +1574,14 @@ def read_note(
                 # that places revenue reads the same; and with the consolidated anchors still in,
                 # so Musashino's depreciation keeps the consolidated figure it matched.
                 again, refused_again = _read_table(
-                    table, [*anchors, *fallback], vocabulary, scale, table_kind, hint,
+                    table, [*anchors, *fallback], plain, scale, table_kind, hint,
+                    axis=axes[table_kind], prefix=axis_prefix, by_tag=by_tag, other=other,
+                )  # fmt: skip
+                if _learns(again):
+                    facts, refused = again, refused_again
+            if plain is not vocabulary and not _learns(facts):
+                again, refused_again = _read_table(
+                    table, anchors, vocabulary, scale, table_kind, hint,
                     axis=axes[table_kind], prefix=axis_prefix, by_tag=by_tag, other=other,
                 )  # fmt: skip
                 if _learns(again):
@@ -2164,11 +2197,20 @@ def _read_lines(
             continue
         member_sum = sum(v for _, v in line.members) * scale
         sum_slack = scale * (len(line.members) + 1)
-        if vocabulary.spaced and line.adjustment:
+        if line.adjustment and (
+            vocabulary.spaced
+            or (
+                vocabulary.derives_revenue_less_adjustments
+                and _metric(line.label, (), vocabulary) in LEARNS_FROM
+            )
+        ):
             # SEGMENTS STATED BEFORE THEIR ELIMINATIONS add up to the total less them (Inditex's
             # three segments sum €40,107 m beside intersegment (243) and a total of €39,864 m).
             # The derived figure is offered beside the tagged one, never instead of it: only the
-            # members' own sum can choose it.
+            # members' own sum can choose it. IN JAPAN, ON THE REVENUE LINE ALONE, where the
+            # adjustment column carries revenue of its own: オムロン's 消去調整他 holds ¥17,207 m of
+            # external sales and キヤノン's その他及び全社 ¥144,682 m, so their segments add up to
+            # revenue less it.
             hits += [
                 replace(a, value=a.value - line.adjustment * scale)
                 for a in hits

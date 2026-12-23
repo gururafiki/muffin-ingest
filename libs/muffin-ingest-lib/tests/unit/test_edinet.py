@@ -26,6 +26,7 @@ numeric facts, the units and the note block; each reads the same as its full ins
 from __future__ import annotations
 
 import gzip
+import html
 import io
 import json
 import zipfile
@@ -325,7 +326,10 @@ def test_segment_revenue_anchors_on_its_tagged_total_beside_consolidated_matches
         "信用保証業": 912e6,
         "その他": 2_006e6,
     }
-    revenue = [f for f in r.note.facts if f.metric_code == "revenue"]
+    revenue = [
+        f for f in r.note.facts
+        if f.metric_code == "revenue" and f.axis == "edinet:報告セグメント"
+    ]  # fmt: skip
     assert {f.reconciled_to for f in revenue} == {84_288e6, 105_863e6}
     depreciation = [
         f for f in r.note.facts
@@ -382,6 +386,119 @@ def test_only_a_one_dimension_segment_total_context_anchors() -> None:
     ])  # fmt: skip
     assert set(fe.segment_total_contexts(x, nonconsolidated=False)) == {"T", "O"}
     assert set(fe.anchor_contexts(x, nonconsolidated=False)) == {"C"}
+
+
+REVENUE = "jpcrp_cor:RevenuesUSGAAPSummaryOfBusinessResults"
+NOTES = "jpcrp_cor:NotesToConsolidatedFinancialStatementsUSGAAPTextBlock"
+#: A full-width full stop, which コマツ sets after a note's number (`24`, the stop, the title).
+STOP = "\uff0e"
+
+
+def _usgaap_instance(notes: str) -> str:
+    """A US GAAP filer's instance as コマツ files one (S100YD25): its revenue tagged only in the
+    summary of business results, its notes as ONE block."""
+    period = (
+        "<xbrli:startDate>2025-04-01</xbrli:startDate><xbrli:endDate>2026-03-31</xbrli:endDate>"
+    )
+    return "".join([
+        '<xbrli:xbrl xmlns:xbrli="x" xmlns:jpcrp_cor="j">',
+        f'<xbrli:context id="CurrentYearDuration"><xbrli:entity/><xbrli:period>{period}'
+        "</xbrli:period></xbrli:context>",
+        '<xbrli:unit id="JPY"><xbrli:measure>iso4217:JPY</xbrli:measure></xbrli:unit>',
+        f'<{REVENUE} contextRef="CurrentYearDuration" unitRef="JPY" decimals="-6">',
+        f"4132751000000</{REVENUE}>",
+        f'<{NOTES} contextRef="CurrentYearDuration">',
+        html.escape(notes),
+        f"</{NOTES}>",
+        "</xbrli:xbrl>",
+    ])  # fmt: skip
+
+
+def _segment_table(heading: str, members: list[str], values: list[str]) -> str:
+    cells = "".join(f"<td>{m}</td>" for m in members)
+    figures = "".join(f"<td>{v}</td>" for v in values)
+    return (
+        f"<p>{heading}</p><p>(単位 百万円)</p><table><tr><td></td>{cells}<td>計</td></tr>"
+        f"<tr><td>外部顧客に対する売上高</td>{figures}<td>4,132,751</td></tr></table>"
+    )
+
+
+KOMATSU_NOTES = "".join([
+    f"<p>23{STOP}リース</p>",
+    _segment_table("(2) 事業セグメント別のリース料", ["甲", "乙"], ["4,000,000", "132,751"]),
+    f"<p>24{STOP}セグメント情報</p>",
+    _segment_table("(1) 事業セグメント", ["建設機械・車両", "リテールファイナンス", "産業機械他"],
+                   ["3,796,100", "100,520", "236,131"]),
+    _segment_table("当連結会計年度における地域別セグメント情報は以下のとおりであります。",
+                   ["日本", "米州", "その他の地域"], ["584,866", "1,892,207", "1,655,678"]),
+    f"<p>25{STOP}後発事象</p>",
+    _segment_table("製品及びサービス別の売上高", ["丙", "丁"], ["4,000,000", "132,751"]),
+])  # fmt: skip
+
+
+def test_a_us_gaap_filer_s_segment_note_is_a_section_of_its_notes_block() -> None:
+    """コマツ, キヤノン and 富士フイルム file under US GAAP: no segment-note block, their notes as
+    one block, the segment note a numbered section of it. Read from its heading to the next note's,
+    anchored on the revenue the summary of business results tags. The tables before it (a lease
+    note) and after it (the next note) are not its, though each adds up to the revenue too."""
+    r = fe.read_report(_usgaap_instance(KOMATSU_NOTES), edinet_rules.vocabulary())
+    assert r.block == NOTES
+    assert split(r, "報告セグメント", "2026-03-31") == {
+        "建設機械・車両": 3_796_100_000_000.0,
+        "リテールファイナンス": 100_520_000_000.0,
+        "産業機械他": 236_131_000_000.0,
+    }
+    assert split(r, "地域", "2026-03-31") == {
+        "日本": 584_866_000_000.0,
+        "米州": 1_892_207_000_000.0,
+        "その他の地域": 1_655_678_000_000.0,
+    }
+    members = {f.member_code for f in r.note.facts}
+    assert not members & {"edinet:甲", "edinet:乙", "edinet:丙", "edinet:丁"}
+    assert split(r, "製品及びサービス", "2026-03-31") == {}
+    # キヤノン introduces its segments with a sentence naming no kind but セグメント情報.
+    canon = KOMATSU_NOTES.replace(
+        "(1) 事業セグメント", "当連結会計年度におけるセグメント情報は以下のとおりであります。"
+    )
+    r = fe.read_report(_usgaap_instance(canon), edinet_rules.vocabulary())
+    assert set(split(r, "報告セグメント", "2026-03-31")) == {
+        "建設機械・車両",
+        "リテールファイナンス",
+        "産業機械他",
+    }
+    # A notes block with no segment note is no note.
+    no_note = KOMATSU_NOTES.replace(f"24{STOP}セグメント情報", f"24{STOP}金融商品")
+    assert fe.read_report(_usgaap_instance(no_note), edinet_rules.vocabulary()).block is None
+
+
+#: オムロン letters its notes with full-width capitals (W, X, Y) and a full-width space.
+W, X, Y, SPACE = "\uff37", "\uff38", "\uff39", "\u3000"
+
+OMRON_NOTES = "".join([
+    f"<p>{W}{SPACE}構造改革費用</p>",
+    _segment_table("報告セグメント別の構造改革費用", ["甲", "乙"], ["4,000,000", "132,751"]),
+    f"<p>{X}{SPACE}セグメント情報</p>",
+    _segment_table("【オペレーティング・セグメント情報】", ["IAB", "HCB", "SSB"],
+                   ["3,796,100", "100,520", "236,131"]),
+    f"<p>{Y}{SPACE}非継続事業</p>",
+    _segment_table("製品別売上高", ["丙", "丁"], ["4,000,000", "132,751"]),
+])  # fmt: skip
+
+
+def test_a_us_gaap_filer_s_lettered_segment_note_runs_to_the_next_letter() -> None:
+    """オムロン (E01755) letters its notes, X セグメント情報 then Y 非継続事業 (full-width), and
+    heads its segment table 【オペレーティング・セグメント情報】. The tables of the notes before
+    and after it add up to the revenue too, and are not its."""
+    r = fe.read_report(_usgaap_instance(OMRON_NOTES), edinet_rules.vocabulary())
+    assert r.block == NOTES
+    assert split(r, "報告セグメント", "2026-03-31") == {
+        "IAB": 3_796_100_000_000.0,
+        "HCB": 100_520_000_000.0,
+        "SSB": 236_131_000_000.0,
+    }
+    members = {f.member_code for f in r.note.facts}
+    assert not members & {"edinet:甲", "edinet:乙", "edinet:丙", "edinet:丁"}
+    assert split(r, "製品及びサービス", "2026-03-31") == {}
 
 
 def test_a_report_with_no_note_reads_nothing() -> None:

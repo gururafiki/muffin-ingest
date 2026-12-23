@@ -1445,6 +1445,8 @@ def test_a_piece_of_a_footnote_is_no_heading(fragment: str) -> None:
         # Only the last clause introduces the table: the one before it names customers.
         ["主要な顧客ごとの情報は記載を省略しております。なお、報告セグメントの情報は、",
          "以下の通りであります。"],
+        # Nidec writes 「次のとおり」, not 「以下のとおり」.
+        ["報告セグメントの情報は次のとおりです。"],
     ],
 )  # fmt: skip
 def test_a_sentence_introducing_the_table_names_its_kind(intro: list[str]) -> None:
@@ -1797,3 +1799,199 @@ def test_a_unit_under_each_column_in_a_deep_header_scales_the_table() -> None:
     )
     r = _one(html, _revenue(1_000e6))
     assert _members(r) == {"ローン事業": 600e6, "信用保証事業": 400e6}
+
+
+# ── Rules the large companies with no split taught (2026-12-23) ─────────────────────────────
+
+
+def test_consolidated_revenue_closes_a_table_and_overseas_subtotal_is_no_member() -> None:
+    """Nidec closes its regions with 「連結売上高」, and Kokusai Electric sets 「海外計」 between
+    its overseas regions and 「合計」. Read as members, either counts revenue twice and the table
+    places nothing."""
+    html = (
+        "<p>・地域別情報</p><p>(単位:百万円)</p><table>"
+        + _rows(
+            ("", "当連結会計年度"),
+            ("日本", "400"),
+            ("米国", "350"),
+            ("中国", "250"),
+            ("海外計", "600"),
+            ("連結売上高", "1,000"),
+        )
+        + "</table>"
+    )
+    r = _one(html, _revenue(1_000e6))
+    placed = {f.member_code.removeprefix("edinet:"): f.value for f in r.facts if f.partition_id}
+    assert placed == {"日本": 400e6, "米国": 350e6, "中国": 250e6}
+    assert {f.axis for f in r.facts if f.partition_id} == {"edinet:地域"}
+
+
+def test_an_overseas_total_with_no_region_beside_it_is_a_member() -> None:
+    """E02322 splits its revenue into 日本 and 「海外合計」 alone: the overseas line is the whole of
+    overseas, not a subtotal, and as one the split was lost (the 2026-12-23 gate)."""
+    html = (
+        "<p>(3) 地域ごとの情報</p><p>(単位:百万円)</p><table>"
+        + _rows(("", "当連結会計年度"), ("日本", "870"), ("海外合計", "130"), ("合計", "1,000"))
+        + "</table>"
+    )
+    placed = {f.member_code.removeprefix("edinet:") for f in _one(html, _revenue(1_000e6)).facts
+              if f.partition_id}  # fmt: skip
+    assert placed == {"日本", "海外合計"}
+
+
+@pytest.mark.parametrize("total", ["連結損益計算書", "連結損益計算書計上額"])
+def test_a_column_named_for_the_consolidated_statement_is_the_total(total: str) -> None:
+    """IIJ heads its total column 「連結損益計算書」 with no 計上額."""
+    html = (
+        "<p>報告セグメントごとの売上収益に関する情報</p><p>(単位:百万円)</p><table>"
+        + _rows(
+            ("", "ネットワークサービス及びSI事業", "ATM運営事業", total),
+            ("外部顧客からの売上収益", "700", "300", "1,000"),
+        )
+        + "</table>"
+    )
+    revenue = sn.Anchor("jpigp_cor:RevenueIFRS", 1_000e6, "2025-04-01", "2026-03-31", None, "JPY")
+    placed = {f.member_code.removeprefix("edinet:"): f.value
+              for f in _one(html, revenue).facts if f.partition_id}  # fmt: skip
+    assert placed == {"ネットワークサービス及びSI事業": 700e6, "ATM運営事業": 300e6}
+
+
+@pytest.mark.parametrize("label", ["外部顧客に対する売上高", "外部顧客向け"])
+def test_segments_beside_an_adjustment_carrying_revenue_add_up_to_revenue_less_it(
+    label: str,
+) -> None:
+    """オムロン's 消去調整他 holds ¥17,207 m of external sales and キヤノン's その他及び全社
+    ¥144,682 m, so their segments add up to revenue less that column: a figure the reader derives
+    and offers beside the tagged one, as Europe's does, on a line labelled as revenue (キヤノン's
+    「外部顧客向け」). Only the members' own sum chooses it: a line whose members add up to neither
+    stays unplaced."""
+    html = (
+        "<p>【オペレーティング・セグメント情報】</p><p>(単位:百万円)</p><table>"
+        + _rows(
+            ("", "IAB", "HCB", "消去調整他", "連結"),
+            (label, "600", "300", "100", "1,000"),
+        )
+        + "</table>"
+    )
+    revenue = [f for f in _one(html, _revenue(1_000e6)).facts
+               if f.metric_code == "revenue" and not _adjustment(f)]  # fmt: skip
+    assert {f.member_code: (f.value, f.partition_id, f.reconciled_to) for f in revenue} == {
+        "edinet:IAB": (600e6, 1, 900e6),
+        "edinet:HCB": (300e6, 1, 900e6),
+    }
+    off = html.replace("<td>300</td>", "<td>250</td>")
+    assert not [f for f in _one(off, _revenue(1_000e6)).facts if f.partition_id]
+
+
+# ── 2026-12-23: what the US GAAP branch's gate found ────────────────────────────────────────────
+
+
+def test_the_derived_figure_is_tried_only_after_the_segment_totals() -> None:
+    """E00024 (FY2023): its segments add up to the segment totals it tags, revenue (300) and profit
+    (30), while its adjustment column carries revenue of its own (20). Offered first, the derived
+    consolidated figure (320 less 20) matched revenue alone, the segment-total pass never ran, and
+    profit lost its target. The derived figure is the last resort."""
+    html = (
+        "<p>報告セグメントごとの売上高及び利益に関する情報</p><p>(単位:百万円)</p><table>"
+        + _rows(
+            ("", "A事業", "B事業", "調整額", "連結財務諸表計上額"),
+            ("外部顧客への売上高", "200", "100", "20", "320"),
+            ("セグメント利益", "10", "20", "△5", "25"),
+        )
+        + "</table>"
+    )
+    consolidated = [_revenue(320e6), _total("jppfs_cor:OperatingIncome", 25e6)]
+    fallback = [
+        _total("jpcrp_cor:RevenuesFromExternalCustomers", 300e6),
+        _total("jpcrp_cor:OperatingIncome", 30e6),
+    ]
+    r = sn.read_note(html, consolidated, VOCABULARY, axis_prefix="edinet:", axes=AXES,
+                     fallback=fallback)  # fmt: skip
+    profit = [f for f in r.facts if f.metric_code == "operating_income" and not _adjustment(f)]
+    assert {(f.member_code, f.partition_id, f.reconciled_to) for f in profit} == {
+        ("edinet:A事業", 1, 30e6),
+        ("edinet:B事業", 1, 30e6),
+    }
+
+
+def test_a_parenthesis_in_an_introducing_sentence_names_no_table() -> None:
+    """京セラ and リコー introduce their regions with 「…地域別非流動資産（有形固定資産、のれん及び
+    無形資産）残高は以下のとおりです。」: the のれん inside the parenthesis named a goodwill table,
+    and the regions were skipped (2026-12-23 gate)."""
+    html = (
+        "<p>(3) 地域別情報</p>"
+        "<p>顧客の所在地別売上高、地域別非流動資産（有形固定資産、のれん及び無形資産）残高は以下のと"
+        "おりです。</p><p>(単位:百万円)</p><table>"
+        + _rows(("", "日本", "米州", "欧州", "連結"), ("売上高", "600", "300", "100", "1,000"))
+        + "</table>"
+    )
+    r = _one(html, _revenue(1_000e6))
+    placed = {f.member_code.removeprefix("edinet:") for f in r.facts if f.partition_id}
+    assert placed == {"日本", "米州", "欧州"}
+    assert {f.axis for f in r.facts if f.partition_id} == {"edinet:地域"}
+
+
+def test_a_heading_naming_a_segment_inside_a_longer_title_names_no_segment_table() -> None:
+    """Nissan heads a cash-flow statement 「(3) 自動車事業セグメントと販売金融事業セグメントを区分
+    した要約連結キャッシュ・フロー計算書」: read as a segment heading, its kind carried onto the
+    regional table after it. 「(1) 事業セグメント」 (富士フイルム) is one."""
+    table = (
+        "<p>(単位:百万円)</p><table>"
+        + _rows(("", "日本", "北米", "欧州", "連結"), ("売上高", "600", "300", "100", "1,000"))
+        + "</table>"
+    )
+    nissan = (
+        "<p>(3) 自動車事業セグメントと販売金融事業セグメントを区分した"
+        "要約連結キャッシュ・フロー計算書</p>"
+    )
+    r = _one(nissan + table, _revenue(1_000e6))
+    assert {f.axis for f in r.facts if f.partition_id} != {"edinet:報告セグメント"}
+    fujifilm = _one("<p>(1) 事業セグメント</p>" + table, _revenue(1_000e6))
+    assert {f.axis for f in fujifilm.facts if f.partition_id} == {"edinet:報告セグメント"}
+
+
+def test_a_country_within_a_region_is_part_of_it() -> None:
+    """E01739 (FY2025) lists 「北米のうち、米国」 and 「アジアのうち、中国」 under its regions:
+    counted beside 北米 and アジア, a split of six (5,547,426) reconciled within the 0.5% tolerance
+    of 5,521,711 and アジア was left out. Its own figures."""
+    html = (
+        "<p>(3) 地域別に関する情報</p><p>(単位:百万円)</p><table>"
+        + _rows(
+            (
+                "",
+                "日本",
+                "北米",
+                "アジア",
+                "欧州",
+                "その他",
+                "北米のうち、米国",
+                "アジアのうち、中国",
+                "連結合計",
+            ),
+            (
+                "売上高",
+                "2,723,553",
+                "799,084",
+                "1,171,258",
+                "718,530",
+                "109,286",
+                "667,136",
+                "529,837",
+                "5,521,711",
+            ),
+        )
+        + "</table>"
+    )
+    r = _one(html, _revenue(5_521_711e6))
+    placed = {f.member_code.removeprefix("edinet:") for f in r.facts if f.partition_id}
+    assert placed == {"日本", "北米", "アジア", "欧州", "その他"}
+
+
+def test_a_line_naming_its_metric_is_never_a_country_within_a_region() -> None:
+    """「売上高のうち外部顧客への売上高」 is the revenue line, not a part of a member."""
+    html = (
+        "<p>報告セグメントごとの売上高に関する情報</p><p>(単位:百万円)</p><table>"
+        + _rows(("", "A事業", "B事業", "計"), ("売上高のうち外部顧客への売上高", "60", "40", "100"))
+        + "</table>"
+    )
+    assert _members(_one(html, _revenue(100e6))) == {"A事業": 60e6, "B事業": 40e6}

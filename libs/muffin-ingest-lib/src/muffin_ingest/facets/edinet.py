@@ -260,6 +260,7 @@ def build_vocabulary(
             concepts=tuple((r, p) for p, r in by_rule.get("concept", [])),
             members=tuple(sn.Heading(p, r) for p, r in by_rule.get("member", [])),
             max_heading=MAX_HEADING,
+            derives_revenue_less_adjustments=True,
         ),
         blocks=tuple(by_rule["block"]),
         axes=axis_by_kind,
@@ -317,6 +318,51 @@ def _block(xml: str, blocks: Sequence[tuple[str, str]]) -> tuple[str, str, str] 
     return None
 
 
+#: A US GAAP FILER TAGS ITS NOTES AS ONE BLOCK, with no segment-note block beside it: コマツ
+#: (E01532), キヤノン (E02274) and 富士フイルム (E00988) each read into nothing, $87 bn of companies
+#: with three to four business segments (measured 2026-12-23). The segment note is a numbered
+#: section of that block: `24` and a full-width stop (コマツ), `注23` (キヤノン) or `23`
+#: (富士フイルム), then `セグメント情報`. オムロン (E01755) letters its notes instead, with a
+#: full-width capital: X then セグメント情報, then Y and 非継続事業 (both full-width).
+_USGAAP_NOTES = "NotesToConsolidatedFinancialStatementsUSGAAPTextBlock"
+#: A note's heading, as a text node of its own: its number or letter, then its title. The title
+#: opens with no digit or percent sign, so a figure (`26.9`, then a percent sign) is no heading.
+_NOTE_HEADING = re.compile(
+    r">\s*(?:注\s*)?(\d{1,2}|[\uff21-\uff3a])\s*[\uff0e.、\u3000 \xa0]\s*([^<\d%\uff05][^<]{0,40})<"
+)
+_SEGMENT_NOTE_TITLE = "セグメント情報"
+
+
+def _next_note(label: str) -> str:
+    """The label of the note after `label`: `24` -> `25`, a full-width X -> Y."""
+    return str(int(label) + 1) if label.isdigit() else chr(ord(label) + 1)
+
+
+def _usgaap_segment_note(xml: str) -> tuple[str, str, str] | None:
+    """A US GAAP filer's segment note, sliced out of its notes block: (concept, role, HTML), from
+    its heading to the next note's (its number or letter plus one), or to the block's end."""
+    for m in _ELEMENT.finditer(xml):
+        if m.group(2) != _USGAAP_NOTES:
+            continue
+        notes = html.unescape(m.group(4))
+        headings = list(_NOTE_HEADING.finditer(notes))
+        for k, heading in enumerate(headings):
+            if not heading.group(2).strip().startswith(_SEGMENT_NOTE_TITLE):
+                continue
+            after = _next_note(heading.group(1))
+            end = next(
+                (
+                    notes.rfind("<", 0, h.start() + 1)
+                    for h in headings[k + 1 :]
+                    if h.group(1) == after
+                ),
+                len(notes),
+            )
+            return m.group(1), "consolidated", notes[notes.rfind("<", 0, heading.start() + 1) : end]
+        return None
+    return None
+
+
 def _numeric_facts(xml: str) -> list[tuple[str, str, str | None, float]]:
     out: list[tuple[str, str, str | None, float]] = []
     for m in _ELEMENT.finditer(xml):
@@ -367,7 +413,7 @@ def segment_total_contexts(
 def read_report(xml: str, vocabulary: Vocabulary) -> ReportRead:
     """A report's segment note read against its own figures: consolidated ones first, then the
     segment totals it tags (`segment_total_contexts`) for a table that matched none."""
-    found = _block(xml, vocabulary.blocks)
+    found = _block(xml, vocabulary.blocks) or _usgaap_segment_note(xml)
     if found is None:
         return ReportRead(None, False, sn.NoteRead())
     concept, role, text = found
