@@ -3043,6 +3043,101 @@ def test_the_reporting_period_s_definition_dates_a_report_whose_title_states_no_
     assert result.period_ending is None and result.facts == []
 
 
+def _region_row(name: str, count: str, revenue: str, y: float) -> list[TextItem]:
+    """One row of a securities firm's region table: name, branches, revenue, last year's two."""
+    return [
+        it(name, 84.0, y),
+        TextItem(count, 159.0, y, 167.0),
+        TextItem(revenue, 236.0, y, 296.0),
+        TextItem(count, 319.0, y, 326.0),
+        TextItem("1,000.00", 389.0, y, 441.0),
+        TextItem("31.23%", 516.0, y, 538.0),
+    ]
+
+
+def _region_header(y: float, measure: str = "营业收入") -> list[TextItem]:
+    """The header of 西部证券's FY2025 region tables (page 35): `地 区` letter-spaced above a
+    branch count before each year's figure."""
+    return [
+        TextItem("2025", 204.0, y + 14, 219.0),
+        it("年", 221.0, y + 14),
+        TextItem("地", 84.0, y + 7, 92.0),
+        TextItem("区", 99.0, y + 7, 107.0),
+        it(f"{measure}比上年同期增减", 450.0, y + 7),
+        it("营业部数量", 144.0, y),
+        it(measure, 229.0, y),
+        it("营业部数量", 304.0, y),
+        it(measure, 380.0, y),
+    ]
+
+
+#: 西部证券 (002673) FY2025: the running header on the right of page 35 and the left of page 36,
+#: the region table across the break with its header repeated, then the same layout for operating
+#: profit, which no heading the reader knows announces.
+WESTERN_REGIONS = [
+    it("西部证券股份有限公司2025年年度报告全文", 363.0, 790.0),
+    it("（四）主营业务分地区情况", 57.0, 760.0),
+    it("单位：人民币元", 471.0, 745.0),
+    *_region_header(700.0),
+    *_region_row("陕西省", "57", "8,000,000,000.00", 680.0),
+    *_region_row("北京市", "2", "2,500,000,000.00", 665.0),
+]
+WESTERN_REGIONS_NEXT = [
+    it("西部证券股份有限公司2025年年度报告全文", 57.0, 790.0),
+    *_region_header(750.0),
+    *_region_row("上海市", "5", "1,900,000,000.00", 730.0),
+    *_region_row("境外", "---", "126,405,108.79", 715.0),
+    *_region_row("合计", "64", "12,526,405,108.79", 700.0),
+    it("营业利润地区分部情况", 73.0, 670.0),
+    *_region_header(640.0, "营业利润"),
+    *_region_row("陕西省", "57", "733,450,998.40", 620.0),
+]
+
+
+def test_a_running_header_set_on_the_other_side_of_the_next_page_is_not_joined() -> None:
+    """长江证券 (000783) FY2016 sets its running header right on page 35 and left on page 36:
+    no item the first page holds where it holds it, so joined it named the row the break cut
+    (`四川省长江证券股份有限公司年年度报告`). The second page's top line goes when it reads as
+    the first's; another top line stays."""
+    header = "长江证券股份有限公司2016年年度报告"
+    first = [it(header, 381.0, 790.0), it("四川省", 83.0, 120.0)]
+    second = [it(header, 57.0, 790.0), it("新疆维吾尔自治区", 61.0, 760.0)]
+    items, _ = cn_pdf.join_pages(first, [], second, [])
+    assert [i.s for i in items].count(header) == 1
+    other = [it("第五节 重要事项", 57.0, 790.0), it("新疆维吾尔自治区", 61.0, 760.0)]
+    items, _ = cn_pdf.join_pages(first, [], other, [])
+    assert "第五节 重要事项" in [i.s for i in items]
+
+
+def test_a_securities_firm_s_regions_are_read_pages_after_its_business_table() -> None:
+    """长江证券 (000783) FY2016 states its business lines on page 32 and its regions on page 35.
+    The older forms had read the regions, counts fused into the names (`上海市18`); once the
+    business table was read they no longer ran, and the regions were lost. Read now, from a
+    region heading within ten pages: without the branch counts, across the break whose header
+    repeats (`湖北年地区`), without the mirrored running header (`四川省长江证券股份有限公司
+    年年度报告`), and ending at the grand total, before the operating-profit table below it."""
+    cover = [TextItem("2025年年度报告", 200.0, 790.0, 300.0)]
+    pages = {0: cover, 1: GF_SECURITIES, 4: WESTERN_REGIONS, 5: WESTERN_REGIONS_NEXT}
+    result = cn_pdf.segment_facts_from_pdf(_blank_pages(8), items_of=lambda _d, i: pages.get(i, []))
+    regions = [
+        (f.member_code, f.value, f.partition_id)
+        for f in result.facts
+        if f.axis == "cninfo:分地区" and f.metric_code == "revenue"
+    ]
+    assert sorted(regions) == [
+        ("cninfo:上海市", 1900000000.0, 1),
+        ("cninfo:北京市", 2500000000.0, 1),
+        ("cninfo:境外", 126405108.79, 1),
+        ("cninfo:陕西省", 8000000000.0, 1),
+    ]
+    business = {f.member_code for f in result.facts if f.axis == "cninfo:分业务"}
+    assert business == {"cninfo:投资银行业务", "cninfo:财富管理业务"}
+    # Beyond ten pages it is not looked for.
+    far = {0: cover, 1: GF_SECURITIES, 13: WESTERN_REGIONS, 14: WESTERN_REGIONS_NEXT}
+    result = cn_pdf.segment_facts_from_pdf(_blank_pages(16), items_of=lambda _d, i: far.get(i, []))
+    assert not any(f.axis == "cninfo:分地区" for f in result.facts)
+
+
 def test_a_securities_firm_s_note_is_read_beside_its_business_table(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3091,6 +3186,14 @@ def test_a_securities_firm_s_note_is_read_beside_its_business_table(
         _blank_pages(2), items_of=lambda _d, i: pages[i], note=rules.vocabulary()
     )
     assert {f.axis for f in result.facts} == {"cninfo:分业务"} and result.form == ""
+
+    # Its regions, read pages after the business table, do not stop the note being read.
+    monkeypatch.setattr(cn_note, "read_document", lambda *_a, **_k: noted)
+    with_regions = {**pages, 4: WESTERN_REGIONS, 5: WESTERN_REGIONS_NEXT}
+    result = cn_pdf.segment_facts_from_pdf(
+        _blank_pages(8), items_of=lambda _d, i: with_regions.get(i, []), note=rules.vocabulary()
+    )
+    assert {f.axis for f in result.facts} == {"cninfo:分业务", "cninfo:分地区", "cninfo:经营分部"}
 
     # A report whose main table is NO broker's never runs the note stage.
     monkeypatch.setattr(cn_note, "read_document", lambda *_a, **_k: noted)
