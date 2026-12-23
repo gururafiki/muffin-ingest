@@ -3121,6 +3121,10 @@ def test_the_reporting_period_s_definition_dates_a_report_whose_title_states_no_
     assert cn_pdf.reporting_period_from("报告期 指 2024年01月01日至2024年12月31日") == "2024-12-31"
     assert cn_pdf.reporting_period_from("报告期指2024年1月1日至2025年12月31日") is None
     assert cn_pdf.reporting_period_from("报告期内，2025年1月1日至2025年12月31日") is None
+    # 长江证券 FY2024 defines it as the year alone.
+    assert cn_pdf.reporting_period_from("报告期 指 2024 年度\r\n新三板 指") == "2024-12-31"
+    assert cn_pdf.reporting_period_from("“报告期”指2025年") == "2025-12-31"
+    assert cn_pdf.reporting_period_from("报告期 指 2024年1月1日至2025年12月31日") is None
     pages = {
         0: [TextItem("中国国际金融股份有限公司", 600.0, 700.0, 720.0)],
         1: [TextItem("“报告期”指自2025年1月1日起至2025年12月31日", 38.0, 600.0, 380.0)],

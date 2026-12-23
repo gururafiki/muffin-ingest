@@ -1812,6 +1812,9 @@ _REPORTING_PERIOD = re.compile(
     r"报告期[”\"」』]?\s*指\s*(?:自\s*)?(\d{4})\s*年\s*0?1\s*月\s*0?1\s*日\s*(?:起)?\s*至\s*"
     r"(\d{4})\s*年\s*12\s*月\s*31\s*日"
 )
+#: Or as the year alone: `报告期 指 2024 年度` (长江证券 FY2024, whose cover is an image). A year
+#: followed by a month opens a date range, which the pattern above reads or refuses.
+_REPORTING_YEAR = re.compile(r"报告期[”\"」』]?\s*指\s*(\d{4})\s*年度?(?!\s*\d)")
 
 
 def reporting_period_from(text: str) -> str | None:
@@ -1820,6 +1823,9 @@ def reporting_period_from(text: str) -> str | None:
     same year: a definition spanning two is no annual period."""
     for m in _REPORTING_PERIOD.finditer(text):
         if m.group(1) == m.group(2) and 1990 <= int(m.group(1)) <= 2100:
+            return f"{m.group(1)}-12-31"
+    for m in _REPORTING_YEAR.finditer(text):
+        if 1990 <= int(m.group(1)) <= 2100:
             return f"{m.group(1)}-12-31"
     return None
 
