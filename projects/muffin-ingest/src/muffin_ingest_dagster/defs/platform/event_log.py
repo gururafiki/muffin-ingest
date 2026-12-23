@@ -108,24 +108,30 @@ def _superseded(
     before: int,
     batch: int,
 ) -> Iterator[list[int]]:
-    """Batches of event ids below `before` that a later event of the same partition replaced."""
-    after = 0
+    """Batches of event ids below `before` that a later event of the same partition replaced.
+
+    WALKED IN THE ORDER OF DAGSTER'S PARTITION INDEX (asset, type, partition, id), which answers it
+    without touching a row. Walked by id, each event was read from the table to learn its partition,
+    and on production (a 12 GB table, 2026-12-23) a pass that only counted ran past 11 minutes.
+    """
+    partitioned = None not in newest
+    where = [
+        _EVENTS.asset_key == key.to_string(),
+        _EVENTS.dagster_event_type == kind.value,
+        _EVENTS.partition.is_not(None) if partitioned else _EVENTS.partition.is_(None),
+    ]
+    order = (_EVENTS.partition, _EVENTS.id) if partitioned else (_EVENTS.id,)
+    after: tuple[Any, ...] | None = None
     while True:
+        query = sa.select(_EVENTS.id, _EVENTS.partition).where(*where, _EVENTS.id < before)
+        if after is not None:
+            query = query.where(sa.tuple_(*order) > sa.tuple_(*after))
         with storage.index_connection() as conn:
-            rows = conn.execute(
-                sa.select(_EVENTS.id, _EVENTS.partition)
-                .where(
-                    _EVENTS.asset_key == key.to_string(),
-                    _EVENTS.dagster_event_type == kind.value,
-                    _EVENTS.id > after,
-                    _EVENTS.id < before,
-                )
-                .order_by(_EVENTS.id)
-                .limit(batch)
-            ).all()
+            rows = conn.execute(query.order_by(*order).limit(batch)).all()
         if not rows:
             return
-        after = rows[-1].id
+        last = rows[-1]
+        after = (last.partition, last.id) if partitioned else (last.id,)
         # A partition Dagster names no newest event for is left alone: nothing replaced it.
         yield [row.id for row in rows if row.id < newest.get(row.partition, 0)]
 
