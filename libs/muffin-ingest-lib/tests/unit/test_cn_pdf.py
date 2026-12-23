@@ -2550,6 +2550,78 @@ def test_a_table_in_thousands_may_print_whole_numbers_and_wrap_them() -> None:
     assert [r.revenue for r in rows if r.stated_total] == [1154358492000.0]
 
 
+#: Two rows of TCL科技 (000100) FY2025's industry table, printed in whole yuan.
+_WHOLE_YUAN = [
+    ("半导体显示业务", "120,720,415,020", "103,450,000,000"),
+    ("分销业务", "34,649,079,784", "33,000,000,000"),
+]
+
+
+def test_a_table_stating_yuan_prints_whole_numbers_where_its_money_prints_none_to_the_fen() -> None:
+    """TCL科技 (000100) FY2023-2026 states `单位：元` and prints every figure whole:
+    `120,720,415,020`. Read as figures still being set, no cell completed and four reports had no
+    split. 中金公司 (601995) FY2025 does the same beside a change column printing `24,827.63` (a
+    percentage): money to the fen is judged in the money column, not anywhere on the page. Where a
+    money column does print to the fen, a whole fragment is still being set; and on yuan by
+    DEFAULT, as before, a whole number is no figure."""
+    stated = [it("单位：元", 400.0, 760.0), it("毛利率", 330.0, 728.6)]
+    read = [
+        ("半导体显示业务", 120720415020.0, 103450000000.0),
+        ("分销业务", 34649079784.0, 33000000000.0),
+    ]
+    assert [(r.name, r.revenue, r.cost) for r in segments(_rows_of(_WHOLE_YUAN, stated))] == read
+    change = [TextItem("24,827.63", 335.0, 700.0, 380.0)]
+    rows = segments(_rows_of(_WHOLE_YUAN, stated + change))
+    assert [(r.name, r.revenue, r.cost) for r in rows] == read
+    in_the_column = [TextItem("232,511,791.93", 160.0, 790.0, 245.0)]
+    assert segments(_rows_of(_WHOLE_YUAN, stated + in_the_column)) == []
+    assert segments(_rows_of(_WHOLE_YUAN, [it("毛利率", 330.0, 728.6)])) == []
+
+
+def _huaneng(*, after_a_table: bool) -> list[TextItem]:
+    """华能国际 (600011) FY2012 page 13 (元): its regions headed `地区 | 营业收入 |
+    营业收入比上年增减（％）`, with no cost column, under an industry table with one."""
+    items = [it("单位：元", 400.0, 790.0)]
+    if after_a_table:
+        items += [
+            it("主营业务分行业情况", 271.4, 770.0),
+            it("分行业", 103.3, 750.0),
+            it("营业收入", 172.6, 750.0),
+            it("营业成本", 257.7, 750.0),
+            it("电力及热力", 95.5, 730.0),
+            TextItem("131,936,955,273", 160.0, 730.0, 245.0),
+            TextItem("110,000,000,000", 250.0, 730.0, 320.0),
+        ]
+    return [
+        *items,
+        it("主营业务分地区情况", 271.4, 700.0),
+        it("地区", 103.3, 680.0),
+        it("营业收入", 172.6, 680.0),
+        it("营业收入比上年增减（％）", 257.7, 680.0),
+        it("中国境内", 95.5, 660.0),
+        TextItem("112,698,929,531", 160.0, 660.0, 245.0),
+        TextItem("-1.52", 300.0, 660.0, 330.0),
+        it("中国境外", 95.5, 644.0),
+        TextItem("19,669,747,969", 160.0, 644.0, 245.0),
+        TextItem("10.21", 300.0, 644.0, 330.0),
+    ]
+
+
+def test_a_region_table_with_no_cost_column_is_read_after_a_table_this_form_reads() -> None:
+    """Read whole, 华能国际's FY2012 industry table stopped the older forms, which had read its
+    regions; with no cost label the current form never opened the region table, and the regions
+    were lost. Its revenue column runs to the next label, and the change beside it is no cost.
+    Only after a table this form reads: alone, a region table with no cost column is the older
+    forms' to read (大同煤业, `test_the_current_forms_read_nothing_of_an_older_table`)."""
+    rows = cn_pdf.parse_segment_page(_huaneng(after_a_table=True))
+    assert [(r.axis, r.name, r.revenue, r.cost) for r in rows] == [
+        ("cninfo:分行业", "电力及热力", 131936955273.0, 110000000000.0),
+        ("cninfo:分地区", "中国境内", 112698929531.0, None),
+        ("cninfo:分地区", "中国境外", 19669747969.0, None),
+    ]
+    assert cn_pdf.parse_segment_page(_huaneng(after_a_table=False)) == []
+
+
 def test_prose_from_the_name_column_across_the_revenue_column_ends_a_mandated_table() -> None:
     """Above, the note and the review after the table yield no row: `391.92` sits in the revenue
     column. A table in 元 is read as before: its whole numbers are no figures."""

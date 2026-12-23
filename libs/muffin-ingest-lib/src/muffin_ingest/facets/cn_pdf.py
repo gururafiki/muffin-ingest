@@ -132,6 +132,8 @@ _OPENING_HEADINGS = (CN_TABLES[0][0], "主营业务分业务情况")
 _BROKER_AXIS = "cninfo:分业务"
 
 NAME_HDR = ("分行业", "分产品", "分地区", "业务类别")
+#: A region table's name labels when it has no cost column (华能国际 FY2012: `地区`).
+REGION_NAME_HDR = ("地区", "分地区")
 REV_HDR = "营业收入"
 COST_HDR = "营业成本"
 #: A SECURITIES FIRM'S LABELS: its revenue is `营业总收入` (fee, interest and investment income,
@@ -741,6 +743,18 @@ def parse_segment_page(
 
     heights = [sum(i.y for i in line) / len(line) for line in lines]
     to_the_fen = any(_MONEY_TO_THE_FEN.match(i.s.strip()) for i in items)
+    #: The table states its unit as yuan (`单位：元`), rather than yuan being the default.
+    yuan_stated = False
+    fen_in: dict[tuple[float, float], bool] = {}
+
+    def column_to_the_fen(lo: float, hi: float) -> bool:
+        """Whether a money column prints to the fen anywhere on the page: judged in the column,
+        not the page, since a change column's `24,827.63` (%) is no money (中金公司 FY2025)."""
+        if (lo, hi) not in fen_in:
+            fen_in[(lo, hi)] = any(
+                _MONEY_TO_THE_FEN.match(i.s.strip()) for i in items if lo < _end(i) <= hi
+            )
+        return fen_in[(lo, hi)]
 
     def column(n: int, lo: float, hi: float) -> list[str]:
         return [i.s.strip() for i in lines[n] if lo < _end(i) <= hi and _NUMERIC.match(i.s.strip())]
@@ -767,11 +781,17 @@ def parse_segment_page(
                     out.append(fragment + "0")
                 else:
                     out.append(fragment)
-            elif (scale > 1 or (older and not to_the_fen)) and (
-                _WHOLE.match(so_far) or _WHOLE.match(fragment)
-            ):
+            elif (
+                scale > 1
+                or (older and not to_the_fen)
+                or (yuan_stated and not column_to_the_fen(lo, hi))
+            ) and (_WHOLE.match(so_far) or _WHOLE.match(fragment)):
                 # A table in 千元 or larger may print whole numbers, the composition table and the
                 # mandated one alike (中国中铁 (601390) FY2022 and FY2023, `1,087,585,457` 千元).
+                # So may one that STATES yuan, where its money columns print nothing to the fen:
+                # TCL科技 (000100) FY2025 and 中金公司 (601995) FY2025 state whole yuan under
+                # `单位：元` / `单位：人民币元`. Never on yuan by default: a 千元 table whose unit
+                # line is missed would read 1,000 times too small, where the default leaves it.
                 # Whole unless the next fragment in its column continues it.
                 following = next(
                     (c for n in range(k + 1, len(lines)) if (c := column(n, lo, hi))), []
@@ -807,6 +827,7 @@ def parse_segment_page(
         unit = _UNIT.search(joined)
         if unit is not None:
             scale = _SCALE[unit.group(1)]
+            yuan_stated = unit.group(1) == "元"
         heading = next((h for h, _ in CN_TABLES if h in joined), None)
         table = None if heading is None else dict(CN_TABLES)[heading]
         if older:
@@ -1045,6 +1066,31 @@ def parse_segment_page(
                 ),
                 None,
             )
+        if (
+            axis == "cninfo:分地区"
+            and read
+            and not composing
+            and rev_h is not None
+            and cost_h is None
+            and (region_h := next((i for i in line if i.s.strip() in REGION_NAME_HDR), None))
+            is not None
+            and _end(region_h) <= rev_h.x
+        ):
+            # A REGION TABLE WITH NO COST COLUMN: 华能国际 (600011) FY2012 heads its regions
+            # `地区 | 营业收入 | 营业收入比上年增减（％）`; its revenue column runs to the next
+            # label. Only in a report whose tables this form already reads: a row read here stops
+            # the older forms' reading, so an older report must read nothing here (大同煤业).
+            beyond = [i.x for i in line if i.x > rev_h.x and not _NUMERIC.match(i.s.strip())]
+            if beyond:
+                close()
+                read.add(axis)
+                name_end, rev_end = rev_h.x, min(beyond)
+                cost_end = rev_end
+                name_x = (region_h.x + _end(region_h)) / 2
+                name_lo = max(0.0, name_x - (name_end - name_x))
+                name_hi = rev_end + _GUTTER
+                cost_metric = "cost_of_revenue"
+                continue
         if name_h is not None and rev_h is not None and cost_h is not None:
             close()
             read.add(axis)
