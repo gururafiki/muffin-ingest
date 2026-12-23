@@ -109,6 +109,12 @@ _ENUMERATOR = re.compile(
     r"^\s*(?:[一二三四五六七八九十]{1,3}\s*[、.\uff0e]|[（(]\s*(?:[一二三四五六七八九十]{1,3}|\d{1,2})\s*[)）]"
     r"|\d{1,2}\s*[、\uff0e]|[-\u2014\u2013]\s)\s*"
 )
+#: A caption's numbering, ASCII stop included (`2.分部报告的财务信息`, NFKC): never a figure, which
+#: carries a digit after its point.
+_NUMBERED_CAPTION = re.compile(
+    r"^\s*(?:\d{1,2}\s*[.、\uff0e](?!\d)|[（(]\s*(?:[一二三四五六七八九十]{1,3}|\d{1,2})\s*[)）]"
+    r"|[一二三四五六七八九十]{1,3}\s*[、.\uff0e])"
+)
 #: An empty cell.
 _NIL = frozenset({"-", "\u2013", "\u2014", "\uff0d", "\u2015"})
 #: A footnote mark alone on a line (`（1）`), drawn between rows.
@@ -155,6 +161,8 @@ class NoteResult:
     tables: int = 0
     no_year: int = 0
     no_unit: int = 0
+    #: Tables whose figures wrap onto a second line (`wrapped`), refused rather than misread.
+    wrapped: int = 0
 
 
 #: Hangul fillers some fonts draw for a space (`八、\uffa0分部信息`): neither NFKC nor `\s` treats
@@ -279,8 +287,12 @@ def _header(lines: Sequence[list[Item]], at: int) -> list[_Column] | None:
         # name, the total's included (measured 2026-12-20).
         caption = text_of(above)
         named = _ENUMERATOR.sub("", caption)
+        # A NUMBERED CAPTION is the table's heading, never a header fragment: 中国长城 (000066)
+        # sets `2.分部报告的财务信息` over its first segment, and the column was named
+        # `2.分部报告的财务信息计算产业` (FY2024, measured 2026-12-23).
         if (
             _YEAR.search(caption)
+            or _NUMBERED_CAPTION.match(caption)
             or _THIS_PERIOD.match(named)
             or _LAST_PERIOD.match(named)
             or caption.endswith(("：", ":", "。"))
@@ -582,6 +594,13 @@ def read_page_lines(
                 keep = [c for c, col in enumerate(columns) if col.year == year]
                 columns = [columns[c] for c in keep]
                 rows = [[row[0], *(row[1 + c] for c in keep)] for row in rows]
+            if rows and not rows[0][0] and any(_FIGURE.match(c) for c in rows[0][1:]):
+                # FIGURES WRAPPED ONTO A SECOND LINE leave their first halves on a line with no
+                # label, which the grid reads as a header row and names the columns by
+                # (`21,806,002,4`, 平煤股份 000983 FY2025, measured 2026-12-23). Refused, not
+                # guessed: which halves join cannot be told from the positions alone.
+                out.wrapped += 1
+                continue
             table = sn.Table(rows=[["", *(c.name for c in columns)], *rows], before=texts)
             computed = _with_computed_revenue(table, vocabulary)
             table = computed or table
