@@ -217,6 +217,27 @@
       ],
       "tags": {}
     },
+    "dagster_event_log": {
+      "automation_condition": null,
+      "backfill_policy": null,
+      "code_version": null,
+      "deps": {},
+      "execution_type": "MATERIALIZATION",
+      "freshness_policy": {
+        "fail_window_seconds": 172800.0,
+        "kind": "time_window",
+        "warn_window_seconds": null
+      },
+      "group_name": "platform",
+      "io_manager_key": "io_manager",
+      "kinds": [
+        "postgres"
+      ],
+      "owners": [],
+      "partitions": null,
+      "pools": [],
+      "tags": {}
+    },
     "dart_segment": {
       "automation_condition": null,
       "backfill_policy": {
@@ -2947,6 +2968,13 @@
     }
   },
   "jobs": {
+    "__anonymous_asset_job_dagster_event_log_daily": {
+      "assets": [
+        "dagster_event_log"
+      ],
+      "ops": [],
+      "partitions": null
+    },
     "__anonymous_asset_job_fund_directory_schedule": {
       "assets": [
         "raw_fund_directory"
@@ -3433,6 +3461,12 @@
       "default_status": "RUNNING",
       "execution_timezone": "UTC",
       "job": "cninfo_registry"
+    },
+    "dagster_event_log_daily": {
+      "cron_schedule": "40 4 * * *",
+      "default_status": "STOPPED",
+      "execution_timezone": "UTC",
+      "job": "__anonymous_asset_job_dagster_event_log_daily"
     },
     "daily_fx_schedule": {
       "cron_schedule": "0 0 * * *",
