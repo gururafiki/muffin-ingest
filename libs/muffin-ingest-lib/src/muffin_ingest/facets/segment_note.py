@@ -749,7 +749,12 @@ def _kind(texts: Sequence[str], vocabulary: NoteVocabulary) -> str | None:
                 pieces = []
                 sentence = joined[:-1].rsplit("。", 1)[-1] + "。"
                 if _INTRODUCES_JA.search(sentence) and not _FOOTNOTE_ITEM.match(sentence):
-                    named = next((e.kind for e in ordered if re.search(e.pattern, sentence)), None)
+                    # A PARENTHESIS DEFINES A TERM AND NAMES NO TABLE: 京セラ and リコー introduce
+                    # their regions with 「…地域別非流動資産（有形固定資産、のれん及び無形資産）残高
+                    # は以下のとおりです。」, and the のれん inside it named a goodwill table
+                    # (2026-12-23 gate).
+                    bare = _PARENTHETICAL.sub("", sentence)
+                    named = next((e.kind for e in ordered if re.search(e.pattern, bare)), None)
                     found = named or found
             continue
         pieces = []
@@ -832,6 +837,8 @@ _FRAGMENT = re.compile(
 _INTRODUCES_JA = re.compile(
     r"(?:以下|次)の(?:とおり|通り)(?:であります|です|となっております|となります)?。$"
 )
+#: A parenthesis inside a sentence, full-width or not, with nothing nested.
+_PARENTHETICAL = re.compile(r"[（(][^（()）]*[）)]")
 #: A footnote's numbered item: 「2.調整額は…」, 「(注)1.…」, full-width stops included.
 _FOOTNOTE_ITEM = re.compile(r"^(?:\(注|注\s*\d|※|\*|\d+\s*[.\uff0e])")
 
@@ -1546,7 +1553,17 @@ def read_note(
         """The table's facts, and whether a geography reading was refused for no place."""
         refused = False
         if scale is not None:
-            facts, refused = _read_table(table, anchors, vocabulary, scale, table_kind, hint,
+            # THE DERIVED FIGURE IS THE LAST RESORT (Japan): a table is read first as it was before
+            # the reader derived revenue less an adjustment column. E00024 (FY2023) placed its
+            # revenue AND its profit against the segment totals it tags; offered first, the derived
+            # consolidated figure matched revenue alone, the segment-total pass never ran, and
+            # profit lost its own target (2026-12-23 gate). オムロン and キヤノン match neither.
+            plain = (
+                replace(vocabulary, derives_revenue_less_adjustments=False)
+                if vocabulary.derives_revenue_less_adjustments
+                else vocabulary
+            )
+            facts, refused = _read_table(table, anchors, plain, scale, table_kind, hint,
                                          axis=axes[table_kind], prefix=axis_prefix,
                                          by_tag=by_tag, other=other)  # fmt: skip
             if fallback and not _learns(facts):
@@ -1557,7 +1574,14 @@ def read_note(
                 # that places revenue reads the same; and with the consolidated anchors still in,
                 # so Musashino's depreciation keeps the consolidated figure it matched.
                 again, refused_again = _read_table(
-                    table, [*anchors, *fallback], vocabulary, scale, table_kind, hint,
+                    table, [*anchors, *fallback], plain, scale, table_kind, hint,
+                    axis=axes[table_kind], prefix=axis_prefix, by_tag=by_tag, other=other,
+                )  # fmt: skip
+                if _learns(again):
+                    facts, refused = again, refused_again
+            if plain is not vocabulary and not _learns(facts):
+                again, refused_again = _read_table(
+                    table, anchors, vocabulary, scale, table_kind, hint,
                     axis=axes[table_kind], prefix=axis_prefix, by_tag=by_tag, other=other,
                 )  # fmt: skip
                 if _learns(again):

@@ -34,7 +34,15 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
     # ティング・セグメント情報】」, 富士フイルム 「(1) 事業セグメント」, and キヤノン introduces
     # them with 「…におけるセグメント情報は以下のとおりであります。」, its regions with 「…における
     # 地域別セグメント情報は以下の…」.
-    ("heading", r"事業セグメント|オペレーティング・セグメント", "business", 30),
+    # 事業セグメント only as a whole heading: Nissan's 「(3) 自動車事業セグメントと販売金融事業
+    # セグメントを区分した要約連結キャッシュ・フロー計算書」 names no segment table, and its kind
+    # carried onto the regional table after it (2026-12-23 gate).
+    (
+        "heading",
+        r"(?<![ぁ-んァ-ヶー一-龥])事業セグメント(情報)?$|オペレーティング・セグメント",
+        "business",
+        30,
+    ),
     ("heading", r"(?<!地域別)(?<!地域)セグメント情報は以下", "business", 30),
     ("heading", r"製品(及び|および)サービス", "product", 20),
     # Nidec heads its products 「・製品別売上高情報」, and a bank its services 「1.サービスごとの
@@ -43,6 +51,9 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
     ("heading", r"地域", "geography", 10),
     # Labels: structure first, then the metrics, capital expenditure before long-lived assets.
     ("label", r"^うち", "subset", 130),
+    # 「北米のうち、米国」 is part of 北米, never a region beside it (E01739, whose FY2025 split
+    # counted both and reconciled within the 0.5% tolerance). A label naming a metric is a line.
+    ("label", r"^(?!.*(売上|収益|利益|損益|資産|負債|費)).+のうち", "subset", 130),
     (
         "label",
         r"顧客との契約から生じる収益|^その他の収益|一時点で移転|一定の期間にわたり移転",
@@ -120,12 +131,6 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
         "revenue",
         10,
     ),
-    # A bank's revenue is its 経常収益, `OrdinaryIncomeBNK`: ゆうちょ銀行 tags nothing else its
-    # services add up to. As a concept it names a line only when the members sum to it; a
-    # label (外部顧客に対する経常収益) would also name 武蔵野銀行's line, which adds up to its
-    # segment total and not to that figure. `OrdinaryIncome` alone is an industrial's ordinary
-    # PROFIT.
-    ("concept", r"^OrdinaryIncomeBNK$", "revenue", 10),
 )
 
 AXES = (
