@@ -1826,6 +1826,19 @@ def test_consolidated_revenue_closes_a_table_and_overseas_subtotal_is_no_member(
     assert {f.axis for f in r.facts if f.partition_id} == {"edinet:地域"}
 
 
+def test_an_overseas_total_with_no_region_beside_it_is_a_member() -> None:
+    """E02322 splits its revenue into 日本 and 「海外合計」 alone: the overseas line is the whole of
+    overseas, not a subtotal, and as one the split was lost (the 2026-12-23 gate)."""
+    html = (
+        "<p>(3) 地域ごとの情報</p><p>(単位:百万円)</p><table>"
+        + _rows(("", "当連結会計年度"), ("日本", "870"), ("海外合計", "130"), ("合計", "1,000"))
+        + "</table>"
+    )
+    placed = {f.member_code.removeprefix("edinet:") for f in _one(html, _revenue(1_000e6)).facts
+              if f.partition_id}  # fmt: skip
+    assert placed == {"日本", "海外合計"}
+
+
 @pytest.mark.parametrize("total", ["連結損益計算書", "連結損益計算書計上額"])
 def test_a_column_named_for_the_consolidated_statement_is_the_total(total: str) -> None:
     """IIJ heads its total column 「連結損益計算書」 with no 計上額."""

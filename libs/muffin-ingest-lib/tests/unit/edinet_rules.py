@@ -65,7 +65,9 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
     ("label", r"構成比", "skip", 119),
     ("label", r"小計", "subtotal", 115),
     # Kokusai Electric sets 「海外計」 between its overseas regions and 「合計」.
-    ("label", r"^海外(計|合計|小計)$", "subtotal", 115),
+    # 「海外合計」 is not one: E02322 splits its revenue into 日本 and 海外合計 alone (the
+    # 2026-12-23 gate).
+    ("label", r"^海外(計|小計)$", "subtotal", 115),
     (
         "label",
         r"^\(?(連結|連結合計|連結計|合計|合計額|総計|計)\)?$|計上額$|^(報告)?セグメント(合)?計$",
