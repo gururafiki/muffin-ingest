@@ -145,11 +145,15 @@ def test_a_single_segment_company_s_split_is_its_product_table() -> None:
 
 def test_a_bank_s_gross_profit_is_not_revenue() -> None:
     """MUFG's segment table states 粗利益, a bank's gross operating profit. It is never stored as
-    revenue; only its regional long-lived assets are read."""
+    revenue. Its regional 経常収益, which adds up to `OrdinaryIncomeBNK` (a bank's revenue), is
+    (2026-12-23), beside its regional long-lived assets."""
     r = read("mufg-S100YJQO")
-    assert not [f for f in r.facts if f.metric_code == "revenue"]
-    assert {f.metric_code for f in r.facts} == {"long_lived_assets"}
-    assert r.tables == 11 and r.read == 2
+    assert not [f for f in r.facts if f.metric_code == "revenue" and f.axis != "edinet:地域"]
+    assert {f.metric_code for f in r.facts} == {"revenue", "long_lived_assets"}
+    regions = split(r, "edinet:地域", "revenue", "2026-03-31")
+    assert set(regions) == {"日本", "米国", "欧州・中近東", "アジア・オセアニア", "その他"}
+    assert all(p == 1 for _, p in regions.values())
+    assert r.tables == 11 and r.read == 4
 
 
 @pytest.mark.parametrize(
@@ -1856,6 +1860,28 @@ def test_a_column_named_for_the_consolidated_statement_is_the_total(total: str) 
     assert placed == {"ネットワークサービス及びSI事業": 700e6, "ATM運営事業": 300e6}
 
 
+def test_a_bank_s_services_split_its_ordinary_income() -> None:
+    """ゆうちょ銀行 reports one segment and splits its 経常収益 by service under 「1.サービスごとの
+    情報」, tagged only as `OrdinaryIncomeBNK`. The heading makes it a product table, and the
+    concept its members add up to its revenue: a bank's revenue is its 経常収益."""
+    html = (
+        "<p>1.サービスごとの情報</p><p>(単位:百万円)</p><table>"
+        + _rows(
+            ("", "貸出業務", "有価証券投資業務", "その他", "合計"),
+            ("外部顧客に対する経常収益", "24", "2,282", "546", "2,852"),
+        )
+        + "</table>"
+    )
+    income = sn.Anchor(
+        "jppfs_cor:OrdinaryIncomeBNK", 2_852e6, "2025-04-01", "2026-03-31", None, "JPY"
+    )
+    r = _one(html, income)
+    placed = {f.member_code.removeprefix("edinet:"): f.value
+              for f in r.facts if f.partition_id and f.metric_code == "revenue"}  # fmt: skip
+    assert placed == {"貸出業務": 24e6, "有価証券投資業務": 2_282e6, "その他": 546e6}
+    assert {f.axis for f in r.facts if f.partition_id} == {"edinet:製品及びサービス"}
+
+
 @pytest.mark.parametrize("label", ["外部顧客に対する売上高", "外部顧客向け"])
 def test_segments_beside_an_adjustment_carrying_revenue_add_up_to_revenue_less_it(
     label: str,
@@ -1995,3 +2021,79 @@ def test_a_line_naming_its_metric_is_never_a_country_within_a_region() -> None:
         + "</table>"
     )
     assert _members(_one(html, _revenue(100e6))) == {"A事業": 60e6, "B事業": 40e6}
+
+
+# ── 2026-12-23: a table's anchors are the figures of the period it states ────────────────────
+
+
+@pytest.mark.parametrize(
+    ("before", "end"),
+    [
+        (["当連結会計年度(自", "2025年4月1日", "至", "2026年3月31日", ")"], "2026-03-31"),
+        (["前連結会計年度（自　2021年\uff14月\uff11日　至　2022年\uff13月31日）"], "2022-03-31"),
+        (["当連結会計年度(自 平成29年4月1日 至 平成30年3月31日)"], "2018-03-31"),
+        (["当連結会計年度(自 平成31年4月1日 至 令和元年12月31日)"], "2019-12-31"),
+        (["当連結会計年度(自 2025年1月1日 至 2025年12月31日)", "(単位:百万円)"], "2025-12-31"),
+        (["当連結会計年度(自 2025年4月1日 至 2026年3月31日)", "報告セグメントの概要"], None),
+        (["報告セグメントごとの売上高"], None),
+    ],
+)
+def test_the_date_a_period_line_closes_on(before: list[str], end: str | None) -> None:
+    assert sn._stated_end(before) == end
+
+
+def test_a_table_under_its_period_line_never_matches_another_year() -> None:
+    """E03555's FY2022 segment revenue (71,422 百万円) came within its slack of its FY2021
+    consolidated 経常収益 (71,418): matched, the year's split was dated a year early and lost to the
+    real FY2021 split. Under 「当連結会計年度（自 2021年4月1日 至 2022年3月31日）」 its anchors are
+    the figures of the year ending 2022-03-31, and it reconciles to that year's segment total."""
+    html = (
+        "<p>3 報告セグメントごとの経常収益、利益、資産その他の項目の金額に関する情報</p>"
+        "<p>当連結会計年度（自 2021年\uff14月\uff11日 至 2022年\uff13月31日）</p>"
+        "<p>(単位:百万円)</p><table>"
+        + _rows(
+            ("", "銀行業", "リース業", "信用保証業", "その他", "合計"),
+            ("外部顧客に対する経常収益", "57,295", "11,449", "1,089", "1,589", "71,422"),
+        )
+        + "</table>"
+    )
+    prior_year = sn.Anchor(
+        "jppfs_cor:OrdinaryIncomeBNK", 71_418e6, "2020-04-01", "2021-03-31", None, "JPY"
+    )
+    this_year = sn.Anchor(
+        "jppfs_cor:OrdinaryIncomeBNK", 71_366e6, "2021-04-01", "2022-03-31", None, "JPY"
+    )
+    total = sn.Anchor(
+        "jpcrp_cor:RevenuesFromExternalCustomers", 71_422e6, "2021-04-01", "2022-03-31", None,
+        "JPY",
+    )  # fmt: skip
+    r = sn.read_note(html, [prior_year, this_year], VOCABULARY, axis_prefix="edinet:",
+                     axes=AXES, fallback=[total])  # fmt: skip
+    placed = {(f.member_code.removeprefix("edinet:"), str(f.period_ending))
+              for f in r.facts if f.partition_id and f.metric_code == "revenue"}  # fmt: skip
+    assert placed == {(m, "2022-03-31") for m in ("銀行業", "リース業", "信用保証業", "その他")}
+
+
+def test_a_segment_total_of_another_year_never_places_a_table() -> None:
+    """The fallback is bounded by the stated period too: a segment total the filing tags for the
+    year before, equal to this table's sum by coincidence, must not date the split to that year."""
+    html = (
+        "<p>3 報告セグメントごとの経常収益、利益、資産その他の項目の金額に関する情報</p>"
+        "<p>当連結会計年度（自 2021年4月1日 至 2022年3月31日）</p>"
+        "<p>(単位:百万円)</p><table>"
+        + _rows(
+            ("", "銀行業", "リース業", "信用保証業", "その他", "合計"),
+            ("外部顧客に対する経常収益", "57,295", "11,449", "1,089", "1,589", "71,422"),
+        )
+        + "</table>"
+    )
+    this_year = sn.Anchor(
+        "jppfs_cor:OrdinaryIncomeBNK", 80_000e6, "2021-04-01", "2022-03-31", None, "JPY"
+    )
+    prior_total = sn.Anchor(
+        "jpcrp_cor:RevenuesFromExternalCustomers", 71_422e6, "2020-04-01", "2021-03-31", None,
+        "JPY",
+    )  # fmt: skip
+    r = sn.read_note(html, [this_year], VOCABULARY, axis_prefix="edinet:", axes=AXES,
+                     fallback=[prior_total])  # fmt: skip
+    assert not [f for f in r.facts if f.partition_id]

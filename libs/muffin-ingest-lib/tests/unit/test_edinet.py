@@ -331,6 +331,13 @@ def test_segment_revenue_anchors_on_its_tagged_total_beside_consolidated_matches
         if f.metric_code == "revenue" and f.axis == "edinet:報告セグメント"
     ]  # fmt: skip
     assert {f.reconciled_to for f in revenue} == {84_288e6, 105_863e6}
+    # Its services add up to the consolidated 経常収益, `OrdinaryIncomeBNK` (2026-12-23).
+    assert split(r, "製品及びサービス", "2026-03-31") == {
+        "貸出業務": 54_234e6,
+        "有価証券投資業務": 25_572e6,
+        "リース業務": 11_687e6,
+        "その他": 14_189e6,
+    }
     depreciation = [
         f for f in r.note.facts
         if f.metric_code == "depreciation" and f.period_ending == "2025-03-31"

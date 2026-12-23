@@ -133,6 +133,12 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
         "revenue",
         10,
     ),
+    # A bank's revenue is its 経常収益, `OrdinaryIncomeBNK`: ゆうちょ銀行 tags nothing else its
+    # services add up to. As a concept it names a line only when the members sum to it; a
+    # label (外部顧客に対する経常収益) would also name 武蔵野銀行's line, which adds up to its
+    # segment total and not to that figure. `OrdinaryIncome` alone is an industrial's ordinary
+    # PROFIT.
+    ("concept", r"^OrdinaryIncomeBNK$", "revenue", 10),
 )
 
 AXES = (

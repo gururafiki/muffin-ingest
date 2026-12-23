@@ -424,6 +424,35 @@ def _year_half(before: Sequence[str]) -> str | None:
     return found[-1].group(1)
 
 
+#: The date a period line closes on, its era named or not: 「当連結会計年度(自 2021年4月1日 至
+#: 2022年3月31日)」, 「(自 平成29年4月1日 至 平成30年3月31日)」. Read after NFKC.
+_PERIOD_LINE = re.compile(
+    r"(前|当)(?:連結)?(?:会計|事業)年度\s*\(\s*自[^至]{0,24}?至\s*(令和|平成|昭和)?\s*(元|\d{1,4})"
+    r"\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日\s*\)"
+)
+_AFTER_PERIOD_LINE = re.compile(r"\s*(?:\(\s*単位\s*:[^)]*\))?\s*")
+_ERA_START = {"令和": 2018, "平成": 1988, "昭和": 1925}
+
+
+def _stated_end(before: Sequence[str]) -> str | None:
+    """The date the period line right above a table closes on, as `YYYY-MM-DD`, or None when the
+    lines before it do not end with one."""
+    text = unicodedata.normalize("NFKC", "".join(before[-8:]))
+    found = list(_PERIOD_LINE.finditer(text))
+    if not found or not _AFTER_PERIOD_LINE.fullmatch(text[found[-1].end() :]):
+        return None
+    _, era, year, month, day = found[-1].groups()
+    number = 1 if year == "元" else int(year)
+    if era is not None:
+        number += _ERA_START[era]
+    elif number < 1900:
+        return None
+    try:
+        return f"{number:04d}-{int(month):02d}-{int(day):02d}"
+    except ValueError:
+        return None
+
+
 def _member_text(label: str, spaced: bool) -> str:
     """A label as a member's name, or "" when it is no member.
 
@@ -1552,6 +1581,17 @@ def read_note(
     ) -> tuple[list[SegmentFact], bool]:
         """The table's facts, and whether a geography reading was refused for no place."""
         refused = False
+        bounded, bounded_fallback = anchors, fallback
+        end = None if vocabulary.spaced else _stated_end(table.before)
+        if end is not None:
+            # A TABLE UNDER ITS OWN PERIOD LINE STATES THAT PERIOD, in Japan. Any figure the filing
+            # tags is an anchor, so a line could add up to ANOTHER year's: E03555's FY2022 segment
+            # revenue (71,422 百万円) came within its slack of its FY2021 consolidated 経常収益
+            # (71,418), under 「当連結会計年度（自 2021年4月1日 至 2022年3月31日）」, and the
+            # year's split was dated a year early (2026-12-23 gate). Its anchors are the figures
+            # of the period it states: a flow ending that day, a stock at it.
+            bounded = [a for a in anchors if (a.end or a.instant) == end]
+            bounded_fallback = [a for a in fallback if (a.end or a.instant) == end]
         if scale is not None:
             # THE DERIVED FIGURE IS THE LAST RESORT (Japan): a table is read first as it was before
             # the reader derived revenue less an adjustment column. E00024 (FY2023) placed its
@@ -1563,10 +1603,10 @@ def read_note(
                 if vocabulary.derives_revenue_less_adjustments
                 else vocabulary
             )
-            facts, refused = _read_table(table, anchors, plain, scale, table_kind, hint,
+            facts, refused = _read_table(table, bounded, plain, scale, table_kind, hint,
                                          axis=axes[table_kind], prefix=axis_prefix,
                                          by_tag=by_tag, other=other)  # fmt: skip
-            if fallback and not _learns(facts):
+            if bounded_fallback and not _learns(facts):
                 # A SPLIT THAT ADDS UP TO THE FILING'S OWN SEGMENT TOTAL, where no consolidated
                 # figure matches it: a bank's gross profit by business group (SMFG, Resona), or
                 # segment revenue stated apart from items outside the segments (Musashino Bank).
@@ -1574,14 +1614,14 @@ def read_note(
                 # that places revenue reads the same; and with the consolidated anchors still in,
                 # so Musashino's depreciation keeps the consolidated figure it matched.
                 again, refused_again = _read_table(
-                    table, [*anchors, *fallback], plain, scale, table_kind, hint,
+                    table, [*bounded, *bounded_fallback], plain, scale, table_kind, hint,
                     axis=axes[table_kind], prefix=axis_prefix, by_tag=by_tag, other=other,
                 )  # fmt: skip
                 if _learns(again):
                     facts, refused = again, refused_again
             if plain is not vocabulary and not _learns(facts):
                 again, refused_again = _read_table(
-                    table, anchors, vocabulary, scale, table_kind, hint,
+                    table, bounded, vocabulary, scale, table_kind, hint,
                     axis=axes[table_kind], prefix=axis_prefix, by_tag=by_tag, other=other,
                 )  # fmt: skip
                 if _learns(again):
@@ -1589,7 +1629,7 @@ def read_note(
             return facts, refused
         for candidate in _INFERRED_SCALES:
             facts, no_places = _read_table(
-                table, anchors, vocabulary, candidate, table_kind, hint,
+                table, bounded, vocabulary, candidate, table_kind, hint,
                 axis=axes[table_kind], prefix=axis_prefix, by_tag=by_tag, other=other,
             )  # fmt: skip
             refused = refused or no_places
