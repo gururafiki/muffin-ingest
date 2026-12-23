@@ -692,3 +692,40 @@ def test_a_table_whose_figures_wrap_onto_a_second_line_is_refused() -> None:
     result = cn_note.read_page_lines([(0, page)], FY, rules.vocabulary())
     assert result.wrapped == 1
     assert result.facts == []
+
+
+def _one_year_per_column(years: tuple[str, str, str, str]) -> Lines:
+    names = (("集装箱制造分部", 220), ("物流服务分部", 300), ("其他分部", 380), ("合计", 460))
+    return [
+        line(780, ("金额单位为人民币百万元", 90)),
+        line(760, ("十二、分部信息", 90)),
+        line(700, *names),
+        line(686, *((y, x + 4) for y, (_, x) in zip(years, names, strict=True))),
+        line(660, ("对外交易收入", 90), ("60", 230), ("30", 310), ("10", 390), ("100", 465)),
+    ]
+
+
+def test_one_year_under_every_column_names_the_table_s_year() -> None:
+    """中集集团 (000039) prints `2024` under each column of its prior-year table, and left as a row
+    the year was taken from the notes' running header: its 2024 split was stored as FY2025's
+    (FY2025, 2026-12-23)."""
+    page = [
+        line(800, ("截至2025年12月31日止年度财务报表附注", 90)),
+        *_one_year_per_column(("2024", "2024", "2024", "2024")),
+    ]
+    result = cn_note.read_page_lines([(0, page)], FY, rules.vocabulary())
+    assert split(result, "revenue", "2024-12-31") == {
+        "集装箱制造分部": 60,
+        "物流服务分部": 30,
+        "其他分部": 10,
+    }
+    assert split(result, "revenue", FY) == {}
+
+
+def test_different_years_one_under_each_column_name_no_year() -> None:
+    """A year under each column, the years differing, is no table's year: taken as one, the newest
+    year's columns would be read and 其他分部's dropped in silence. The line is left as a row, and
+    a row with no label over figures is refused."""
+    page = _one_year_per_column(("2025", "2025", "2024", "2025"))
+    result = cn_note.read_page_lines([(0, page)], FY, rules.vocabulary())
+    assert result.facts == []

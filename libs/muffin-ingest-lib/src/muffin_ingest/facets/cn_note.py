@@ -379,7 +379,8 @@ def _years_below(
     lines: Sequence[list[Item]], at: int, columns: list[_Column]
 ) -> tuple[list[_Column], int, int | None, bool]:
     """A header can state a year under each segment (`2025 年` `2024 年`, China Merchants Bank):
-    each column then splits into one per year, at the year's place. Returns the columns, the lines
+    each column then splits into one per year, at the year's place. One year under every column,
+    the same one, names the table's year. Returns the columns, the lines
     the years used, the newest year, and whether a date line under the years makes the table a
     balance sheet (`12 月 31 日`)."""
     if at + 1 >= len(lines):
@@ -393,9 +394,15 @@ def _years_below(
             cells.append(item)
         else:
             return columns, 0, None, False
-    if not columns or len(cells) < 2 * len(columns) or len(cells) % len(columns):
+    if not columns or len(cells) < len(columns) or len(cells) % len(columns):
         return columns, 0, None, False
     per = len(cells) // len(columns)
+    # ONE YEAR UNDER EVERY COLUMN, the same one, names the table's year: 中集集团 (000039) prints
+    # `2025` under each of its eleven columns on page 338 and `2024` on page 339. Left as a row,
+    # both tables took the notes' running header, `截至2025年12月31日止年度`, and the 2024 split
+    # (177.66 bn) was stored as FY2025's (FY2025, measured 2026-12-23).
+    if per == 1 and len({_YEAR_CELL.fullmatch(y.s).group(1) for y in cells}) != 1:  # type: ignore[union-attr]
+        return columns, 0, None, False
     owner = [
         min(range(len(columns)), key=lambda c: abs(columns[c].centre - y.centre)) for y in cells
     ]
