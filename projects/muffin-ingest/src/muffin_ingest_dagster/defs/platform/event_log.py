@@ -214,6 +214,8 @@ def _refuse_a_lost_partition(
     # NO POOL, like the heartbeat: it touches Dagster's database and none of the market tables, so
     # it must not hold the `sql` slot every lane's second stage waits for.
     kinds={"postgres"},
+    # A daily schedule, so two days is one missed tick and part of the next.
+    freshness_policy=dg.FreshnessPolicy.time_window(fail_window=timedelta(days=2)),
 )
 def dagster_event_log(
     context: AssetExecutionContext, config: EventLogRun

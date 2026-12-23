@@ -223,7 +223,11 @@
       "code_version": null,
       "deps": {},
       "execution_type": "MATERIALIZATION",
-      "freshness_policy": null,
+      "freshness_policy": {
+        "fail_window_seconds": 172800.0,
+        "kind": "time_window",
+        "warn_window_seconds": null
+      },
       "group_name": "platform",
       "io_manager_key": "io_manager",
       "kinds": [
