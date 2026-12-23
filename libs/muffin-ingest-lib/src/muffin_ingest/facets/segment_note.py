@@ -482,8 +482,8 @@ def _stated_end(before: Sequence[str]) -> str | None:
     return None if stated is None else stated[1]
 
 
-#: A stated end this many days off the nearest end the filing tags is that end.
-_END_SLACK_DAYS = 3
+#: A stated day this many days off the nearest one the filing tags is that day.
+_PERIOD_SLACK_DAYS = 3
 
 
 def _trusted_period(
@@ -495,18 +495,27 @@ def _trusted_period(
       sit at 2021-03-31: a period line that is no year is not read;
     - E01165 prints 「至 平成28年2月28日」 above one table and 「2月29日」 above the next, over tags
       at 2016-02-29: an end a few days off the one the filing tags is that one;
+    - E31167 prints 「自2019年3月31日」 over tags from 2019-04-01: so is a start. Two starts in one
+      table left a line matching no tag undated, and its segments' profit was dropped;
     - E00566 tags its prior year 2014-04-01..2015-03-31 beneath 「自平成27年4月1日
       至平成28年3月31日」 and nothing near 2016-03-31: the line stands (2026-12-23 gate)."""
     start, end = stated
     if start is None or period_type_for(start, end) != "annual":
         return None
-    tagged = {a.end or a.instant for a in anchors if _metric("", [a], vocabulary)}
-    ends = sorted(t for t in tagged if t is not None)
-    if end in ends:
-        return stated
-    days = date.fromisoformat(end)
-    near = [t for t in ends if abs((date.fromisoformat(t) - days).days) <= _END_SLACK_DAYS]
-    return (start, near[0]) if near else stated
+    own = [a for a in anchors if _metric("", [a], vocabulary)]
+    end = _snapped(end, {t for a in own if (t := a.end or a.instant)})
+    return _snapped(start, {a.start for a in own if a.start and a.end == end}), end
+
+
+def _snapped(stated: str, tagged: set[str]) -> str:
+    """A stated day as the filing tags it: itself where it is tagged or nothing tagged is near,
+    else the nearest tagged day within `_PERIOD_SLACK_DAYS`."""
+
+    def off(day: str) -> int:
+        return abs((date.fromisoformat(day) - date.fromisoformat(stated)).days)
+
+    nearest = min(sorted(tagged), key=off, default=stated)
+    return nearest if off(nearest) <= _PERIOD_SLACK_DAYS else stated
 
 
 def _member_text(label: str, spaced: bool) -> str:

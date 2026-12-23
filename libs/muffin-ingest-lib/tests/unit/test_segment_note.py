@@ -2447,3 +2447,29 @@ def test_a_second_reading_is_kept_only_where_it_places_more_and_drops_nothing() 
     assert not sn._extends(first, [fact("A", 1.0), fact("C", 3.0)])  # B dropped
     assert not sn._extends(first, [fact("A", 1.0), fact("B", 2.5), fact("C", 3.0)])  # B changed
     assert not sn._extends(first, [*first, fact("C", 3.0, partition=0)])  # kept, not placed
+
+
+def test_a_mistyped_start_takes_the_one_the_filing_tags() -> None:
+    """E31167 (FY2020) prints 「自2019年3月31日 至2020年3月31日」 over tags from 2019-04-01. Kept as
+    typed, the year's own revenue and its other lines started on two days, so a line matching no
+    tag had no one period to be dated by, and the segments' profit was dropped."""
+    html = (
+        "<p>3 報告セグメントごとの売上高、利益又は損失、資産その他の項目の金額に関する情報</p>"
+        "<p>前連結会計年度(自2019年3月31日 至2020年3月31日)</p><p>(単位:百万円)</p><table>"
+        + _rows(
+            ("", "電子デバイス事業", "ネットワーク事業", "合計"),
+            ("外部顧客への売上高", "459,972", "61,220", "521,192"),
+            ("セグメント利益", "6,996", "7,224", "14,220"),
+            ("減価償却費", "1,127", "849", "1,976"),
+        )
+        + "</table>"
+    )
+    anchors = [
+        sn.Anchor("x:NetSales", 521_192e6, "2019-04-01", "2020-03-31", None, "JPY"),
+        sn.Anchor("x:DepreciationOpeCF", 1_976e6, "2019-04-01", "2020-03-31", None, "JPY"),
+    ]
+    r = sn.read_note(html, anchors, VOCABULARY, axis_prefix="edinet:", axes=AXES)
+    assert {(str(f.period_start), str(f.period_ending)) for f in r.facts} == {
+        ("2019-04-01", "2020-03-31")
+    }
+    assert {f.value for f in r.facts if f.metric_code == "operating_income"} == {6_996e6, 7_224e6}
