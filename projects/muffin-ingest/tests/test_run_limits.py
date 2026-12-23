@@ -20,6 +20,10 @@ from muffin_ingest_dagster.defs.edinet.automation import DAILY_SCHEDULE as EDINE
 from muffin_ingest_dagster.defs.edinet.raw import EdinetDayRun, EdinetFilingRun
 from muffin_ingest_dagster.defs.esef.raw import EsefRun
 from muffin_ingest_dagster.defs.mops.raw import MopsRun
+from muffin_ingest_dagster.defs.platform.event_log import (
+    EventLogRun,
+    dagster_event_log_schedule,
+)
 from muffin_ingest_dagster.defs.platform.heartbeat import heartbeat_schedule
 from muffin_ingest_dagster.defs.prices.automation import SWEEP_SCHEDULE
 from muffin_ingest_dagster.defs.promotion.automation import PROBE_SCHEDULE
@@ -100,6 +104,7 @@ def test_the_two_sweeps_get_room_for_their_work_and_the_rest_are_short() -> None
         "esef_filers_floor",
         "mops_filers_floor",
         AFTER_REPORT_SCHEDULE,
+        dagster_event_log_schedule.name,
     }
     assert limits["cninfo_filers_floor"] == runtime.CNINFO_RUN[MAX_RUNTIME_SECONDS_TAG]
     assert limits["cninfo_retention"] == runtime.CNINFO_RUN[MAX_RUNTIME_SECONDS_TAG]
@@ -133,6 +138,10 @@ def test_the_two_sweeps_get_room_for_their_work_and_the_rest_are_short() -> None
     assert (
         float(runtime.COMPANY_RUN[MAX_RUNTIME_SECONDS_TAG]) >= 2 * AfterReportRun().budget_seconds
     ), "below 2x the budget"
+    assert limits[dagster_event_log_schedule.name] == runtime.EVENT_LOG_RUN[MAX_RUNTIME_SECONDS_TAG]
+    assert float(runtime.EVENT_LOG_RUN[MAX_RUNTIME_SECONDS_TAG]) >= 2 * EventLogRun().max_seconds, (
+        "below 2x the budget"
+    )
     others = {name: limit for name, limit in limits.items() if name not in long_lanes}
     assert set(others.values()) == {runtime.SHORT_RUN[MAX_RUNTIME_SECONDS_TAG]}, others
     assert float(runtime.PRICE_RUN[MAX_RUNTIME_SECONDS_TAG]) >= 3 * 579, "below 3x the slowest run"

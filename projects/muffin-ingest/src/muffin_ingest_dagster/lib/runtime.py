@@ -53,6 +53,10 @@ SEC_RUN: dict[str, str] = {MAX_RUNTIME_SECONDS_TAG: "1800"}
 #: then each report read in a child of its own. Thirty minutes is twice that budget.
 CNINFO_RUN: dict[str, str] = {MAX_RUNTIME_SECONDS_TAG: "1800"}
 
+#: ONE PASS OVER DAGSTER'S EVENT LOG: it stops deleting at 15 minutes and then vacuums two tables.
+#: Thirty minutes is twice that budget. The first passes use all of it; a daily one takes a minute.
+EVENT_LOG_RUN: dict[str, str] = {MAX_RUNTIME_SECONDS_TAG: "1800"}
+
 #: ONE DART RUN: ten filers' lists and the archives due, bounded by its own 15-minute budget (a cold
 #: archive takes 70-100 s from the node), or the registry, one 3.6 MB ZIP in ~6 minutes (346 s,
 #: 2026-11-16). Thirty minutes is twice the budget.
