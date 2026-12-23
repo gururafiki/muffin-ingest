@@ -3310,3 +3310,99 @@ def test_a_securities_firm_s_note_is_read_beside_its_business_table(
         "cninfo:勘探及开发"
     }
     assert "cninfo:经营分部" in {f.axis for f in result.facts} and result.form == "note"
+
+
+#: 海汽集团 (600676) FY2025, page 12: `营业收入`/`营业成本` above the line head the change columns
+#: (`营业收入比上年增减`); the value columns are `主营业务收入`/`主营业务成本`, on the `分行业`
+#: line.
+HAIQI = [
+    it("(1) 主营业务分行业情况", 63.8, 354.3),
+    it("单位：元", 416.0, 340.6),
+    it("主营业务分行业情况", 257.2, 328.0),
+    it("营业收入", 356.5, 315.8),
+    it("营业成本", 402.2, 315.8),
+    it("毛利率", 319.8, 310.0),
+    it("分行业", 93.5, 304.1),
+    it("主营业务收入", 165.0, 304.1),
+    it("主营业务成本", 246.4, 304.1),
+    it("比上年增", 356.5, 304.1),
+    it("比上年增", 402.2, 304.1),
+    it("毛利率比上年增减", 445.1, 304.1),
+    it("减（%）", 358.8, 292.5),
+    it("减（%）", 404.5, 292.5),
+    it("道路货运与物流服务", 63.8, 280.2),
+    it("1,591,500,065.83", 156.0, 280.2),
+    it("1,549,649,703.75", 241.1, 280.2),
+    it("2.63", 329.9, 280.2),
+    it("-10.94", 368.4, 280.2),
+    it("-11.95", 412.4, 280.2),
+    it("其他", 63.8, 220.4),
+    it("123,398,798.65", 165.0, 220.4),
+    it("179,097,453.14", 250.1, 220.4),
+    it("-45.14", 319.8, 220.4),
+    it("-25.49", 373.0, 220.4),
+    it("44.89", 416.9, 220.4),
+]
+
+
+def test_a_name_label_on_another_line_never_opens_a_table_on_the_change_columns() -> None:
+    """海汽集团 (600676) FY2025: the `分行业` line carries its own value labels (`主营业务收入`),
+    so the `营业收入` above it heads a change column. Opened there, every figure became part of a
+    name (`其他123,398,798.65179,097,453.14-45.14`) and the changes became the values; this form
+    reads nothing, and the older forms read the table as before."""
+    assert cn_pdf.parse_segment_page(HAIQI) == []
+
+
+#: 北京医疗 (600055) FY2007, page 22: the older form's `分行业或分产品`, set over two lines.
+BEIJING_MEDICAL = [
+    it("2、主营业务分行业情况", 100.3, 160.3),
+    it("营业收入", 360.2, 139.8),
+    it("营业利", 313.0, 139.7),
+    it("营业成本比", 417.5, 139.8),
+    it("营业利润率", 485.0, 139.8),
+    it("分行业或", 85.3, 133.0),
+    it("营业收入", 158.2, 126.2),
+    it("营业成本", 242.9, 126.2),
+    it("润率", 318.2, 126.2),
+    it("比上年增", 360.2, 126.2),
+    it("上年增减", 422.7, 126.2),
+    it("比上年增减", 485.0, 126.2),
+    it("分产品", 90.5, 119.4),
+    it("医疗器械", 81.2, 89.8),
+    it("504,160,653.66", 142.7, 89.8),
+    it("344,944,345.90", 227.4, 89.8),
+    it("31.58", 319.6, 89.8),
+    it("1.39", 384.8, 89.8),
+]
+
+
+def test_the_older_form_s_split_name_label_is_left_to_the_older_forms() -> None:
+    """北京医疗 (600055) FY2007 sets `分行业或` above and `分产品` below its labels' line. Read as
+    中国石化's name label on another line, its industry table stopped the older forms, which also
+    read the region table printed before it."""
+    assert cn_pdf.parse_segment_page(BEIJING_MEDICAL) == []
+
+
+def test_a_region_table_in_the_older_form_s_words_is_read_after_a_table_this_form_reads() -> None:
+    """江西铜业 (600362) FY2013 heads its regions
+    `地区 | 主营业务收入 | 主营业务收入比上年增减（％）`
+    after an industry table this form reads: the older forms read both while this form read
+    nothing, and once the industry table read here they no longer ran."""
+    regions = [
+        it("主营业务分地区情况", 111.0, 470.0),
+        it("地区", 139.8, 450.0),
+        it("主营业务收入", 255.6, 450.0),
+        it("主营业务收入比上年增减（％）", 385.3, 450.0),
+        it("中国大陆", 95.1, 430.0),
+        it("155,854", 300.0, 430.0),
+        it("7.62", 529.8, 430.0),
+        it("香港", 95.1, 412.0),
+        it("8,725", 312.0, 412.0),
+        it("37.36", 524.1, 412.0),
+    ]
+    rows = cn_pdf.parse_segment_page([*SINOPEC, *regions])
+    found = {r.name: r.revenue for r in rows if r.axis == "cninfo:分地区"}
+    assert set(found) == {"中国大陆", "香港"}
+    assert found["中国大陆"] / found["香港"] == pytest.approx(155_854 / 8_725)
+    # Without a table this form reads first, it reads nothing: the older forms' reading stands.
+    assert not [r for r in cn_pdf.parse_segment_page(regions) if r.axis == "cninfo:分地区"]

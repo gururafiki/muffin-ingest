@@ -147,6 +147,8 @@ _GRAND_TOTAL = re.compile(r"^(?:合计|总计)\s*[:：]?$")
 NAME_HDR = ("分行业", "分产品", "分地区", "业务类别")
 #: A region table's name labels when it has no cost column (华能国际 FY2012: `地区`).
 REGION_NAME_HDR = ("地区", "分地区")
+#: The older form's revenue label, read in this form only as a region table's.
+_OLDER_REV_HDR = "主营业务收入"
 REV_HDR = "营业收入"
 COST_HDR = "营业成本"
 #: A SECURITIES FIRM'S LABELS: its revenue is `营业总收入` (fee, interest and investment income,
@@ -1089,20 +1091,39 @@ def parse_segment_page(
         if name_h is None and not composing and rev_h is not None and cost_h is not None:
             # THE NAME LABEL ON ANOTHER LINE OF THE HEADER: 中国石化 (600028) FY2025 centres
             # `分行业` 11 pt below the line holding `营业收入（人` and `营业成本（人`, whose cells
-            # run onto a second line (`民币百万元）`). Only left of the revenue label.
+            # run onto a second line (`民币百万元）`). Only left of the revenue label, and only
+            # where nothing between them names revenue: 海汽集团 (600676) FY2025 heads its values
+            # `主营业务收入` on the `分行业` line, and the `营业收入` above heads
+            # `营业收入比上年增减`, which opened the table on the changes and read every figure as
+            # part of a name. NEVER THE OLDER FORM'S `分行业或分产品` set over two lines (北京医疗
+            # 600055 FY2007: `分行业或` above, `分产品` below): read here, its industry table
+            # stopped the older forms, which also read the region table printed before it.
+            rev_x = rev_h.x
+            near = [
+                n for n in range(max(0, k - 3), min(len(lines), k + 4)) if abs(heights[n] - y) <= 15
+            ]
+            split_label = any(j.s.strip().startswith("分行业或") for n in near for j in lines[n])
             name_h = next(
                 (
                     i
-                    for n in range(max(0, k - 3), min(len(lines), k + 4))
-                    if n != k and abs(heights[n] - y) <= 15
+                    for n in near
+                    if n != k and not split_label
                     for i in lines[n]
-                    if i.s.strip() in NAME_HDR and _end(i) <= rev_h.x
+                    if i.s.strip() in NAME_HDR
+                    and _end(i) <= rev_x
+                    and not any("收入" in j.s for j in lines[n] if _end(i) <= j.x < rev_x)
                 ),
                 None,
             )
         #: The region label's left and right edges, on a line of the header block.
         region: tuple[float, float] | None = None
         block: list[TextItem] = []
+        if axis == _REGION_AXIS and read and not composing and rev_h is None and cost_h is None:
+            # IN THE OLDER FORM'S WORDS: 江西铜业 (600362) FY2013 heads its regions `地区 |
+            # 主营业务收入 | 主营业务收入比上年增减（％）` on the page after an industry table this
+            # form reads; the older forms read it while this form read nothing, and once the
+            # industry table read here (whole yuan) they no longer ran.
+            rev_h = next((i for i in line if _labelled(i, _OLDER_REV_HDR)), None)
         if axis == _REGION_AXIS and read and not composing and rev_h is not None and cost_h is None:
             # A REGION TABLE WITH NO COST COLUMN: 华能国际 (600011) FY2012 heads its regions
             # `地区 | 营业收入 | 营业收入比上年增减（％）`; its revenue column runs to the next
