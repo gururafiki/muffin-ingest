@@ -2829,3 +2829,201 @@ def test_a_note_under_the_table_ends_it_and_is_no_part_of_the_last_name() -> Non
         TextItem("400.00", 160.0, 684.0, 245.0),
     ]
     assert [r.name for r in cn_pdf.parse_segment_page(items)] == ["华东地区", "其他地区"]
+
+
+# 中国石化 (600028) FY2025, page 32: the unit is set inside the label cells over two lines
+# (`营业收入（人` / `民币百万元）`), `分行业` sits on the line below the labels, and the line above
+# them repeats `营业收入 | 营业成本` over the change columns. Coordinates measured on the report.
+SINOPEC = [
+    it("(3) 主营业务分行业情况", 81.0, 640.0),
+    it("营业收入", 358.0, 600.0),
+    it("营业成本", 422.0, 600.0),
+    it("毛利率", 490.0, 597.0),
+    it("营业收入（人", 135.0, 590.0),
+    it("营业成本（人", 218.0, 590.0),
+    it("毛利率", 301.0, 590.0),
+    it("比上年同", 358.0, 590.0),
+    it("比上年同", 422.0, 590.0),
+    it("分行业", 74.0, 585.0),
+    it("比上年", 490.0, 585.0),
+    it("民币百万元）", 135.0, 580.0),
+    it("民币百万元）", 218.0, 580.0),
+    it("(%)", 314.0, 580.0),
+    it("期增减", 364.0, 580.0),
+    it("期增减", 429.0, 580.0),
+    it("勘探及开发", 62.0, 560.0),
+    it("285,992", 166.0, 560.0),
+    it("201,833", 249.0, 560.0),
+    it("24.1", 323.0, 560.0),
+    it("(3.8)", 386.0, 560.0),
+    it("炼油", 62.0, 545.0),
+    it("1,328,509", 156.0, 545.0),
+    it("1,070,616", 239.0, 545.0),
+    it("1.9", 330.0, 545.0),
+    it("(10.3)", 379.0, 545.0),
+    it("其他", 62.0, 530.0),
+    it("1,315,600", 156.0, 530.0),
+    it("1,298,145", 239.0, 530.0),
+    it("1.3", 330.0, 530.0),
+    it("(9.7)", 386.0, 530.0),
+    it("合 计", 62.0, 515.0),
+    it("2,930,101", 159.0, 515.0),
+    it("2,570,594", 242.0, 515.0),
+]
+
+
+def test_a_header_stating_its_unit_in_its_label_cells_is_read_in_that_unit() -> None:
+    """Sinopec's split was unread: no line held `分行业`, `营业收入` and `营业成本` alone. The
+    labels carry their unit in brackets, the name label is on the next line, and the unit is the
+    cell's `（人民币百万元）`, which no `单位` line states. The line above repeats the labels over
+    the change columns; the header under it re-reads the columns."""
+    assert [(r.name, r.revenue, r.cost) for r in segments(SINOPEC)] == [
+        ("勘探及开发", 285_992_000_000.0, 201_833_000_000.0),
+        ("炼油", 1_328_509_000_000.0, 1_070_616_000_000.0),
+        ("其他", 1_315_600_000_000.0, 1_298_145_000_000.0),
+    ]
+    facts = cn_pdf.facts_from_rows(cn_pdf.parse_segment_page(SINOPEC), "2025-12-31")
+    assert {f.metric_code for f in facts} == {"revenue", "cost_of_revenue"}
+
+
+# 广发证券 (000776) FY2024, page 39: a securities firm's form, with its own heading and labels, and
+# the labels repeated above over the change columns. Measured on the report.
+GF_SECURITIES = [
+    it("1、主营业务分业务情况", 62.0, 640.0),
+    it("营业总收入", 332.0, 612.0),
+    it("营业总支出", 389.0, 612.0),
+    it("营业利润", 287.0, 606.0),
+    it("业务类别", 75.0, 600.0),
+    it("营业总收入", 144.0, 600.0),
+    it("营业总支出", 222.0, 600.0),
+    it("比上年同期", 332.0, 600.0),
+    it("比上年同期", 389.0, 600.0),
+    it("率", 300.0, 594.0),
+    it("增减", 345.0, 594.0),
+    it("增减", 402.0, 594.0),
+    it("投资银行业务", 60.0, 575.0),
+    TextItem("785,958,572.09", 148.0, 575.0, 208.0),
+    TextItem("666,264,151.58", 226.0, 575.0, 285.0),
+    TextItem("15.23%", 297.0, 575.0, 330.0),
+    it("财富管理业务", 60.0, 560.0),
+    TextItem("11,740,446,536.70", 137.0, 560.0, 208.0),
+    TextItem("5,241,291,134.70", 219.0, 560.0, 285.0),
+    TextItem("55.36%", 297.0, 560.0, 330.0),
+    it("合计", 60.0, 545.0),
+    TextItem("12,526,405,108.79", 137.0, 545.0, 208.0),
+    TextItem("5,907,555,286.28", 219.0, 545.0, 285.0),
+    TextItem("52.84%", 297.0, 545.0, 330.0),
+]
+
+
+def test_a_securities_firm_s_business_table_is_read_and_its_expenditure_is_no_cost_of_revenue() -> (
+    None
+):
+    """A broker's lines are businesses (`业务类别`), its revenue `营业总收入`, and its other column
+    `营业总支出`, operating expenditure: stored as such, never as cost of revenue."""
+    rows = segments(GF_SECURITIES)
+    assert [(r.axis, r.name, r.revenue) for r in rows] == [
+        ("cninfo:分业务", "投资银行业务", 785_958_572.09),
+        ("cninfo:分业务", "财富管理业务", 11_740_446_536.70),
+    ]
+    facts = cn_pdf.facts_from_rows(cn_pdf.parse_segment_page(GF_SECURITIES), "2024-12-31")
+    assert sorted({f.metric_code for f in facts}) == ["operating_expenses", "revenue"]
+    assert all(f.partition_id == 1 for f in facts if f.metric_code == "revenue")
+    # Kept beside the split, as a second revenue line is: at partition 0 with no target.
+    expenditure = [f for f in facts if f.metric_code == "operating_expenses"]
+    assert [(f.value, f.partition_id, f.reconciled_to) for f in expenditure] == [
+        (666_264_151.58, 0, None),
+        (5_241_291_134.70, 0, None),
+    ]
+
+
+def test_a_securities_firm_s_heading_opens_the_mandated_tables() -> None:
+    """广发证券 prints no `主营业务分行业情况`, so its business table was never opened."""
+    pages = {0: [TextItem("2024年年度报告", 200.0, 790.0, 300.0)], 1: GF_SECURITIES}
+    result = cn_pdf.segment_facts_from_pdf(_blank_pages(2), items_of=lambda _d, i: pages[i])
+    assert result.page == 2 and result.period_ending == "2024-12-31"
+    assert {f.member_code for f in result.facts if f.metric_code == "revenue"} == {
+        "cninfo:投资银行业务",
+        "cninfo:财富管理业务",
+    }
+
+
+def test_the_reporting_period_s_definition_dates_a_report_whose_title_states_no_year() -> None:
+    """中金公司's cover sets `2025年报` vertically beside its name; its definitions state the
+    period."""
+    assert (
+        cn_pdf.reporting_period_from("“报告期”指自2025年1月1日起至2025年12月31日") == "2025-12-31"
+    )
+    assert cn_pdf.reporting_period_from("报告期 指 2024年01月01日至2024年12月31日") == "2024-12-31"
+    assert cn_pdf.reporting_period_from("报告期指2024年1月1日至2025年12月31日") is None
+    assert cn_pdf.reporting_period_from("报告期内，2025年1月1日至2025年12月31日") is None
+    pages = {
+        0: [TextItem("中国国际金融股份有限公司", 600.0, 700.0, 720.0)],
+        1: [TextItem("“报告期”指自2025年1月1日起至2025年12月31日", 38.0, 600.0, 380.0)],
+        2: GF_SECURITIES,
+    }
+    result = cn_pdf.segment_facts_from_pdf(_blank_pages(3), items_of=lambda _d, i: pages[i])
+    assert result.period_ending == "2025-12-31"
+    assert {f.metric_code for f in result.facts} == {"revenue", "operating_expenses"}
+    # Without the definition, no period, so nothing is read (as before).
+    pages[1] = [TextItem("释义", 38.0, 600.0, 80.0)]
+    result = cn_pdf.segment_facts_from_pdf(_blank_pages(3), items_of=lambda _d, i: pages[i])
+    assert result.period_ending is None and result.facts == []
+
+
+def test_a_securities_firm_s_note_is_read_beside_its_business_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """国元证券's segment note was read before its business table could be: the note states each
+    segment's operating profit, which the table does not. The table is added; the note is kept. The
+    note stage finds its pages from the PDF's own text, so its result is given here."""
+    from muffin_ingest.facets import cn_note
+    from muffin_ingest.facets.segments import SegmentFact
+
+    from . import cninfo_note_rules as rules
+
+    def note_fact(member: str, value: float) -> SegmentFact:
+        return SegmentFact(
+            axis="cninfo:经营分部",
+            member_code=f"cninfo:{member}",
+            metric_code="operating_income",
+            period_type="annual",
+            period_start="2024-01-01",
+            period_ending="2024-12-31",
+            value=value,
+            currency="CNY",
+            parent_axis=None,
+            parent_member=None,
+            reconciled_to=10.0,
+            partition_id=1,
+        )
+
+    noted = cn_note.NoteResult(
+        facts=[note_fact("甲业务", 7.0), note_fact("乙业务", 3.0)], pages=[3]
+    )
+    monkeypatch.setattr(cn_note, "read_document", lambda *_a, **_k: noted)
+    cover = [TextItem("2024年年度报告", 200.0, 790.0, 300.0)]
+    pages = {0: cover, 1: GF_SECURITIES}
+    result = cn_pdf.segment_facts_from_pdf(
+        _blank_pages(2), items_of=lambda _d, i: pages[i], note=rules.vocabulary()
+    )
+    assert {(f.axis, f.metric_code) for f in result.facts} == {
+        ("cninfo:分业务", "revenue"),
+        ("cninfo:分业务", "operating_expenses"),
+        ("cninfo:经营分部", "operating_income"),
+    }
+    assert result.form == "note" and result.page == 3
+
+    monkeypatch.setattr(cn_note, "read_document", lambda *_a, **_k: cn_note.NoteResult())
+    result = cn_pdf.segment_facts_from_pdf(
+        _blank_pages(2), items_of=lambda _d, i: pages[i], note=rules.vocabulary()
+    )
+    assert {f.axis for f in result.facts} == {"cninfo:分业务"} and result.form == ""
+
+    # A report whose main table is NO broker's never runs the note stage.
+    monkeypatch.setattr(cn_note, "read_document", lambda *_a, **_k: noted)
+    pages = {0: [TextItem("2025年年度报告", 200.0, 790.0, 300.0)], 1: SINOPEC}
+    result = cn_pdf.segment_facts_from_pdf(
+        _blank_pages(2), items_of=lambda _d, i: pages[i], note=rules.vocabulary()
+    )
+    assert {f.axis for f in result.facts} == {"cninfo:分行业"} and result.form == ""
