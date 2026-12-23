@@ -356,6 +356,30 @@ def parse_facts(xml: str, concepts: Iterable[ConceptSpec]) -> list[RawFact]:
     return out
 
 
+def numeric_facts(xml: str) -> list[tuple[str, str, str | None, float]]:
+    """Every numeric fact as (concept local name, contextRef, unitRef, value), WHATEVER ITS
+    CONCEPT, dropped as `parse_facts` drops. For a reader that must see concepts no vocabulary
+    names: a Korean bank tags each line of its segment table on its own filer extension
+    (`facets.dart.bank_total_income`)."""
+    out: list[tuple[str, str, str | None, float]] = []
+    for m in _FACT.finditer(xml):
+        tag, attrs, text = m.group(1), m.group(2), m.group(3)
+        ctx_ref = _CONTEXT_REF.search(attrs)
+        raw = _trim(text)
+        if ctx_ref is None or raw == "" or not _NUMBER.fullmatch(raw):
+            continue
+        unit_ref = _UNIT_REF.search(attrs)
+        out.append(
+            (
+                _local(tag),
+                ctx_ref.group(1),
+                None if unit_ref is None else unit_ref.group(1),
+                float(raw),
+            )
+        )
+    return out
+
+
 # ── Which members form one disclosed split ─────────────────────────────────────────────────────
 
 #: Beyond this many members the subset search is abandoned and every member is left unplaced. That
@@ -504,8 +528,12 @@ def segment_facts_from(
     concepts: Iterable[ConceptSpec],
     member_roles: Iterable[MemberRole] = (),
     geography: Collection[str] = (),
+    extra_facts: Sequence[RawFact] = (),
 ) -> list[SegmentFact]:
     """Instance text -> segment facts, partitioned, and every other dimensioned figure kept.
+
+    `extra_facts` are figures a caller derived from the same instance, read as if the filing had
+    tagged them (a Korean bank's total income, `facets.dart.bank_total_income`).
 
     A fact takes part in a split only when, after removing qualifier axes, one or two allowlisted
     segment axes remain, no unknown axis does, and every pinned qualifier carries its member. That
@@ -541,7 +569,7 @@ def segment_facts_from(
     residuals = {r.member_code for r in roles if r.role == RESIDUAL}
     units = parse_units(xml)
     contexts = parse_contexts(xml)
-    facts = parse_facts(xml, concepts)
+    facts = [*parse_facts(xml, concepts), *extra_facts]
 
     kind_of = {a.axis: a.kind for a in axes}
     priority_of_axis = {a.axis: a.priority for a in axes}
@@ -1529,7 +1557,12 @@ def _int_or_none(value: object) -> int | None:
     return None if value is None else int(str(value))
 
 
-def segment_facts(xml: str, vocabulary: Vocabulary, sic: int | None = None) -> list[SegmentFact]:
+def segment_facts(
+    xml: str,
+    vocabulary: Vocabulary,
+    sic: int | None = None,
+    extra_facts: Sequence[RawFact] = (),
+) -> list[SegmentFact]:
     """`segment_facts_from` with the vocabulary's own concepts, and with its fallback totals added
     only when those place no revenue split in this filing.
 
@@ -1549,12 +1582,17 @@ def segment_facts(xml: str, vocabulary: Vocabulary, sic: int | None = None) -> l
     concepts = tuple(c for c in vocabulary.concepts if c.applies_to(sic))
     fallback = tuple(c for c in vocabulary.fallback_concepts if c.applies_to(sic))
     facts = segment_facts_from(
-        xml, vocabulary.axes, concepts, vocabulary.roles, vocabulary.geography
+        xml, vocabulary.axes, concepts, vocabulary.roles, vocabulary.geography, extra_facts
     )
     if not fallback or places_a_split(facts):
         return facts
     widened = segment_facts_from(
-        xml, vocabulary.axes, concepts + fallback, vocabulary.roles, vocabulary.geography
+        xml,
+        vocabulary.axes,
+        concepts + fallback,
+        vocabulary.roles,
+        vocabulary.geography,
+        extra_facts,
     )
     return widened if places_a_split(widened) else facts
 

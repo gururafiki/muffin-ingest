@@ -14,6 +14,7 @@ import json
 import zipfile
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,7 @@ from dagster._core.storage.tags import (
     ASSET_PARTITION_RANGE_END_TAG,
     ASSET_PARTITION_RANGE_START_TAG,
 )
+from muffin_ingest.facets import dart as fd
 from muffin_ingest.facets import segments
 from muffin_ingest.providers import dart
 from muffin_ingest.providers.documents import Document
@@ -547,6 +549,32 @@ def test_a_company_filing_separate_statements_only_is_read_from_them(
     assert b"ifrs-full:ConsolidatedMember" in read_separate[0]
     assert b"ifrs-full:SeparateMember" not in read_separate[0]
     assert sum(b"an instance" in p for p in PARSED) == 1
+
+
+def test_a_bank_s_total_income_reaches_the_writer_and_is_counted(
+    tmp_path: Path, provider: Dart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stage 2 hands each report's text, archive and parsed facts to `fd.with_bank_total_income`
+    and files what it returns, counting the form it used. The reading itself is tested on Shinhan's
+    and Hana's real FY2025 tables in the library (`test_dart.py`)."""
+    seen: list[tuple[bytes, int]] = []
+
+    def bank(
+        text: str,
+        archive_body: bytes,
+        vocabulary: segments.Vocabulary,
+        facts: Sequence[segments.SegmentFact],
+    ) -> tuple[list[segments.SegmentFact], str | None]:
+        seen.append((archive_body[:2], len(facts)))
+        return [replace(facts[0], metric_code="total_income", computed=True)], "rebuilt"
+
+    monkeypatch.setattr(fd, "with_bank_total_income", bank)
+    result = run(tmp_path, instance_with(SAMSUNG), [SAMSUNG])
+    assert result.success
+    wrote = meta(result, "dart_segment")
+    assert (wrote["read"], wrote["total_income_rebuilt"], wrote["total_income_own"]) == (2, 2, 0)
+    assert seen == [(b"PK", 1), (b"PK", 1)]
+    assert "total_income" in [value for params in segment_inserts() for value in params]
 
 
 def _statements(*members: str) -> bytes:

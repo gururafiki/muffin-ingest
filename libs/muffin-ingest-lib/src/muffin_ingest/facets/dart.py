@@ -21,8 +21,8 @@ import io
 import json
 import re
 import zipfile
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import date
 from typing import Any, Literal
 
@@ -39,8 +39,11 @@ ANNUAL = "사업보고서"
 
 #: The archive entry holding the instance.
 _INSTANCE = re.compile(r"\.xbrl$", re.IGNORECASE)
-#: An instance larger than this is refused unread (the edge's and SEC's gate).
-MAX_INSTANCE_BYTES = 32 * 1024 * 1024
+#: An instance larger than this is refused unread: 64 MB, SEC's and EDINET's gate. Measured
+#: 2026-12-22 over every held DART archive, the only instances over the old 32 MB were five FY2025
+#: insurers' reports (IFRS 17): Hanwha Life 52.9 MB, Tongyang Life 44.6 MB, Samsung Fire 38.2 MB.
+#: The largest parses in 1.4 s at a peak RSS of 306 MB.
+MAX_INSTANCE_BYTES = 64 * 1024 * 1024
 
 
 # ── The registry ───────────────────────────────────────────────────────────────────────────────
@@ -195,6 +198,202 @@ def instance_of(archive: bytes) -> bytes | None:
                     raise TooLarge(info.filename)
                 return z.read(info)
     return None
+
+
+# ── A bank's total income ──────────────────────────────────────────────────────────────────────
+
+#: The metric a bank's business lines are stated in (the user's decision, 2026-11-27).
+TOTAL_INCOME = "total_income"
+
+#: THE LABEL A KOREAN BANK GIVES ITS OWN TOTAL-INCOME LINE, in its Korean label linkbase. Korean
+#: banks tag their segment income statement line by line, each line on a filer extension, so no
+#: concept name is shared between filers. Hana labels its line 총영업이익 (15.37 T won for FY2025).
+#: KB's own line ("일반관리비 및 신용손실충당금 반영전 영업이익(손실)") is deliberately absent:
+#: it is tagged on a second set of member names, so serving it would show each business line
+#: twice, and it equals the rebuilt figure segment by segment (corporate banking 4,836,942 m won).
+OWN_TOTAL_LABELS = frozenset({"총영업이익"})
+
+#: WHAT MAKES A FILING A BANK'S: net interest income stated per segment. Without it nothing is
+#: rebuilt, so an industrial company's operating profit plus SG&A is never called total income.
+_NET_INTEREST = "InterestRevenueExpense"
+#: The rebuild: operating profit, plus operating expenses, plus the credit-loss charge (optional).
+_OPERATING_PROFIT = ("ProfitLossFromOperatingActivities", "OperatingIncomeLoss")
+_OPERATING_COSTS = ("GeneralAndAdministrativeExpense", "SellingGeneralAndAdministrativeExpense")
+_CREDIT_LOSSES = (
+    "ImpairmentLossImpairmentGainAndReversalOfImpairmentLossDeterminedInAccordanceWithIFRS9",
+)
+#: The concept a rebuilt figure is filed under. It names no taxonomy: the figure is ours.
+REBUILT_CONCEPT = "muffin:BankTotalIncomeRebuilt"
+
+_LOC = re.compile(r"<(?:link:)?loc\b([^>]*)/?>")
+_LABEL = re.compile(r"<(?:link:)?label\b([^>]*)>([^<]*)</(?:link:)?label>")
+_LABEL_ARC = re.compile(r"<(?:link:)?labelArc\b([^>]*)/?>")
+_ATTR = re.compile(r'([\w:]+)="([^"]*)"')
+
+
+def korean_labels(archive: bytes) -> dict[str, str]:
+    """Each concept's standard Korean label (`*_lab-ko.xml`), keyed by the concept's local name.
+
+    A locator's `href` names the concept as `<prefix>_<LocalName>` (`entity00547583_…`,
+    `ifrs-full_Revenue`), and only the standard label role is read: a terse or total label is a
+    different string for the same concept."""
+    with zipfile.ZipFile(io.BytesIO(archive)) as z:
+        names = [n for n in z.namelist() if n.endswith("_lab-ko.xml")]
+        if not names:
+            return {}
+        xml = z.read(names[0]).decode("utf-8", errors="replace")
+    concept_of: dict[str, str] = {}
+    for m in _LOC.finditer(xml):
+        attrs = dict(_ATTR.findall(m.group(1)))
+        href, label = attrs.get("xlink:href", ""), attrs.get("xlink:label")
+        concept_id = href.rsplit("#", 1)[-1]
+        if label and "_" in concept_id:
+            concept_of[label] = concept_id.split("_", 1)[1]
+    text_of: dict[str, str] = {}
+    for m in _LABEL.finditer(xml):
+        attrs = dict(_ATTR.findall(m.group(1)))
+        role = attrs.get("xlink:role", "")
+        if "xlink:label" in attrs and (not role or role.endswith("/role/label")):
+            text_of[attrs["xlink:label"]] = m.group(2).strip()
+    out: dict[str, str] = {}
+    for m in _LABEL_ARC.finditer(xml):
+        attrs = dict(_ATTR.findall(m.group(1)))
+        concept = concept_of.get(attrs.get("xlink:from", ""))
+        text = text_of.get(attrs.get("xlink:to", ""))
+        if concept and text and concept not in out:
+            out[concept] = text
+    return out
+
+
+def bank_total_income(
+    xml: str, labels: Mapping[str, str], axes: Iterable[segments.AxisSpec]
+) -> tuple[list[segments.RawFact], bool]:
+    """A Korean bank's total income as raw facts, and whether they were rebuilt (the user's
+    decision, 2026-12-22: the bank's own total where it tags one, else rebuilt, marked computed,
+    kept only where it reconciles).
+
+    THE OWN TOTAL is a concept labelled in `OWN_TOTAL_LABELS`, taken on the contexts with no segment
+    dimension (its totals) and on the segments the filing states its operating profit for. Hana tags
+    its 총영업이익 on two sets of member names, and only one of them carries the rest of its segment
+    table, so taking both would put every business line in the split twice.
+
+    THE REBUILT FIGURE is operating profit plus operating expenses plus the credit-loss charge, per
+    context, in a filing that states net interest income per segment. Each context is rebuilt from
+    its own figures: segment cells, the segment-total column and an elimination column alike, so
+    the ordinary reconciliation then decides whether the split stands. Measured 2026-12-22 on
+    FY2025: KB's eight segments sum to its 18.64 T won segment total and, less the 0.70 T
+    elimination, to its consolidated 17.95 T; Shinhan's six to 16.14 T and, less 0.71 T, to
+    15.43 T. A context missing its operating profit or its expenses is not rebuilt, so a split
+    missing a member cannot reconcile. Neither form is produced when the filing states none of it.
+    """
+    seg_axes = {a.axis for a in axes if a.kind != segments.QUALIFIER}
+    contexts = segments.parse_contexts(xml)
+    by_context: dict[str, dict[str, tuple[str | None, float]]] = {}
+    for concept, ref, unit, value in segments.numeric_facts(xml):
+        by_context.setdefault(ref, {})[concept] = (unit, value)
+
+    def segment_key(ctx_ref: str) -> tuple[tuple[str, str], ...] | None:
+        ctx = contexts.get(ctx_ref)
+        if ctx is None:
+            return None
+        return tuple(sorted((a, v) for a, v in ctx.dims.items() if a in seg_axes))
+
+    profit_keys = {
+        key
+        for ref, found in by_context.items()
+        if any(c in found for c in _OPERATING_PROFIT) and (key := segment_key(ref))
+    }
+    own_concepts = {c for c, text in labels.items() if text in OWN_TOTAL_LABELS}
+    own: list[segments.RawFact] = []
+    for ref, found in by_context.items():
+        key = segment_key(ref)
+        if key is None or (key and key not in profit_keys):
+            continue
+        for concept in own_concepts & found.keys():
+            unit, value = found[concept]
+            own.append(segments.RawFact(concept, TOTAL_INCOME, ref, unit, value))
+    if any(segment_key(f.ctx_ref) for f in own):
+        return own, False
+
+    is_bank = any(_NET_INTEREST in found and segment_key(ref) for ref, found in by_context.items())
+    if not is_bank:
+        return [], False
+    rebuilt: list[segments.RawFact] = []
+    for ref, found in by_context.items():
+        profit = next((found[c] for c in _OPERATING_PROFIT if c in found), None)
+        costs = next((found[c] for c in _OPERATING_COSTS if c in found), None)
+        if profit is None or costs is None or profit[0] != costs[0]:
+            continue
+        credit = next((found[c] for c in _CREDIT_LOSSES if c in found), None)
+        charge = credit[1] if credit is not None and credit[0] == profit[0] else 0.0
+        rebuilt.append(
+            segments.RawFact(
+                REBUILT_CONCEPT, TOTAL_INCOME, ref, profit[0], profit[1] + costs[1] + charge
+            )
+        )
+    return rebuilt, True
+
+
+def with_bank_total_income(
+    text: str,
+    archive: bytes,
+    vocabulary: segments.Vocabulary,
+    facts: Sequence[segments.SegmentFact],
+) -> tuple[list[segments.SegmentFact], str | None]:
+    """`facts`, or the filing re-read with its bank total income added, and which form was used
+    (`own`, `rebuilt`, or None).
+
+    A FALLBACK, as SEC's bank and utility totals are: a filing that already places a revenue or
+    total-income split keeps exactly what it placed, and the re-read is taken only when it places a
+    split.
+
+    A REBUILT FIGURE STANDS ONLY WHERE ITS OWN SPLIT ADDS UP. The reader lets a metric inherit the
+    membership another metric's split established (segment profit and assets never reconcile, so
+    that is how they are placed at all), and a rebuilt split missing a segment would inherit
+    operating profit's membership and be served as a partial one. Every rebuilt figure outside a
+    group whose members sum to its target is dropped, placed or not: it is ours, not the filing's.
+    The bank's own total is the filing's figure and is kept as any other figure is."""
+    if segments.places_a_split(facts):
+        return list(facts), None
+    extra, rebuilt = bank_total_income(text, korean_labels(archive), vocabulary.axes)
+    if not extra:
+        return list(facts), None
+    widened = segments.segment_facts(text, vocabulary, extra_facts=extra)
+    if rebuilt:
+        widened = _reconciling_rebuilt(widened)
+    if not segments.places_a_split(widened):
+        return list(facts), None
+    return widened, "rebuilt" if rebuilt else "own"
+
+
+def _reconciling_rebuilt(facts: Sequence[segments.SegmentFact]) -> list[segments.SegmentFact]:
+    """`facts` with every rebuilt total-income figure dropped except those in a placed flat group
+    whose members sum to its target, and those marked computed."""
+    sums: dict[tuple[str, str, str, int], float] = {}
+    targets: dict[tuple[str, str, str, int], float | None] = {}
+    for f in facts:
+        if f.metric_code == TOTAL_INCOME and f.partition_id and not f.parent_member:
+            key = (f.axis, f.period_type, f.period_ending, f.partition_id)
+            sums[key] = sums.get(key, 0.0) + f.value
+            targets[key] = f.reconciled_to
+    adds_up = {
+        key
+        for key, total in sums.items()
+        if (target := targets[key]) is not None
+        and abs(total - target)
+        <= max(segments.TOLERANCE_FLOOR, abs(target) * segments.TOLERANCE_FRACTION)
+    }
+    out: list[segments.SegmentFact] = []
+    for f in facts:
+        if f.metric_code != TOTAL_INCOME:
+            out.append(f)
+        elif (
+            f.partition_id
+            and not f.parent_member
+            and ((f.axis, f.period_type, f.period_ending, f.partition_id) in adds_up)
+        ):
+            out.append(replace(f, computed=True))
+    return out
 
 
 # ── Queries ────────────────────────────────────────────────────────────────────────────────────
