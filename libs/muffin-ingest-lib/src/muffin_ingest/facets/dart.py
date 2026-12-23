@@ -50,8 +50,12 @@ MAX_INSTANCE_BYTES = 64 * 1024 * 1024
 
 
 def corp_codes(archive: bytes) -> dict[str, str]:
-    """The registry ZIP -> six-digit stock code -> eight-digit corp code. A filer with no stock
-    code is unlisted and skipped; a stock code listed twice keeps its first corp code."""
+    """The registry ZIP -> six-character stock code -> eight-digit corp code. A filer with no
+    stock code is unlisted and skipped; a stock code listed twice keeps its first corp code.
+
+    A STOCK CODE IS NOT ALWAYS DIGITS: KRX gives newer listings alphanumeric codes (`0126Z0`,
+    Samsung Epis Holdings; `0120G0`, Samyang Biopharmaceuticals). Measured 2026-12-23, 83 of the
+    registry's 4,029 stock codes carry a letter, and a digits-only pattern dropped them."""
     with zipfile.ZipFile(io.BytesIO(archive)) as z:
         names = [n for n in z.namelist() if n.lower().endswith(".xml")]
         if not names:
@@ -60,7 +64,7 @@ def corp_codes(archive: bytes) -> dict[str, str]:
     out: dict[str, str] = {}
     for block in re.finditer(r"<list>([\s\S]*?)</list>", xml):
         corp = re.search(r"<corp_code>\s*(\d{8})\s*</corp_code>", block.group(1))
-        stock = re.search(r"<stock_code>\s*(\d{6})\s*</stock_code>", block.group(1))
+        stock = re.search(r"<stock_code>\s*([0-9A-Z]{6})\s*</stock_code>", block.group(1))
         if corp and stock:
             out.setdefault(stock.group(1), corp.group(1))
     return out
@@ -398,16 +402,17 @@ def _reconciling_rebuilt(facts: Sequence[segments.SegmentFact]) -> list[segments
 
 # ── Queries ────────────────────────────────────────────────────────────────────────────────────
 
-#: Korean equities and the six-digit code DART lists them under: the bare listing symbol, or the
-#: digits of the `.KS`/`.KQ` price symbol. Measured 2026-11-16: 894, no code shared by two.
+#: Korean equities and the six-character code DART lists them under: the bare listing symbol, or
+#: the code of the `.KS`/`.KQ` price symbol. Measured 2026-11-16: 894, no code shared by two. A code
+#: may carry a letter (`0126Z0`, `corp_codes`); a symbol maps only where the registry holds it.
 SECURITIES = r"""
 select s.security_id::text, min(c.code)
   from market.security s
   join lateral (
-        select substring(l.symbol from '^([0-9]{6})$') code
+        select substring(l.symbol from '^([0-9A-Z]{6})$') code
           from market.listing l where l.security_id = s.security_id
         union all
-        select substring(p.symbol from '^([0-9]{6})\.(?:KS|KQ)$')
+        select substring(p.symbol from '^([0-9A-Z]{6})\.(?:KS|KQ)$')
           from market.security_provider_symbol p where p.security_id = s.security_id
        ) c on c.code is not null
  where s.security_type_code = 'equity' and s.country_iso2 = 'KR'
