@@ -572,6 +572,9 @@ def segment_facts_from(
     facts = [*parse_facts(xml, concepts), *extra_facts]
 
     kind_of = {a.axis: a.kind for a in axes}
+    pinned = tuple(
+        (a.axis, a.required_member) for a in axes if a.kind == QUALIFIER and a.required_member
+    )
     priority_of_axis = {a.axis: a.priority for a in axes}
     required_member_of = {a.axis: a.required_member for a in axes}
     priority_of: dict[str, int] = {}
@@ -892,6 +895,7 @@ def segment_facts_from(
                 totals_by_concept_qualifier=totals_by_concept_qualifier,
                 qualifier_member_totals=qualifier_member_totals,
                 flat_value=flat_value,
+                pinned=pinned,
             )
             if target is None:
                 continue
@@ -1147,6 +1151,7 @@ def _target(
     totals_by_concept_qualifier: dict[str, float],
     qualifier_member_totals: dict[str, dict[str, float]],
     flat_value: dict[str, float],
+    pinned: Sequence[tuple[str, str]] = (),
 ) -> float | None:
     """The figure one bucket's members are reconciled against, or None.
 
@@ -1191,6 +1196,7 @@ def _target(
         qualified,
         *_derived_targets(plain, one_qualifier, flat_key, qualifier_member_totals),
         plain,
+        *_pinned_columns(one_qualifier, flat_key, totals_by_qualifier, pinned),
     ]
     reconciling = next(
         (t for t in offered if t is not None and abs(candidate_sum - t) <= _tolerance(t)), None
@@ -1203,6 +1209,34 @@ def _target(
         _derived_fallback(plain, one_qualifier, flat_key, qualifier_member_totals),
         plain,
     )
+
+
+def _pinned_columns(
+    qualifier: str | None,
+    flat_key: str,
+    totals_by_qualifier: dict[str, tuple[float, int]],
+    pinned: Sequence[tuple[str, str]],
+) -> list[float]:
+    """The column a filing states at a pinned qualifier its segment cells do not carry.
+
+    WOORI TAGS ITS SEGMENT CELLS WITHOUT `SegmentConsolidationItemsAxis` AND ITS SEGMENT TOTAL ON
+    IT, at `OperatingSegmentsMember` (FY2025, measured 2026-12-23): seven segments summing to that
+    12.67 T won column, offered only the consolidated 10.96 T, placed nothing, so neither its
+    operating profit nor its total income was served. Each pinned qualifier a cell lacks is tried
+    alone, added to the cell's own. OFFERED LAST, never chosen: a split that reconciled before keeps
+    its target, and this one is taken only where the members already sum to it."""
+    if qualifier is None:
+        return []
+    own = [part for part in qualifier.split("|") if part]
+    present = {part.split("=", 1)[0] for part in own}
+    out: list[float] = []
+    for axis, member in pinned:
+        if axis in present:
+            continue
+        held = totals_by_qualifier.get(f"{'|'.join(sorted([*own, f'{axis}={member}']))}|{flat_key}")
+        if held is not None:
+            out.append(held[0])
+    return out
 
 
 def _derived_targets(

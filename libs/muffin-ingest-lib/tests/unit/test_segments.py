@@ -1537,3 +1537,34 @@ def test_a_filing_whose_only_split_is_nested_still_consults_the_fallback() -> No
     got = segments.segment_facts(xml, _vocabulary((ConceptSpec("revenue", NET, 60),)))
     flat = [f for f in got if f.partition_id > 0 and not f.parent_member]
     assert sorted(f.member_code for f in flat) == ["x:CloudMember", "x:ServicesMember"]
+
+
+def test_a_cell_missing_a_pinned_qualifier_is_offered_the_column_last() -> None:
+    """Woori's shape (2026-12-23): segment cells without `SegmentConsolidationItemsAxis`, the
+    segment total on it. The column is OFFERED LAST: a split that reconciles to the company's own
+    figure keeps it, and the column is taken only where nothing earlier reconciles."""
+    axes = [
+        *AXES,
+        AxisSpec(
+            "ifrs-full:SegmentConsolidationItemsAxis",
+            "qualifier",
+            0,
+            "ifrs-full:OperatingSegmentsMember",
+        ),
+    ]
+    column = {"ifrs-full:SegmentConsolidationItemsAxis": "ifrs-full:OperatingSegmentsMember"}
+    cells = [
+        fact("Revenue", 60.0, {BIZ: "x:AMember"}, **YEAR),
+        fact("Revenue", 40.0, {BIZ: "x:BMember"}, **YEAR),
+    ]
+
+    def targets(consolidated: float) -> set[float | None]:
+        xml = instance(
+            [*cells, fact("Revenue", consolidated, **YEAR), fact("Revenue", 100.0, column, **YEAR)]
+        )
+        return {f.reconciled_to for f in segment_facts_from(xml, axes, CONCEPTS) if f.partition_id}
+
+    # Both reconcile (100.3 is within half a percent): the consolidated figure stands.
+    assert targets(100.3) == {100.3}
+    # Only the column reconciles (the consolidated figure is after eliminations).
+    assert targets(90.0) == {100.0}
