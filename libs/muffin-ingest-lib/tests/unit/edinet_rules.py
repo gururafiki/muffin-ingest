@@ -30,6 +30,11 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
     # 情報」, Kubota 「事業別」; Honda and Daicel write 「製品およびサービス」 in hiragana. Each
     # alternative is one at least one held report reads differently without (2026-11-29).
     ("heading", r"報告セグメント|事業の種類別|事業別", "business", 30),
+    # A US GAAP filer's segment note (2026-12-23): 富士フイルム heads its segments 「(1) 事業
+    # セグメント」, and キヤノン introduces them with 「…におけるセグメント情報は以下のとおりで
+    # あります。」, its regions with 「…における地域別セグメント情報は以下の…」.
+    ("heading", r"事業セグメント", "business", 30),
+    ("heading", r"(?<!地域別)(?<!地域)セグメント情報は以下", "business", 30),
     ("heading", r"製品(及び|および)サービス", "product", 20),
     ("heading", r"地域", "geography", 10),
     # Labels: structure first, then the metrics, capital expenditure before long-lived assets.
