@@ -318,6 +318,11 @@ ssh muffin 'python3 /tmp/claude-gate/nordic/note_gate_classify.py /tmp/claude-ga
 - **A gate per rule, each against the one before**, when one branch carries several: the base of
   the next gate is the previous gate's `new.jsonl`, so each rule's own changes are counted apart
   and only the new side runs (six shards, ~25 minutes for 28,712 EDINET reports).
+- **Read what left, by value, while the gate still runs**: `note_gate_early.py <gate dir> [base]`
+  takes a second and works on a half-written new side. On 2026-12-23 the headline read "gained 173,
+  lost 0" for four versions of one change, and three of them dropped or unplaced figures. A targeted
+  re-read of the ~30 reports it names takes seconds against the gate's 20-40 minutes, but must write
+  the gate's own row format (values as rounded floats), or nothing compares equal.
 - **A year move is judged by the filer's other reports**: `note_gate_classify.py` counts the new
   dates another report states with the same member, metric and value, against the old ones.
 - **Counts of splits gained and lost are not the verdict; the dating is.** A change of period type
