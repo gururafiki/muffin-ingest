@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 
 from muffin_ingest.facets import segment_note as sn
+from muffin_ingest.facets.segments import SegmentFact
 from tests.unit import edinet_rules
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "edinet"
@@ -2365,3 +2366,84 @@ def test_a_table_takes_the_period_its_line_states_over_a_misdated_tag() -> None:
     assert {(str(f.period_start), str(f.period_ending)) for f in r.facts} == {
         ("2015-04-01", "2016-03-31")
     }
+
+
+def _segment_revenue(period_line: str, unit: str = "百万円") -> str:
+    return (
+        "<p>3.報告セグメントごとの売上高、利益又は損失、資産その他の項目の金額に関する情報</p>"
+        f"<p>{period_line}</p><p>(単位:{unit})</p><table>"
+        + _rows(
+            ("", "A事業", "B事業", "合計"),
+            ("外部顧客への売上高", "600", "400", "1,000"),
+        )
+        + "</table>"
+    )
+
+
+def test_a_period_line_that_is_no_year_is_not_read() -> None:
+    """E31446 prints its prior year 「自 2020年4月1日 至 2022年3月31日」, two years, while its tags
+    sit at 2021-03-31; read as stated, the bound dropped its whole prior-year table."""
+    html = _segment_revenue("前連結会計年度(自 2020年4月1日 至 2022年3月31日)")
+    anchors = [sn.Anchor("x:NetSales", 1_000e6, "2020-04-01", "2021-03-31", None, "JPY")]
+    r = sn.read_note(html, anchors, VOCABULARY, axis_prefix="edinet:", axes=AXES)
+    placed = {str(f.period_ending) for f in r.facts if f.partition_id}
+    assert placed == {"2021-03-31"}
+
+
+def test_an_end_a_few_days_off_the_tagged_one_is_the_tagged_one() -> None:
+    """E01165 prints 「至 平成28年2月28日」 over a year its tags close on 2016-02-29."""
+    html = _segment_revenue("前連結会計年度(自 平成27年3月1日 至 平成28年2月28日)")
+    anchors = [sn.Anchor("x:NetSales", 1_000e6, "2015-03-01", "2016-02-29", None, "JPY")]
+    r = sn.read_note(html, anchors, VOCABULARY, axis_prefix="edinet:", axes=AXES)
+    placed = {str(f.period_ending) for f in r.facts if f.partition_id}
+    assert placed == {"2016-02-29"}
+
+
+def test_a_bank_s_segment_totals_still_place_the_lines_revenue_does_not() -> None:
+    """E03652 (a regional bank) adds its segments' 経常収益 up to its consolidated 経常収益, so the
+    first pass places revenue; its segment profit adds up to the segment total it tags (15,300)
+    and not to the consolidated ordinary profit (14,513), and was unplaced until the segment
+    totals were read again beside the consolidated figures."""
+    html = (
+        "<p>3.報告セグメントごとの経常収益、利益又は損失、資産その他の項目の金額に関する情報</p>"
+        "<p>当連結会計年度(自 2023年4月1日 至 2024年3月31日)</p><p>(単位:百万円)</p><table>"
+        + _rows(
+            ("", "銀行業", "リース業", "合計"),
+            ("外部顧客に対する経常収益", "90,000", "11,276", "101,276"),
+            ("セグメント利益", "14,000", "1,300", "15,300"),
+        )
+        + "</table>"
+    )
+    anchors = [
+        sn.Anchor("x:OrdinaryIncomeBNK", 101_276e6, "2023-04-01", "2024-03-31", None, "JPY"),
+        sn.Anchor("x:OrdinaryIncome", 14_513e6, "2023-04-01", "2024-03-31", None, "JPY"),
+    ]
+    totals = [
+        sn.Anchor("x:RevenuesFromExternalCustomers", 101_276e6, "2023-04-01", "2024-03-31", None,
+                  "JPY"),
+        sn.Anchor("x:OrdinaryIncome", 15_300e6, "2023-04-01", "2024-03-31", None, "JPY"),
+    ]  # fmt: skip
+    r = sn.read_note(html, anchors, VOCABULARY, axis_prefix="edinet:", axes=AXES, fallback=totals)
+    placed = {(f.metric_code, f.member_code.removeprefix("edinet:")) for f in r.facts
+              if f.partition_id}  # fmt: skip
+    assert placed == {
+        ("revenue", "銀行業"), ("revenue", "リース業"),
+        ("operating_income", "銀行業"), ("operating_income", "リース業"),
+    }  # fmt: skip
+
+
+def test_a_second_reading_is_kept_only_where_it_places_more_and_drops_nothing() -> None:
+    def fact(member: str, value: float, partition: int = 1) -> SegmentFact:
+        return SegmentFact(
+            axis="edinet:報告セグメント", member_code=f"edinet:{member}", metric_code="revenue",
+            period_type="annual", period_start="2023-04-01", period_ending="2024-03-31",
+            value=value, currency="JPY", parent_axis=None, parent_member=None,
+            reconciled_to=None, partition_id=partition,
+        )  # fmt: skip
+
+    first = [fact("A", 1.0), fact("B", 2.0)]
+    assert sn._extends(first, [*first, fact("C", 3.0)])
+    assert not sn._extends(first, list(first))
+    assert not sn._extends(first, [fact("A", 1.0), fact("C", 3.0)])  # B dropped
+    assert not sn._extends(first, [fact("A", 1.0), fact("B", 2.5), fact("C", 3.0)])  # B changed
+    assert not sn._extends(first, [*first, fact("C", 3.0, partition=0)])  # kept, not placed

@@ -104,6 +104,20 @@ STOCKS = frozenset({"total_assets", "long_lived_assets"})
 REVENUE_INCLUDING_INTERSEGMENT = "revenue_including_intersegment"
 
 
+def _placed(facts: Sequence[SegmentFact]) -> set[tuple[str, str, str, str, float]]:
+    """Each placed figure, by what it is and what it says."""
+    return {
+        (f.axis, f.member_code, f.metric_code, str(f.period_ending), f.value)
+        for f in facts
+        if f.partition_id
+    }
+
+
+def _extends(first: Sequence[SegmentFact], second: Sequence[SegmentFact]) -> bool:
+    """Whether `second` places every figure `first` places, and more."""
+    return _placed(first) < _placed(second)
+
+
 def _learns(facts: Sequence[SegmentFact]) -> bool:
     """Whether the facts place a split in a metric the others learn from."""
     return any(f.partition_id and f.metric_code in LEARNS_FROM for f in facts)
@@ -466,6 +480,33 @@ def _stated_end(before: Sequence[str]) -> str | None:
     """The date the period line right above a table closes on (`_stated_period`)."""
     stated = _stated_period(before)
     return None if stated is None else stated[1]
+
+
+#: A stated end this many days off the nearest end the filing tags is that end.
+_END_SLACK_DAYS = 3
+
+
+def _trusted_period(
+    stated: tuple[str | None, str], anchors: Sequence[Anchor], vocabulary: NoteVocabulary
+) -> tuple[str | None, str] | None:
+    """The period line's period as the filing's own figures allow it, or None where it is no
+    fiscal year. A line is a filer's typing, and so are its tags; each catches the other's slips:
+    - E31446 prints its prior year 「自 2020年4月1日 至 2022年3月31日」, two years, while its tags
+      sit at 2021-03-31: a period line that is no year is not read;
+    - E01165 prints 「至 平成28年2月28日」 above one table and 「2月29日」 above the next, over tags
+      at 2016-02-29: an end a few days off the one the filing tags is that one;
+    - E00566 tags its prior year 2014-04-01..2015-03-31 beneath 「自平成27年4月1日
+      至平成28年3月31日」 and nothing near 2016-03-31: the line stands (2026-12-23 gate)."""
+    start, end = stated
+    if start is None or period_type_for(start, end) != "annual":
+        return None
+    tagged = {a.end or a.instant for a in anchors if _metric("", [a], vocabulary)}
+    ends = sorted(t for t in tagged if t is not None)
+    if end in ends:
+        return stated
+    days = date.fromisoformat(end)
+    near = [t for t in ends if abs((date.fromisoformat(t) - days).days) <= _END_SLACK_DAYS]
+    return (start, near[0]) if near else stated
 
 
 def _member_text(label: str, spaced: bool) -> str:
@@ -1726,6 +1767,8 @@ def read_note(
         bounded, bounded_fallback = anchors, fallback
         stated = None if vocabulary.spaced else _stated_period(table.before)
         if stated is not None:
+            stated = _trusted_period(stated, [*anchors, *fallback], vocabulary)
+        if stated is not None:
             # A TABLE UNDER ITS OWN PERIOD LINE STATES THAT PERIOD, in Japan. Any figure the filing
             # tags is an anchor, so a line could add up to ANOTHER year's: E03555's FY2022 segment
             # revenue (71,422 百万円) came within its slack of its FY2021 consolidated 経常収益
@@ -1734,8 +1777,10 @@ def read_note(
             # metric's own concept dates a table, so only that period's are anchors. A coincidence
             # of value stays one (`_read_lines`): bounding every anchor unplaced 1,453 segment
             # figures in 289 reports that the table's own period had placed (the gate, same day).
+            stated_end = stated[1]
+
             def of_period(a: Anchor) -> bool:
-                return (a.end or a.instant) == stated[1] or _metric("", [a], vocabulary) is None
+                return (a.end or a.instant) == stated_end or _metric("", [a], vocabulary) is None
 
             bounded = [a for a in anchors if of_period(a)]
             bounded_fallback = [a for a in fallback if of_period(a)]
@@ -1767,6 +1812,20 @@ def read_note(
                     table_period=stated,
                 )  # fmt: skip
                 if _learns(again):
+                    facts, refused = again, refused_again
+            elif bounded_fallback:
+                # AND A TABLE WHOSE REVENUE A CONSOLIDATED FIGURE PLACES may hold lines only the
+                # segment totals match: E03652 (a regional bank) adds its segments' 経常収益 up to
+                # its consolidated 経常収益, so the first pass placed revenue, and its segment
+                # profit and assets, which add up to the segment totals it tags, lost the pass that
+                # placed them (the gate, 2026-12-23). Read again with both, the reading kept only
+                # where it places everything the first did and more.
+                again, refused_again = _read_table(
+                    table, [*bounded, *bounded_fallback], plain, scale, table_kind, hint,
+                    axis=axes[table_kind], prefix=axis_prefix, by_tag=by_tag, other=other,
+                    table_period=stated,
+                )  # fmt: skip
+                if _extends(facts, again):
                     facts, refused = again, refused_again
             if plain is not vocabulary and not _learns(facts):
                 again, refused_again = _read_table(
