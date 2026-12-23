@@ -80,20 +80,23 @@ def _first_id_since(storage: SqlEventLogStorage, moment: datetime) -> int:
 def _newest(
     storage: SqlEventLogStorage, key: dg.AssetKey, kind: DagsterEventType
 ) -> dict[str | None, int]:
-    """Each partition's newest event id; `None` is the asset's own, for one without partitions."""
+    """Each partition's newest event id; `None` is the asset's own, for one without partitions.
+
+    An asset holding both (one of 101 did on 2026-12-23, 204 events from before it was partitioned)
+    keeps its partitionless events: no index finds them, and looking for them read a partitioned
+    asset's whole history, 200 times a pass.
+    """
     newest: dict[str | None, int] = {}
     newest.update(storage.get_latest_storage_id_by_partition(key, kind).items())
+    if newest:
+        return newest
     with storage.index_connection() as conn:
         whole = conn.execute(
             sa.select(sa.func.max(_EVENTS.id)).where(
-                _EVENTS.asset_key == key.to_string(),
-                _EVENTS.dagster_event_type == kind.value,
-                _EVENTS.partition.is_(None),
+                _EVENTS.asset_key == key.to_string(), _EVENTS.dagster_event_type == kind.value
             )
         ).scalar()
-    if whole is not None:
-        newest[None] = int(whole)
-    return newest
+    return {} if whole is None else {None: int(whole)}
 
 
 def _superseded(

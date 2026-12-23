@@ -177,6 +177,17 @@ def test_an_event_younger_than_the_window_is_kept_even_when_replaced(
     assert [r.asset_materialization.metadata["visit"].value for r in held] == [10, 9]  # type: ignore[union-attr]
 
 
+def test_events_from_before_an_asset_was_partitioned_are_left_alone(
+    instance: dg.DagsterInstance,
+) -> None:
+    for _ in range(2):
+        instance.report_runless_asset_event(dg.AssetMaterialization(filer.key))
+    _age(instance, 30)
+    counted = _prune(instance, dry_run=False)
+    assert counted["superseded_materializations"] == 6
+    assert _count(instance, MATERIALIZED) == 4 + 2 + 1
+
+
 def test_a_launch_by_hand_counts_and_deletes_nothing(instance: dg.DagsterInstance) -> None:
     _age(instance, 30)
     held = _count(instance, MATERIALIZED)
