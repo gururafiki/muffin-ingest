@@ -2053,6 +2053,10 @@ def read_note(
         if vocabulary.spaced:
             previous_skip = _header_cells(table) if table_kind == "skip" else set()
             previous_skip_year = _header_year(table) if table_kind == "skip" else None
+        if table_kind is None and scale is not None and not vocabulary.spaced:
+            summed = _components_summed(table, anchors, vocabulary, scale)
+            if summed is not None:
+                table, table_kind = summed, "geography"
         if table_kind is None:
             out.no_kind += 1
             record("no_kind", None, scale)
@@ -2115,6 +2119,84 @@ def read_note(
         now = _placed(facts)
         out.facts = [f for f in out.facts if f.partition_id or _figure(f) not in now] + facts
     return out
+
+
+def _components_summed(
+    table: Table, anchors: Sequence[Anchor], vocabulary: NoteVocabulary, scale: float
+) -> Table | None:
+    """A TABLE OF REGIONS STATING REVENUE IN COMPONENTS, as one figure a region a year, or None.
+
+    中外製薬 (E00932) has one segment and states its revenue by region under no heading of its own
+    (measured 2026-12-23, ¥11 tn of company with no split for any year): 日本 and 海外 down, and
+    under each year two columns, 製商品売上高 and その他の売上収益. No column is the company's
+    revenue; the two together are. The company tags each component as well, one of them
+    (`OtherRevenuesRevenueIFRS`) under a name that reads as revenue, so a column read alone would be
+    served as the split.
+
+    With no heading, the table has to say for itself what it is: every member a place, every year
+    split into components, and each year's total coming to the revenue the filing tags for that
+    year. A year that does not is left out, and a table with none is left as it was."""
+    rows = table.rows
+    head = _header_height(rows)
+    if head < 2:
+        return None
+    members: list[tuple[str, list[str]]] = []
+    total: list[str] | None = None
+    for row in rows[head:]:
+        label = next((c for c in row if c.strip()), "")
+        if not label or not _is_number_row(row):
+            continue
+        role = _role(label, vocabulary)
+        if role == "total" or _total_named(label, False):
+            total = row
+        elif role != "subset":
+            members.append((label, row))
+    if (
+        total is None
+        or len(members) < 2
+        or any(_kind_of_member(name, vocabulary) != "geography" for name, _ in members)
+    ):
+        return None
+    years: dict[str, list[int]] = {}
+    for c, cell in enumerate(total):
+        if number(cell) is None:
+            continue
+        end = _stated_end([rows[0][c]])
+        if end is None:
+            return None
+        years.setdefault(end, []).append(c)
+
+    def figure(row: Sequence[str], columns: Sequence[int]) -> float:
+        return sum(number(row[c]) or 0.0 for c in columns)
+
+    revenue = {
+        end: columns
+        for end, columns in years.items()
+        if len(columns) > 1
+        and any(
+            a.end == end
+            and _metric("", [a], vocabulary) == "revenue"
+            and abs(figure(total, columns) * scale - a.value) <= scale * (len(columns) + 1)
+            for a in anchors
+        )
+    }
+    if not revenue:
+        return None
+
+    def cell_of(value: float) -> str:
+        text = f"{abs(value):,.4f}".rstrip("0").rstrip(".")
+        return f"△{text}" if value < 0 else text
+
+    return Table(
+        rows=[
+            ["", *(rows[0][columns[0]] for columns in revenue.values())],
+            *(
+                [name, *(cell_of(figure(row, columns)) for columns in revenue.values())]
+                for name, row in [*members, ("合計", total)]
+            ),
+        ],
+        before=table.before,
+    )
 
 
 def _names_segments(table: Table, vocabulary: NoteVocabulary) -> bool:
