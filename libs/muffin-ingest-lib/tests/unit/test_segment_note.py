@@ -2473,3 +2473,49 @@ def test_a_mistyped_start_takes_the_one_the_filing_tags() -> None:
         ("2019-04-01", "2020-03-31")
     }
     assert {f.value for f in r.facts if f.metric_code == "operating_income"} == {6_996e6, 7_224e6}
+
+
+def test_a_segment_total_never_takes_a_split_a_consolidated_figure_places() -> None:
+    """Sansan (E34960, FY2024) states its adjusted segment profit in the segment table, which adds
+    up to the segment total it tags, and beneath the reconciliation its GAAP operating profit by
+    segment, which adds up to the company's. Placed as the first table was read, the adjusted
+    profit took the year's split and the GAAP one was dropped with its figures."""
+    html = (
+        "<p>3.報告セグメントごとの売上高、利益または損失、資産その他の項目の金額に関する情報</p>"
+        "<p>前連結会計年度(自 2023年6月1日 至 2024年5月31日)</p><p>(単位:百万円)</p><table>"
+        + _rows(
+            ("", "Sansan/Bill One事業", "Eight事業", "その他", "合計"),
+            ("外部顧客への売上高", "29,938", "3,542", "397", "33,878"),
+            ("セグメント利益または損失(△)", "2,250", "△461", "△79", "1,709"),
+        )
+        + "</table><p>(単位:百万円)</p><table>"
+        + _rows(
+            ("", "Sansan/Bill One事業", "Eight事業", "その他", "連結損益計算書計上額"),
+            ("営業利益または損失(△)", "1,980", "△524", "△118", "1,337"),
+        )
+        + "</table>"
+    )
+    year = ("2023-06-01", "2024-05-31", None, "JPY")
+    anchors = [
+        sn.Anchor("x:NetSales", 33_878e6, *year),
+        sn.Anchor("x:OperatingIncome", 1_337e6, *year),
+    ]
+    total = sn.Anchor("x:OperatingIncome", 1_709e6, *year)
+
+    def profit(anchors: list[sn.Anchor]) -> set[tuple[float, bool]]:
+        r = sn.read_note(
+            html, anchors, VOCABULARY, axis_prefix="edinet:", axes=AXES, fallback=[total]
+        )
+        out = [
+            (f.value, bool(f.partition_id)) for f in r.facts if f.metric_code == "operating_income"
+        ]
+        assert len(out) == len(set(out))
+        return set(out)
+
+    gaap, adjusted = (1_980e6, -524e6, -118e6), (2_250e6, -461e6, -79e6)
+    assert profit(anchors) == {(v, True) for v in gaap} | {(v, False) for v in adjusted}
+    # Where no table reconciles to the company's own figure, the segment total places the split.
+    # Its figures are the ones the table kept unplaced, so none is there twice.
+    alone = profit(anchors[:1])
+    assert {(v, True) for v in adjusted} <= alone
+    assert not {(v, False) for v in adjusted} & alone

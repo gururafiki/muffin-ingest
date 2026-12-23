@@ -104,13 +104,14 @@ STOCKS = frozenset({"total_assets", "long_lived_assets"})
 REVENUE_INCLUDING_INTERSEGMENT = "revenue_including_intersegment"
 
 
+def _figure(f: SegmentFact) -> tuple[str, str, str, str, float]:
+    """A figure by what it is and what it says, placed or not."""
+    return (f.axis, f.member_code, f.metric_code, str(f.period_ending), f.value)
+
+
 def _placed(facts: Sequence[SegmentFact]) -> set[tuple[str, str, str, str, float]]:
-    """Each placed figure, by what it is and what it says."""
-    return {
-        (f.axis, f.member_code, f.metric_code, str(f.period_ending), f.value)
-        for f in facts
-        if f.partition_id
-    }
+    """Each placed figure (`_figure`)."""
+    return {_figure(f) for f in facts if f.partition_id}
 
 
 def _extends(first: Sequence[SegmentFact], second: Sequence[SegmentFact]) -> bool:
@@ -1761,6 +1762,7 @@ def read_note(
     scale: float | None = default_scale
     placed: set[tuple[str, str, str, str]] = set()
     later: list[tuple[Table, str, float | None, str | None, int]] = []
+    held: list[list[SegmentFact]] = []
 
     def attempt_one(
         table: Table,
@@ -1827,15 +1829,18 @@ def read_note(
                 # segment totals match: E03652 (a regional bank) adds its segments' 経常収益 up to
                 # its consolidated 経常収益, so the first pass placed revenue, and its segment
                 # profit and assets, which add up to the segment totals it tags, lost the pass that
-                # placed them (the gate, 2026-12-23). Read again with both, the reading kept only
-                # where it places everything the first did and more.
-                again, refused_again = _read_table(
+                # placed them (the gate, 2026-12-23). Read again with both, where that places
+                # everything the first did and more, and held until every table is read: a
+                # segment total never takes a split a consolidated figure places (Sansan).
+                # Placing everything the first reading did means it is the same reading, not the
+                # table turned the other way, so its members are the ones already kept.
+                again, _ = _read_table(
                     table, [*bounded, *bounded_fallback], plain, scale, table_kind, hint,
                     axis=axes[table_kind], prefix=axis_prefix, by_tag=by_tag, other=other,
                     table_period=stated,
                 )  # fmt: skip
                 if _extends(facts, again):
-                    facts, refused = again, refused_again
+                    held.append(again)
             if plain is not vocabulary and not _learns(facts):
                 again, refused_again = _read_table(
                     table, bounded, vocabulary, scale, table_kind, hint,
@@ -2100,6 +2105,15 @@ def read_note(
             out.no_anchor -= 1
             out.facts += facts
             out.printed[at] = replace(out.printed[at], outcome="read")
+    # A SPLIT PLACED BY THE FILING'S SEGMENT TOTAL, for a metric and period no table placed by a
+    # consolidated figure. Its members were kept unplaced as their table was read; they are the
+    # same figures, now placed. Sansan's adjusted segment profit adds up to its segment total, and
+    # a later table's GAAP operating profit to the company's: that one is the split.
+    for facts in held:
+        facts = [f for f in keep(facts) if f.partition_id]
+        remember(facts)
+        now = _placed(facts)
+        out.facts = [f for f in out.facts if f.partition_id or _figure(f) not in now] + facts
     return out
 
 
