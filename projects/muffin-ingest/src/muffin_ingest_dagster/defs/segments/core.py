@@ -803,6 +803,12 @@ def dart_segment(
                                 stats["separate_beside_consolidated"] += 1
                             stats["separate_only"] += separate_only
                             facts = segments.segment_facts(text, vocabulary)
+                            # A bank's total income: its own line, else rebuilt (2026-12-22).
+                            facts, bank = fd.with_bank_total_income(
+                                text, archive, vocabulary, facts
+                            )
+                            if bank is not None:
+                                stats[f"total_income_{bank}"] += 1
                             stats["no_segments"] += not facts
                     with conn.cursor() as cur:
                         written = segment_tables.file_filing(
@@ -840,6 +846,8 @@ def dart_segment(
                 *DART_OUTCOMES,
                 "separate_only",
                 "separate_beside_consolidated",
+                "total_income_own",
+                "total_income_rebuilt",
                 "no_segments",
                 "rows",
                 "changed",

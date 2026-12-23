@@ -8,12 +8,19 @@ arrive with HTTP 200.
 Copied 2026-12-22 from the node's raw files (`raw_dart_filings/01288827.parquet`): HPSP's FY2025
 annual report's archive. HPSP files separate statements only: every figure is qualified
 `ConsolidatedAndSeparateFinancialStatementsAxis = SeparateMember`.
+
+Trimmed 2026-12-22 from the node's raw files: Shinhan's (`00382199`, rcept 20261007000218) and
+Hana's (`00547583`, rcept 20260814004019) FY2025 annual reports, cut to their segment tables: every
+fact of a concept tagged on a segment context, with its undimensioned and column figures, the
+contexts and units those facts use, and a label linkbase holding those concepts' standard Korean
+labels. Shinhan tags no total-income line; Hana labels its own 총영업이익.
 """
 
 from __future__ import annotations
 
 import io
 import json
+import re
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -30,6 +37,8 @@ FIXTURES = Path(__file__).parent.parent / "fixtures" / "dart"
 SAMSUNG_LIST = (FIXTURES / "samsung_list_p1.json").read_bytes()
 SAMSUNG_2015 = (FIXTURES / "samsung_20150331002915.zip").read_bytes()
 HPSP_FY2025 = (FIXTURES / "hpsp_20260319000776.zip").read_bytes()
+SHINHAN_FY2025 = (FIXTURES / "shinhan_20261007000218.zip").read_bytes()
+HANA_FY2025 = (FIXTURES / "hana_20260814004019.zip").read_bytes()
 VOCABULARY = json.loads((FIXTURES.parent / "segments" / "vocabulary.json").read_bytes())
 AXES = [AxisSpec(**a) for a in VOCABULARY["axes"]]
 CONCEPTS = [ConceptSpec(**c) for c in VOCABULARY["concepts"]]
@@ -184,6 +193,149 @@ def test_an_instance_holding_any_consolidated_figure_is_read_unchanged() -> None
     assert fd.statement_text(b"<xbrli:xbrl/>")[1] is False
     renamed, separate_only = fd.statement_text(context("Separate"))
     assert separate_only and "SeparateMember" not in renamed
+
+
+BANK_VOCABULARY = segments.Vocabulary(tuple(AXES), tuple(CONCEPTS), tuple(ROLES), 23)
+
+
+def _total_income_split(
+    facts: list[segments.SegmentFact], year: str = "2025-12-31"
+) -> dict[str, tuple[float, float | None, bool]]:
+    """The placed annual total-income split, keyed by member's local name."""
+    return {
+        f.member_code.split(":")[-1]: (f.value, f.reconciled_to, f.computed)
+        for f in facts
+        if f.metric_code == fd.TOTAL_INCOME
+        and f.partition_id
+        and f.period_type == "annual"
+        and f.period_ending == year
+        and not f.parent_member
+    }
+
+
+def _read_bank(
+    archive: bytes, text: str | None = None
+) -> tuple[list[segments.SegmentFact], str | None]:
+    instance = fd.instance_of(archive)
+    assert instance is not None
+    text = segments.text_of(instance) if text is None else text
+    return fd.with_bank_total_income(
+        text, archive, BANK_VOCABULARY, segments.segment_facts(text, BANK_VOCABULARY)
+    )
+
+
+def test_a_bank_without_a_total_line_is_rebuilt_from_its_operating_profit() -> None:
+    """Shinhan states net interest, net fees and other operating income per segment, then G&A and
+    the credit-loss charge, and no total. Each segment's total income is its operating profit with
+    its own G&A and charge added back, and the six add up to the 16.14 T won segment-total column,
+    computed the same way (the user's decision, 2026-12-22)."""
+    facts, bank = _read_bank(SHINHAN_FY2025)
+    assert bank == "rebuilt"
+    split = _total_income_split(facts)
+    total = 16_139_023_000_000
+    # Banking: operating profit 5,177,635 + G&A 4,260,611 + the credit-loss charge 666,420 m won.
+    banking = 5_177_635_000_000 + 4_260_611_000_000 + 666_420_000_000
+    assert split[
+        "BankingSegmentOfReportableSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember"
+    ] == (
+        banking,
+        total,
+        True,
+    )
+    assert len(split) == 6
+    assert sum(v for v, _, _ in split.values()) == total
+    assert all(to == total and computed for _, to, computed in split.values())
+    # The comparative year rebuilds against its own column.
+    assert {to for _, to, _ in _total_income_split(facts, "2024-12-31").values()} == {
+        15_435_875_000_000
+    }
+
+
+def test_a_bank_s_own_total_is_taken_on_the_segments_its_profit_is_stated_for() -> None:
+    """Hana labels its line 총영업이익 and tags it on two sets of member names, only one of which
+    carries the rest of its segment table. Its own 15.37 T won is served, not the 13.59 T rebuilt
+    (Hana books other operating expenses outside its gross line), and each business line once."""
+    facts, bank = _read_bank(HANA_FY2025)
+    assert bank == "own"
+    split = _total_income_split(facts)
+    total = 15_368_670_000_000
+    assert sorted(v for v, _, _ in split.values()) == [
+        806_350_000_000,
+        845_000_000_000,
+        1_362_380_000_000,
+        2_330_963_000_000,
+        10_023_977_000_000,
+    ]
+    assert all(to == total and not computed for _, to, computed in split.values())
+    # Not even unplaced: every kept figure is shown, so the second set would appear twice.
+    assert not any(
+        "OfSegmentsMemberOfDisclosure" in f.member_code
+        for f in facts
+        if f.metric_code == fd.TOTAL_INCOME
+    )
+
+
+def test_nothing_is_rebuilt_without_net_interest_income() -> None:
+    """Net interest income per segment is what makes a filing a bank's. Without it, operating
+    profit plus SG&A is never called total income."""
+    instance = fd.instance_of(SHINHAN_FY2025)
+    assert instance is not None
+    text = segments.text_of(instance).replace("InterestRevenueExpense", "SomethingElse")
+    facts, bank = _read_bank(SHINHAN_FY2025, text)
+    assert bank is None
+    assert facts == segments.segment_facts(text, BANK_VOCABULARY)
+    assert not _total_income_split(facts)
+
+
+def test_a_rebuilt_split_that_cannot_reconcile_is_dropped() -> None:
+    """A segment missing its G&A is not rebuilt, so the other five cannot add up to the column and
+    nothing is placed. A rebuilt figure is ours, so an unplaced one is not stored either."""
+    instance = fd.instance_of(SHINHAN_FY2025)
+    assert instance is not None
+    text = segments.text_of(instance)
+    pattern = re.compile(
+        r"<ifrs-full:GeneralAndAdministrativeExpense\b[^>]*CreditSegmentOf[^>]*>[^<]*"
+        r"</ifrs-full:GeneralAndAdministrativeExpense>"
+    )
+    stripped = pattern.sub("", text)
+    assert stripped != text
+    facts, bank = _read_bank(SHINHAN_FY2025, stripped)
+    assert bank is None
+    assert not any(f.metric_code == fd.TOTAL_INCOME for f in facts)
+
+
+def test_a_filing_that_already_places_a_split_keeps_it() -> None:
+    """A fallback: HPSP's revenue split stands and no label linkbase is even read."""
+    instance = fd.instance_of(HPSP_FY2025)
+    assert instance is not None
+    text, _ = fd.statement_text(instance)
+    facts = segments.segment_facts(text, BANK_VOCABULARY)
+    assert segments.places_a_revenue_split(facts)
+    assert fd.with_bank_total_income(text, b"not a zip", BANK_VOCABULARY, facts) == (facts, None)
+
+
+def test_a_concept_s_standard_korean_label_is_read() -> None:
+    """Attributes in either order; a terse label of the same concept is ignored."""
+    linkbase = (
+        "<link:linkbase><link:labelLink>"
+        '<link:loc xlink:type="locator" xlink:href="x.xsd#entity00547583_Gross" xlink:label="a"/>'
+        '<link:loc xlink:label="b" xlink:href="x.xsd#ifrs-full_Revenue" xlink:type="locator"/>'
+        '<link:label xlink:role="http://www.xbrl.org/2003/role/label" xlink:label="la">'
+        "총영업이익</link:label>"
+        '<link:label xlink:label="la" xlink:role="http://www.xbrl.org/2003/role/terseLabel">'
+        "짧은</link:label>"
+        '<link:label xlink:label="lb">수익(매출액)</link:label>'
+        '<link:labelArc xlink:from="a" xlink:to="la"/><link:labelArc xlink:to="lb" xlink:from="b"/>'
+        "</link:labelLink></link:linkbase>"
+    ).encode()
+    labels = fd.korean_labels(_zip({"e_2025-12-31_lab-ko.xml": linkbase}))
+    assert labels == {"Gross": "총영업이익", "Revenue": "수익(매출액)"}
+    assert fd.korean_labels(_zip({"e.xbrl": b"<x/>"})) == {}
+
+
+def test_an_insurer_s_report_is_within_the_gate() -> None:
+    """Hanwha Life's FY2025 instance, the largest DART instance held (52,948,953 bytes)."""
+    assert fd.MAX_INSTANCE_BYTES > 52_948_953
 
 
 def test_a_report_s_year_is_read_from_its_name() -> None:
