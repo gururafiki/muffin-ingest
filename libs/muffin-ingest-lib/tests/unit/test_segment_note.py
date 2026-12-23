@@ -2519,3 +2519,98 @@ def test_a_segment_total_never_takes_a_split_a_consolidated_figure_places() -> N
     alone = profit(anchors[:1])
     assert {(v, True) for v in adjusted} <= alone
     assert not {(v, False) for v in adjusted} & alone
+
+
+_FY25 = "当連結会計年度 (自 2025年1月1日 至 2025年12月31日)"
+_FY24 = "前連結会計年度 (自 2024年1月1日 至 2024年12月31日)"
+_CHUGAI = (
+    ("", _FY25, _FY25, "", _FY24, _FY24),
+    ("", "製商品売上高", "その他の 売上収益", "", "製商品売上高", "その他の 売上収益"),
+    ("日本", "472,365", "1,426", "", "461,125", "2,790"),
+    ("海外", "605,437", "178,712", "", "536,776", "169,920"),
+    ("うちスイス", "573,130", "175,461", "", "506,336", "168,491"),
+    ("合計", "1,077,803", "180,138", "", "997,901", "172,710"),
+)
+
+
+def _chugai(*rows: tuple[str, ...]) -> str:
+    return (
+        "<p>2.セグメント情報</p><p>当社グループは、単一の医薬品事業に従事しております。</p>"
+        "<table>" + _rows(("売上収益", "(単位:百万円)")) + "</table>"
+        "<table>" + _rows(*rows) + "</table>"
+    )
+
+
+def _chugai_anchors() -> list[sn.Anchor]:
+    def year(concept: str, value: float, y: int) -> sn.Anchor:
+        return sn.Anchor(f"x:{concept}", value * 1e6, f"{y}-01-01", f"{y}-12-31", None, "JPY")
+
+    return [
+        year("NetSales", 1_257_941, 2025),
+        year("NetSales", 1_170_611, 2024),
+        # The company tags each component too, one of them under a name that reads as revenue.
+        year("NetSalesOfGoods", 1_077_803, 2025),
+        year("OtherNetSales", 180_138, 2025),
+    ]
+
+
+def test_regions_stating_revenue_in_components_are_read_as_their_sum() -> None:
+    """中外製薬 (E00932) has one segment and gives its revenue by region, each region in two
+    components a year (製商品売上高, その他の売上収益) and under no heading. Neither component is
+    the company's revenue: their sum is, so a region's revenue is its two figures added up."""
+    r = sn.read_note(_chugai(*_CHUGAI), _chugai_anchors(), VOCABULARY,
+                     axis_prefix="edinet:", axes=AXES)  # fmt: skip
+    assert {f.axis for f in r.facts} == {"edinet:地域"}
+    assert {f.metric_code for f in r.facts} == {"revenue"}
+    assert {
+        (f.member_code.removeprefix("edinet:"), str(f.period_ending), f.value)
+        for f in r.facts if f.partition_id
+    } == {
+        ("日本", "2025-12-31", 473_791e6),
+        ("海外", "2025-12-31", 784_149e6),
+        ("日本", "2024-12-31", 463_915e6),
+        ("海外", "2024-12-31", 706_696e6),
+    }  # fmt: skip
+    assert all(f.partition_id for f in r.facts)  # no component is stored beside the sum
+
+
+@pytest.mark.parametrize(
+    "tag",
+    [
+        None,
+        # A figure that is no revenue, and the same revenue tagged for another year.
+        sn.Anchor("x:OperatingIncome", 1_257_941e6, "2025-01-01", "2025-12-31", None, "JPY"),
+        sn.Anchor("x:NetSales", 1_257_941e6, "2023-01-01", "2023-12-31", None, "JPY"),
+    ],
+)
+def test_components_that_do_not_add_up_to_revenue_stay_unread(tag: sn.Anchor | None) -> None:
+    """The sum is accepted only where the filing tags it as that year's revenue."""
+    anchors = [a for a in _chugai_anchors() if a.local_name != "NetSales"] + ([tag] if tag else [])
+    r = sn.read_note(_chugai(*_CHUGAI), anchors, VOCABULARY, axis_prefix="edinet:", axes=AXES)
+    assert r.facts == [] and r.no_kind == 2
+
+
+def test_an_of_which_row_need_not_be_a_place() -> None:
+    """「うち…」 is part of the region above it, so it neither joins the split nor decides what the
+    table is a split by."""
+    rows = [("うちロシュ向け", *r[1:]) if r[0] == "うちスイス" else r for r in _CHUGAI]
+    r = sn.read_note(_chugai(*rows), _chugai_anchors(), VOCABULARY,
+                     axis_prefix="edinet:", axes=AXES)  # fmt: skip
+    assert {f.member_code.removeprefix("edinet:") for f in r.facts} == {"日本", "海外"}
+
+
+def test_components_by_business_under_no_heading_stay_unread() -> None:
+    """With no heading, only a table of places says what it is a split by."""
+    rows = [(("医薬品", *r[1:]) if r[0] == "日本" else r) for r in _CHUGAI]
+    r = sn.read_note(_chugai(*rows), _chugai_anchors(), VOCABULARY,
+                     axis_prefix="edinet:", axes=AXES)  # fmt: skip
+    assert r.facts == []
+
+
+def test_one_column_a_year_is_not_a_table_of_components() -> None:
+    """A region table under no heading with ONE revenue column a year is left as it is read today:
+    what it states is already its line, and the heading rule decides it."""
+    rows = [(r[0], r[1], "", r[4]) for r in _CHUGAI]
+    r = sn.read_note(_chugai(*rows), _chugai_anchors(), VOCABULARY,
+                     axis_prefix="edinet:", axes=AXES)  # fmt: skip
+    assert r.facts == []
