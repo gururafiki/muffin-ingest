@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 
 from muffin_ingest.facets import segment_note as sn
+from muffin_ingest.facets.segments import SegmentFact
 from tests.unit import edinet_rules
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "edinet"
@@ -145,11 +146,15 @@ def test_a_single_segment_company_s_split_is_its_product_table() -> None:
 
 def test_a_bank_s_gross_profit_is_not_revenue() -> None:
     """MUFG's segment table states 粗利益, a bank's gross operating profit. It is never stored as
-    revenue; only its regional long-lived assets are read."""
+    revenue. Its regional 経常収益, which adds up to `OrdinaryIncomeBNK` (a bank's revenue), is
+    (2026-12-23), beside its regional long-lived assets."""
     r = read("mufg-S100YJQO")
-    assert not [f for f in r.facts if f.metric_code == "revenue"]
-    assert {f.metric_code for f in r.facts} == {"long_lived_assets"}
-    assert r.tables == 11 and r.read == 2
+    assert not [f for f in r.facts if f.metric_code == "revenue" and f.axis != "edinet:地域"]
+    assert {f.metric_code for f in r.facts} == {"revenue", "long_lived_assets"}
+    regions = split(r, "edinet:地域", "revenue", "2026-03-31")
+    assert set(regions) == {"日本", "米国", "欧州・中近東", "アジア・オセアニア", "その他"}
+    assert all(p == 1 for _, p in regions.values())
+    assert r.tables == 11 and r.read == 4
 
 
 @pytest.mark.parametrize(
@@ -1856,6 +1861,28 @@ def test_a_column_named_for_the_consolidated_statement_is_the_total(total: str) 
     assert placed == {"ネットワークサービス及びSI事業": 700e6, "ATM運営事業": 300e6}
 
 
+def test_a_bank_s_services_split_its_ordinary_income() -> None:
+    """ゆうちょ銀行 reports one segment and splits its 経常収益 by service under 「1.サービスごとの
+    情報」, tagged only as `OrdinaryIncomeBNK`. The heading makes it a product table, and the
+    concept its members add up to its revenue: a bank's revenue is its 経常収益."""
+    html = (
+        "<p>1.サービスごとの情報</p><p>(単位:百万円)</p><table>"
+        + _rows(
+            ("", "貸出業務", "有価証券投資業務", "その他", "合計"),
+            ("外部顧客に対する経常収益", "24", "2,282", "546", "2,852"),
+        )
+        + "</table>"
+    )
+    income = sn.Anchor(
+        "jppfs_cor:OrdinaryIncomeBNK", 2_852e6, "2025-04-01", "2026-03-31", None, "JPY"
+    )
+    r = _one(html, income)
+    placed = {f.member_code.removeprefix("edinet:"): f.value
+              for f in r.facts if f.partition_id and f.metric_code == "revenue"}  # fmt: skip
+    assert placed == {"貸出業務": 24e6, "有価証券投資業務": 2_282e6, "その他": 546e6}
+    assert {f.axis for f in r.facts if f.partition_id} == {"edinet:製品及びサービス"}
+
+
 @pytest.mark.parametrize("label", ["外部顧客に対する売上高", "外部顧客向け"])
 def test_segments_beside_an_adjustment_carrying_revenue_add_up_to_revenue_less_it(
     label: str,
@@ -1995,3 +2022,500 @@ def test_a_line_naming_its_metric_is_never_a_country_within_a_region() -> None:
         + "</table>"
     )
     assert _members(_one(html, _revenue(100e6))) == {"A事業": 60e6, "B事業": 40e6}
+
+
+# ── 2026-12-23: a table's anchors are the figures of the period it states ────────────────────
+
+
+@pytest.mark.parametrize(
+    ("before", "end"),
+    [
+        (["当連結会計年度(自", "2025年4月1日", "至", "2026年3月31日", ")"], "2026-03-31"),
+        (["前連結会計年度（自　2021年\uff14月\uff11日　至　2022年\uff13月31日）"], "2022-03-31"),
+        (["当連結会計年度(自 平成29年4月1日 至 平成30年3月31日)"], "2018-03-31"),
+        (["当連結会計年度(自 平成31年4月1日 至 令和元年12月31日)"], "2019-12-31"),
+        (["当連結会計年度(自 2025年1月1日 至 2025年12月31日)", "(単位:百万円)"], "2025-12-31"),
+        (["当連結会計年度(自 2025年4月1日 至 2026年3月31日)", "報告セグメントの概要"], None),
+        (["報告セグメントごとの売上高"], None),
+    ],
+)
+def test_the_date_a_period_line_closes_on(before: list[str], end: str | None) -> None:
+    assert sn._stated_end(before) == end
+
+
+def test_a_table_under_its_period_line_never_matches_another_year() -> None:
+    """E03555's FY2022 segment revenue (71,422 百万円) came within its slack of its FY2021
+    consolidated 経常収益 (71,418): matched, the year's split was dated a year early and lost to the
+    real FY2021 split. Under 「当連結会計年度（自 2021年4月1日 至 2022年3月31日）」 its anchors are
+    the figures of the year ending 2022-03-31, and it reconciles to that year's segment total."""
+    html = (
+        "<p>3 報告セグメントごとの経常収益、利益、資産その他の項目の金額に関する情報</p>"
+        "<p>当連結会計年度（自 2021年\uff14月\uff11日 至 2022年\uff13月31日）</p>"
+        "<p>(単位:百万円)</p><table>"
+        + _rows(
+            ("", "銀行業", "リース業", "信用保証業", "その他", "合計"),
+            ("外部顧客に対する経常収益", "57,295", "11,449", "1,089", "1,589", "71,422"),
+        )
+        + "</table>"
+    )
+    prior_year = sn.Anchor(
+        "jppfs_cor:OrdinaryIncomeBNK", 71_418e6, "2020-04-01", "2021-03-31", None, "JPY"
+    )
+    this_year = sn.Anchor(
+        "jppfs_cor:OrdinaryIncomeBNK", 71_366e6, "2021-04-01", "2022-03-31", None, "JPY"
+    )
+    total = sn.Anchor(
+        "jpcrp_cor:RevenuesFromExternalCustomers", 71_422e6, "2021-04-01", "2022-03-31", None,
+        "JPY",
+    )  # fmt: skip
+    r = sn.read_note(html, [prior_year, this_year], VOCABULARY, axis_prefix="edinet:",
+                     axes=AXES, fallback=[total])  # fmt: skip
+    placed = {(f.member_code.removeprefix("edinet:"), str(f.period_ending))
+              for f in r.facts if f.partition_id and f.metric_code == "revenue"}  # fmt: skip
+    assert placed == {(m, "2022-03-31") for m in ("銀行業", "リース業", "信用保証業", "その他")}
+
+
+def test_a_segment_total_of_another_year_never_places_a_table() -> None:
+    """The fallback is bounded by the stated period too: a segment total the filing tags for the
+    year before, equal to this table's sum by coincidence, must not date the split to that year."""
+    html = (
+        "<p>3 報告セグメントごとの経常収益、利益、資産その他の項目の金額に関する情報</p>"
+        "<p>当連結会計年度（自 2021年4月1日 至 2022年3月31日）</p>"
+        "<p>(単位:百万円)</p><table>"
+        + _rows(
+            ("", "銀行業", "リース業", "信用保証業", "その他", "合計"),
+            ("外部顧客に対する経常収益", "57,295", "11,449", "1,089", "1,589", "71,422"),
+        )
+        + "</table>"
+    )
+    this_year = sn.Anchor(
+        "jppfs_cor:OrdinaryIncomeBNK", 80_000e6, "2021-04-01", "2022-03-31", None, "JPY"
+    )
+    prior_total = sn.Anchor(
+        "jpcrp_cor:RevenuesFromExternalCustomers", 71_422e6, "2020-04-01", "2021-03-31", None,
+        "JPY",
+    )  # fmt: skip
+    r = sn.read_note(html, [this_year], VOCABULARY, axis_prefix="edinet:", axes=AXES,
+                     fallback=[prior_total])  # fmt: skip
+    assert not [f for f in r.facts if f.partition_id]
+
+
+_FUJIFILM = (
+    ("", "前連結会計年度 (百万円)", "当連結会計年度 (百万円)"),
+    ("ヘルスケア", "1,047,754", "1,098,925"),
+    ("エレクトロニクス", "407,607", "456,157"),
+    ("ビジネスイノベーション", "1,198,494", "1,174,800"),
+    ("イメージング", "541,973", "627,087"),
+    ("売上高 計", "3,195,828", "3,356,969"),
+    ("ヘルスケア", "61,279", "53,346"),
+    ("エレクトロニクス", "25,179", "28,209"),
+    ("ビジネスイノベーション", "54,507", "55,406"),
+    ("イメージング", "13,329", "13,366"),
+    ("研究開発費 計", "154,294", "150,327"),
+    ("ヘルスケア", "79,882", "63,637"),
+    ("エレクトロニクス", "75,068", "100,883"),
+    ("ビジネスイノベーション", "74,614", "63,712"),
+    ("イメージング", "139,214", "160,003"),
+    ("営業利益 計", "368,778", "388,235"),
+    ("全社費用等", "△38,623", "△38,025"),
+    ("連結営業利益", "330,155", "350,210"),
+)
+
+
+def test_a_stacked_table_is_read_block_by_block() -> None:
+    """富士フイルム (E00988, FY2025) stacks its metrics: its segments down the rows once per
+    metric, each block closed by 「売上高 計」, 「研究開発費 計」, 「営業利益 計」, and its two
+    years across. Read as one line per column, revenue's members sat beside 「売上高計」 and
+    「研究開発費計」 as members of their own, and the table placed nothing."""
+    html = (
+        "<p>(1) 事業セグメント</p><p>a. セグメント損益</p><table>" + _rows(*_FUJIFILM) + "</table>"
+    )
+    anchors = [
+        sn.Anchor("x:NetSales", 3_356_969e6, "2025-04-01", "2026-03-31", None, "JPY"),
+        sn.Anchor("x:NetSales", 3_195_828e6, "2024-04-01", "2025-03-31", None, "JPY"),
+    ]
+    r = sn.read_note(html, anchors, VOCABULARY, axis_prefix="edinet:", axes=AXES)
+    placed = {
+        (f.member_code.removeprefix("edinet:"), str(f.period_ending), f.value)
+        for f in r.facts if f.partition_id and f.metric_code == "revenue"
+    }  # fmt: skip
+    assert placed == {
+        ("ヘルスケア", "2026-03-31", 1_098_925e6),
+        ("エレクトロニクス", "2026-03-31", 456_157e6),
+        ("ビジネスイノベーション", "2026-03-31", 1_174_800e6),
+        ("イメージング", "2026-03-31", 627_087e6),
+        ("ヘルスケア", "2025-03-31", 1_047_754e6),
+        ("エレクトロニクス", "2025-03-31", 407_607e6),
+        ("ビジネスイノベーション", "2025-03-31", 1_198_494e6),
+        ("イメージング", "2025-03-31", 541_973e6),
+    }
+    # Each block's metric is its own: operating profit is kept, the segments' figures standing.
+    profit = {
+        (f.member_code.removeprefix("edinet:"), f.value)
+        for f in r.facts
+        if f.metric_code == "operating_income" and str(f.period_ending) == "2026-03-31"
+    }  # fmt: skip
+    assert ("ヘルスケア", 63_637e6) in profit
+
+
+def test_regions_closed_by_their_own_subtotals_are_no_stack() -> None:
+    """Two closing rows over DIFFERENT members are subtotals of regions, not a stack: the table
+    is read as it always was."""
+    rows = (
+        ("", "当連結会計年度"),
+        ("中国", "300"),
+        ("韓国", "200"),
+        ("アジア計", "500"),
+        ("ドイツ", "250"),
+        ("フランス", "150"),
+        ("欧州計", "400"),
+    )
+    table = sn.tables("<table>" + _rows(*rows) + "</table>")[0]
+    split = [(([r[0]] if r[0] else []), [(1, float(r[1]))]) for r in rows[1:]]
+    assert sn._stacked(split, [r[0] for r in rows[1:]], VOCABULARY) is None
+    assert table.rows
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        # One closing row is a subtotal of the rows above it, never a stack.
+        (("中国", "300"), ("韓国", "200"), ("アジア計", "500"), ("ドイツ", "250")),
+        # A subtotal closes nothing, even over the same members twice.
+        (
+            ("A事業", "1"),
+            ("B事業", "2"),
+            ("小計", "3"),
+            ("A事業", "4"),
+            ("B事業", "5"),
+            ("小計", "9"),
+        ),
+    ],
+)
+def test_a_table_is_no_stack_without_two_metric_closing_rows(
+    rows: tuple[tuple[str, str], ...],
+) -> None:
+    split = [([name], [(1, float(value))]) for name, value in rows]
+    assert sn._stacked(split, [name for name, _ in rows], VOCABULARY) is None
+
+
+_FUJIFILM_2019 = (
+    ("", "前連結会計年度 (百万円)", "当連結会計年度 (百万円)"),
+    ("イメージング ソリューション", "", ""),
+    ("外部顧客に対するもの", "382,961", "386,914"),
+    ("セグメント間取引", "2,315", "2,160"),
+    ("計", "385,276", "389,074"),
+    ("ヘルスケア\uff06マテリアルズ ソリューション", "", ""),
+    ("外部顧客に対するもの", "1,002,602", "1,038,966"),
+    ("セグメント間取引", "940", "1,559"),
+    ("計", "1,003,542", "1,040,525"),
+    ("ドキュメント ソリューション", "", ""),
+    ("外部顧客に対するもの", "1,047,802", "1,005,609"),
+    ("セグメント間取引", "7,824", "9,177"),
+    ("計", "1,055,626", "1,014,786"),
+    ("セグメント間取引消去", "△11,079", "△12,896"),
+    ("連結合計", "2,433,365", "2,431,489"),
+)
+
+
+def test_a_table_grouped_by_segment_is_read_across_its_groups() -> None:
+    """富士フイルム (E00988, FY2018) sets each segment as a row with no figure, and under each the
+    same three rows. Its external revenue is the 「外部顧客に対するもの」 of every group."""
+    html = "<p>(1) 事業セグメント</p><p>a. 売上高</p><table>"
+    html += _rows(*_FUJIFILM_2019) + "</table>"
+    anchors = [
+        sn.Anchor("x:NetSales", 2_431_489e6, "2018-04-01", "2019-03-31", None, "JPY"),
+        sn.Anchor("x:NetSales", 2_433_365e6, "2017-04-01", "2018-03-31", None, "JPY"),
+    ]
+    r = sn.read_note(html, anchors, VOCABULARY, axis_prefix="edinet:", axes=AXES)
+    placed = {
+        (f.member_code.removeprefix("edinet:"), str(f.period_ending), f.value)
+        for f in r.facts if f.partition_id and f.metric_code == "revenue"
+    }  # fmt: skip
+    assert placed == {
+        ("イメージングソリューション", "2019-03-31", 386_914e6),
+        ("ヘルスケア&マテリアルズソリューション", "2019-03-31", 1_038_966e6),
+        ("ドキュメントソリューション", "2019-03-31", 1_005_609e6),
+        ("イメージングソリューション", "2018-03-31", 382_961e6),
+        ("ヘルスケア&マテリアルズソリューション", "2018-03-31", 1_002_602e6),
+        ("ドキュメントソリューション", "2018-03-31", 1_047_802e6),
+    }
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        # Regions whose groups hold different rows are a geography table, not a grouping.
+        (("日本", ""), ("東京", "1"), ("大阪", "2"), ("米州", ""), ("米国", "3"), ("カナダ", "4")),
+        # A figure-less row naming a metric is a section label, not a group.
+        (
+            ("営業利益：", ""),
+            ("A事業", "1"),
+            ("B事業", "2"),
+            ("C事業", ""),
+            ("A事業", "3"),
+            ("B事業", "4"),
+        ),
+        # One row under each group is a list, not a grouping.
+        (
+            ("A事業", ""),
+            ("外部顧客に対するもの", "1"),
+            ("B事業", ""),
+            ("外部顧客に対するもの", "2"),
+        ),
+        # One group is a section, not a grouping.
+        (("A事業", ""), ("外部顧客に対するもの", "1"), ("計", "1")),
+    ],
+)
+def test_a_table_is_no_grouping_without_the_same_rows_under_every_group(
+    rows: tuple[tuple[str, str], ...],
+) -> None:
+    split = [([name], [(1, float(value))] if value else []) for name, value in rows]
+    assert sn._grouped((), split, [name for name, _ in rows], VOCABULARY) is None
+
+
+@pytest.mark.parametrize(
+    "heading", ["【オペレーティング・セグメント情報】", "(1) オペレーティングセグメント"]
+)
+def test_an_operating_segment_heading_names_the_business_kind(heading: str) -> None:
+    """Omron writes the middle dot; 富士フイルム's reports to FY2022 do not, and their business
+    tables had no kind and were never read (2026-12-23)."""
+    assert sn._kind([heading], VOCABULARY) == "business"
+
+
+def test_a_grouped_table_dates_an_unmatched_line_by_its_own_column() -> None:
+    """Each group's operating profit matches no tagged figure (the company's adds its corporate
+    costs); two years stand side by side, so it is dated by the revenue of its own column."""
+    html = (
+        "<p>(1) 事業セグメント</p><table>"
+        + _rows(
+            ("", "前連結会計年度", "当連結会計年度"),
+            ("A事業", "", ""),
+            ("外部顧客への売上高", "600", "700"),
+            ("営業利益", "60", "75"),
+            ("B事業", "", ""),
+            ("外部顧客への売上高", "400", "500"),
+            ("営業利益", "30", "45"),
+        )
+        + "</table>"
+    )
+    anchors = [
+        sn.Anchor("x:NetSales", 1_200e6, "2025-04-01", "2026-03-31", None, "JPY"),
+        sn.Anchor("x:NetSales", 1_000e6, "2024-04-01", "2025-03-31", None, "JPY"),
+    ]
+    r = sn.read_note(html, anchors, VOCABULARY, axis_prefix="edinet:", axes=AXES,
+                     default_scale=1e6)  # fmt: skip
+    profit = {
+        (f.member_code.removeprefix("edinet:"), str(f.period_ending), f.value)
+        for f in r.facts if f.metric_code == "operating_income"
+    }  # fmt: skip
+    assert profit == {
+        ("A事業", "2026-03-31", 75e6), ("B事業", "2026-03-31", 45e6),
+        ("A事業", "2025-03-31", 60e6), ("B事業", "2025-03-31", 30e6),
+    }  # fmt: skip
+
+
+def test_a_coincidence_of_another_year_still_dates_by_the_table_s_period() -> None:
+    """The bound covers figures tagged with a metric's own concept only. E00066's capex line
+    (¥2,739 m) adds up to its other current assets a year later and to nothing of its own year;
+    it is placed in the year its table states, its value standing, as before the bound. Bounding
+    every anchor unplaced 1,453 such figures in 289 reports (2026-12-23 gate)."""
+    html = (
+        "<p>3 報告セグメントごとの売上高、利益又は損失、資産その他の項目の金額に関する情報</p>"
+        "<p>当連結会計年度（自 2022年4月1日 至 2023年3月31日）</p><p>(単位:百万円)</p><table>"
+        + _rows(
+            ("", "建設事業", "製造販売事業", "合計"),
+            ("外部顧客への売上高", "100,000", "18,720", "118,720"),
+            ("有形固定資産及び無形固定資産の増加額", "1,144", "1,595", "2,739"),
+        )
+        + "</table>"
+    )
+    anchors = [
+        sn.Anchor("x:NetSales", 118_720e6, "2022-04-01", "2023-03-31", None, "JPY"),
+        sn.Anchor("x:OtherCA", 2_739e6, None, None, "2024-03-31", "JPY"),
+    ]
+    r = sn.read_note(html, anchors, VOCABULARY, axis_prefix="edinet:", axes=AXES)
+    capex = {
+        (f.member_code.removeprefix("edinet:"), str(f.period_ending), bool(f.partition_id))
+        for f in r.facts if f.metric_code == "capital_expenditure"
+    }  # fmt: skip
+    assert capex == {("建設事業", "2023-03-31", True), ("製造販売事業", "2023-03-31", True)}
+
+
+def test_a_table_takes_the_period_its_line_states_over_a_misdated_tag() -> None:
+    """E00566's FY2016 report dates its prior year 2014-04-01..2015-03-31 in its XBRL, and
+    「自平成27年4月1日 至平成28年3月31日」 above the table; the figures equal the misdated tags.
+    The revenue tag dates a table and is of another period, so it anchors nothing; operating
+    profit equals its own misdated tag and is dated by the period line."""
+    html = (
+        "<p>3.報告セグメントごとの売上高、利益又は損失、資産、負債その他の項目の金額に関する情報</p>"
+        "<p>前事業年度(自平成27年4月1日 至平成28年3月31日)</p><p>(単位:千円)</p><table>"
+        + _rows(
+            ("", "繊維事業", "環境事業", "合計"),
+            ("外部顧客への売上高", "401,612", "545", "402,157"),
+            ("セグメント利益", "9,034", "△2,527", "6,507"),
+        )
+        + "</table>"
+    )
+    anchors = [
+        sn.Anchor("x:NetSales", 402_157e3, "2014-04-01", "2015-03-31", None, "JPY"),
+        sn.Anchor("x:OperatingIncome", 6_507e3, "2014-04-01", "2015-03-31", None, "JPY"),
+    ]
+    r = sn.read_note(html, anchors, VOCABULARY, axis_prefix="edinet:", axes=AXES)
+    assert r.facts
+    assert {(str(f.period_start), str(f.period_ending)) for f in r.facts} == {
+        ("2015-04-01", "2016-03-31")
+    }
+
+
+def _segment_revenue(period_line: str, unit: str = "百万円") -> str:
+    return (
+        "<p>3.報告セグメントごとの売上高、利益又は損失、資産その他の項目の金額に関する情報</p>"
+        f"<p>{period_line}</p><p>(単位:{unit})</p><table>"
+        + _rows(
+            ("", "A事業", "B事業", "合計"),
+            ("外部顧客への売上高", "600", "400", "1,000"),
+        )
+        + "</table>"
+    )
+
+
+def test_a_period_line_that_is_no_year_is_not_read() -> None:
+    """E31446 prints its prior year 「自 2020年4月1日 至 2022年3月31日」, two years, while its tags
+    sit at 2021-03-31; read as stated, the bound dropped its whole prior-year table."""
+    html = _segment_revenue("前連結会計年度(自 2020年4月1日 至 2022年3月31日)")
+    anchors = [sn.Anchor("x:NetSales", 1_000e6, "2020-04-01", "2021-03-31", None, "JPY")]
+    r = sn.read_note(html, anchors, VOCABULARY, axis_prefix="edinet:", axes=AXES)
+    placed = {str(f.period_ending) for f in r.facts if f.partition_id}
+    assert placed == {"2021-03-31"}
+
+
+def test_an_end_a_few_days_off_the_tagged_one_is_the_tagged_one() -> None:
+    """E01165 prints 「至 平成28年2月28日」 over a year its tags close on 2016-02-29."""
+    html = _segment_revenue("前連結会計年度(自 平成27年3月1日 至 平成28年2月28日)")
+    anchors = [sn.Anchor("x:NetSales", 1_000e6, "2015-03-01", "2016-02-29", None, "JPY")]
+    r = sn.read_note(html, anchors, VOCABULARY, axis_prefix="edinet:", axes=AXES)
+    placed = {str(f.period_ending) for f in r.facts if f.partition_id}
+    assert placed == {"2016-02-29"}
+
+
+def test_a_bank_s_segment_totals_still_place_the_lines_revenue_does_not() -> None:
+    """E03652 (a regional bank) adds its segments' 経常収益 up to its consolidated 経常収益, so the
+    first pass places revenue; its segment profit adds up to the segment total it tags (15,300)
+    and not to the consolidated ordinary profit (14,513), and was unplaced until the segment
+    totals were read again beside the consolidated figures."""
+    html = (
+        "<p>3.報告セグメントごとの経常収益、利益又は損失、資産その他の項目の金額に関する情報</p>"
+        "<p>当連結会計年度(自 2023年4月1日 至 2024年3月31日)</p><p>(単位:百万円)</p><table>"
+        + _rows(
+            ("", "銀行業", "リース業", "合計"),
+            ("外部顧客に対する経常収益", "90,000", "11,276", "101,276"),
+            ("セグメント利益", "14,000", "1,300", "15,300"),
+        )
+        + "</table>"
+    )
+    anchors = [
+        sn.Anchor("x:OrdinaryIncomeBNK", 101_276e6, "2023-04-01", "2024-03-31", None, "JPY"),
+        sn.Anchor("x:OrdinaryIncome", 14_513e6, "2023-04-01", "2024-03-31", None, "JPY"),
+    ]
+    totals = [
+        sn.Anchor("x:RevenuesFromExternalCustomers", 101_276e6, "2023-04-01", "2024-03-31", None,
+                  "JPY"),
+        sn.Anchor("x:OrdinaryIncome", 15_300e6, "2023-04-01", "2024-03-31", None, "JPY"),
+    ]  # fmt: skip
+    r = sn.read_note(html, anchors, VOCABULARY, axis_prefix="edinet:", axes=AXES, fallback=totals)
+    placed = {(f.metric_code, f.member_code.removeprefix("edinet:")) for f in r.facts
+              if f.partition_id}  # fmt: skip
+    assert placed == {
+        ("revenue", "銀行業"), ("revenue", "リース業"),
+        ("operating_income", "銀行業"), ("operating_income", "リース業"),
+    }  # fmt: skip
+
+
+def test_a_second_reading_is_kept_only_where_it_places_more_and_drops_nothing() -> None:
+    def fact(member: str, value: float, partition: int = 1) -> SegmentFact:
+        return SegmentFact(
+            axis="edinet:報告セグメント", member_code=f"edinet:{member}", metric_code="revenue",
+            period_type="annual", period_start="2023-04-01", period_ending="2024-03-31",
+            value=value, currency="JPY", parent_axis=None, parent_member=None,
+            reconciled_to=None, partition_id=partition,
+        )  # fmt: skip
+
+    first = [fact("A", 1.0), fact("B", 2.0)]
+    assert sn._extends(first, [*first, fact("C", 3.0)])
+    assert not sn._extends(first, list(first))
+    assert not sn._extends(first, [fact("A", 1.0), fact("C", 3.0)])  # B dropped
+    assert not sn._extends(first, [fact("A", 1.0), fact("B", 2.5), fact("C", 3.0)])  # B changed
+    assert not sn._extends(first, [*first, fact("C", 3.0, partition=0)])  # kept, not placed
+
+
+def test_a_mistyped_start_takes_the_one_the_filing_tags() -> None:
+    """E31167 (FY2020) prints 「自2019年3月31日 至2020年3月31日」 over tags from 2019-04-01. Kept as
+    typed, the year's own revenue and its other lines started on two days, so a line matching no
+    tag had no one period to be dated by, and the segments' profit was dropped."""
+    html = (
+        "<p>3 報告セグメントごとの売上高、利益又は損失、資産その他の項目の金額に関する情報</p>"
+        "<p>前連結会計年度(自2019年3月31日 至2020年3月31日)</p><p>(単位:百万円)</p><table>"
+        + _rows(
+            ("", "電子デバイス事業", "ネットワーク事業", "合計"),
+            ("外部顧客への売上高", "459,972", "61,220", "521,192"),
+            ("セグメント利益", "6,996", "7,224", "14,220"),
+            ("減価償却費", "1,127", "849", "1,976"),
+        )
+        + "</table>"
+    )
+    anchors = [
+        sn.Anchor("x:NetSales", 521_192e6, "2019-04-01", "2020-03-31", None, "JPY"),
+        sn.Anchor("x:DepreciationOpeCF", 1_976e6, "2019-04-01", "2020-03-31", None, "JPY"),
+    ]
+    r = sn.read_note(html, anchors, VOCABULARY, axis_prefix="edinet:", axes=AXES)
+    assert {(str(f.period_start), str(f.period_ending)) for f in r.facts} == {
+        ("2019-04-01", "2020-03-31")
+    }
+    assert {f.value for f in r.facts if f.metric_code == "operating_income"} == {6_996e6, 7_224e6}
+
+
+def test_a_segment_total_never_takes_a_split_a_consolidated_figure_places() -> None:
+    """Sansan (E34960, FY2024) states its adjusted segment profit in the segment table, which adds
+    up to the segment total it tags, and beneath the reconciliation its GAAP operating profit by
+    segment, which adds up to the company's. Placed as the first table was read, the adjusted
+    profit took the year's split and the GAAP one was dropped with its figures."""
+    html = (
+        "<p>3.報告セグメントごとの売上高、利益または損失、資産その他の項目の金額に関する情報</p>"
+        "<p>前連結会計年度(自 2023年6月1日 至 2024年5月31日)</p><p>(単位:百万円)</p><table>"
+        + _rows(
+            ("", "Sansan/Bill One事業", "Eight事業", "その他", "合計"),
+            ("外部顧客への売上高", "29,938", "3,542", "397", "33,878"),
+            ("セグメント利益または損失(△)", "2,250", "△461", "△79", "1,709"),
+        )
+        + "</table><p>(単位:百万円)</p><table>"
+        + _rows(
+            ("", "Sansan/Bill One事業", "Eight事業", "その他", "連結損益計算書計上額"),
+            ("営業利益または損失(△)", "1,980", "△524", "△118", "1,337"),
+        )
+        + "</table>"
+    )
+    year = ("2023-06-01", "2024-05-31", None, "JPY")
+    anchors = [
+        sn.Anchor("x:NetSales", 33_878e6, *year),
+        sn.Anchor("x:OperatingIncome", 1_337e6, *year),
+    ]
+    total = sn.Anchor("x:OperatingIncome", 1_709e6, *year)
+
+    def profit(anchors: list[sn.Anchor]) -> set[tuple[float, bool]]:
+        r = sn.read_note(
+            html, anchors, VOCABULARY, axis_prefix="edinet:", axes=AXES, fallback=[total]
+        )
+        out = [
+            (f.value, bool(f.partition_id)) for f in r.facts if f.metric_code == "operating_income"
+        ]
+        assert len(out) == len(set(out))
+        return set(out)
+
+    gaap, adjusted = (1_980e6, -524e6, -118e6), (2_250e6, -461e6, -79e6)
+    assert profit(anchors) == {(v, True) for v in gaap} | {(v, False) for v in adjusted}
+    # Where no table reconciles to the company's own figure, the segment total places the split.
+    # Its figures are the ones the table kept unplaced, so none is there twice.
+    alone = profit(anchors[:1])
+    assert {(v, True) for v in adjusted} <= alone
+    assert not {(v, False) for v in adjusted} & alone

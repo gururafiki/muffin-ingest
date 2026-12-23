@@ -36,6 +36,7 @@ import re
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import date
 from html.parser import HTMLParser
 
 from muffin_ingest.facets.segments import SegmentFact, assign_partitions, period_type_for
@@ -101,6 +102,21 @@ STOCKS = frozenset({"total_assets", "long_lived_assets"})
 #: A segment's revenue with its sales to the other segments added: the second revenue line a table
 #: prints beside its external revenue (the user's decision of 2026-12-13, `_total_of`).
 REVENUE_INCLUDING_INTERSEGMENT = "revenue_including_intersegment"
+
+
+def _figure(f: SegmentFact) -> tuple[str, str, str, str, float]:
+    """A figure by what it is and what it says, placed or not."""
+    return (f.axis, f.member_code, f.metric_code, str(f.period_ending), f.value)
+
+
+def _placed(facts: Sequence[SegmentFact]) -> set[tuple[str, str, str, str, float]]:
+    """Each placed figure (`_figure`)."""
+    return {_figure(f) for f in facts if f.partition_id}
+
+
+def _extends(first: Sequence[SegmentFact], second: Sequence[SegmentFact]) -> bool:
+    """Whether `second` places every figure `first` places, and more."""
+    return _placed(first) < _placed(second)
 
 
 def _learns(facts: Sequence[SegmentFact]) -> bool:
@@ -424,6 +440,85 @@ def _year_half(before: Sequence[str]) -> str | None:
     return found[-1].group(1)
 
 
+#: The date a period line closes on, its era named or not: 「当連結会計年度(自 2021年4月1日 至
+#: 2022年3月31日)」, 「(自 平成29年4月1日 至 平成30年3月31日)」. Read after NFKC.
+_JA_DATE = r"(令和|平成|昭和)?\s*(元|\d{1,4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日"
+_PERIOD_LINE = re.compile(
+    rf"(?:前|当)(?:連結)?(?:会計|事業)年度\s*\(\s*自\s*(?:{_JA_DATE})?[^至]{{0,24}}?至\s*{_JA_DATE}\s*\)"
+)
+_AFTER_PERIOD_LINE = re.compile(r"\s*(?:\(\s*単位\s*:[^)]*\))?\s*")
+_ERA_START = {"令和": 2018, "平成": 1988, "昭和": 1925}
+
+
+def _iso(era: str | None, year: str | None, month: str | None, day: str | None) -> str | None:
+    """A Japanese date's parts as `YYYY-MM-DD`: an era year, or a Western one."""
+    if year is None or month is None or day is None:
+        return None
+    number = 1 if year == "元" else int(year)
+    if era is not None:
+        number += _ERA_START[era]
+    elif number < 1900:
+        return None
+    try:
+        return date(number, int(month), int(day)).isoformat()
+    except ValueError:
+        return None
+
+
+def _stated_period(before: Sequence[str]) -> tuple[str | None, str] | None:
+    """The period the line right above a table states, `(start, end)` as `YYYY-MM-DD` (the start
+    None where it is not a date), or None when the lines before it do not end with one."""
+    text = unicodedata.normalize("NFKC", "".join(before[-8:]))
+    found = list(_PERIOD_LINE.finditer(text))
+    if not found or not _AFTER_PERIOD_LINE.fullmatch(text[found[-1].end() :]):
+        return None
+    parts = found[-1].groups()
+    end = _iso(*parts[4:])
+    return None if end is None else (_iso(*parts[:4]), end)
+
+
+def _stated_end(before: Sequence[str]) -> str | None:
+    """The date the period line right above a table closes on (`_stated_period`)."""
+    stated = _stated_period(before)
+    return None if stated is None else stated[1]
+
+
+#: A stated day this many days off the nearest one the filing tags is that day.
+_PERIOD_SLACK_DAYS = 3
+
+
+def _trusted_period(
+    stated: tuple[str | None, str], anchors: Sequence[Anchor], vocabulary: NoteVocabulary
+) -> tuple[str | None, str] | None:
+    """The period line's period as the filing's own figures allow it, or None where it is no
+    fiscal year. A line is a filer's typing, and so are its tags; each catches the other's slips:
+    - E31446 prints its prior year 「自 2020年4月1日 至 2022年3月31日」, two years, while its tags
+      sit at 2021-03-31: a period line that is no year is not read;
+    - E01165 prints 「至 平成28年2月28日」 above one table and 「2月29日」 above the next, over tags
+      at 2016-02-29: an end a few days off the one the filing tags is that one;
+    - E31167 prints 「自2019年3月31日」 over tags from 2019-04-01: so is a start. Two starts in one
+      table left a line matching no tag undated, and its segments' profit was dropped;
+    - E00566 tags its prior year 2014-04-01..2015-03-31 beneath 「自平成27年4月1日
+      至平成28年3月31日」 and nothing near 2016-03-31: the line stands (2026-12-23 gate)."""
+    start, end = stated
+    if start is None or period_type_for(start, end) != "annual":
+        return None
+    own = [a for a in anchors if _metric("", [a], vocabulary)]
+    end = _snapped(end, {t for a in own if (t := a.end or a.instant)})
+    return _snapped(start, {a.start for a in own if a.start and a.end == end}), end
+
+
+def _snapped(stated: str, tagged: set[str]) -> str:
+    """A stated day as the filing tags it: itself where it is tagged or nothing tagged is near,
+    else the nearest tagged day within `_PERIOD_SLACK_DAYS`."""
+
+    def off(day: str) -> int:
+        return abs((date.fromisoformat(day) - date.fromisoformat(stated)).days)
+
+    nearest = min(sorted(tagged), key=off, default=stated)
+    return nearest if off(nearest) <= _PERIOD_SLACK_DAYS else stated
+
+
 def _member_text(label: str, spaced: bool) -> str:
     """A label as a member's name, or "" when it is no member.
 
@@ -633,6 +728,9 @@ class Line:
     #: Each adjustment column or row under its own name (調整額, 消去, `Eliminations`), kept as a
     #: figure: `adjustment` is their sum, used only to offer a derived total.
     adjustments: list[tuple[str, float]] = field(default_factory=list)
+    #: The column a STACKED table's line was read down (`_stacked`), which states one period of
+    #: its own; None for every other line.
+    column: int | None = None
 
 
 #: A printed table is bounded, as everything the app renders is: nothing a note legitimately
@@ -1335,14 +1433,18 @@ def _lines(table: Table, vocabulary: NoteVocabulary) -> tuple[list[Line], list[L
                  adjustments=_merged(adjustments))
         )  # fmt: skip
 
-    by_row: list[Line] = []
-    numeric_columns = sorted({c for _, values in split_rows for c, _ in values})
-    for c in numeric_columns:
-        members = []
-        adjustments = []
-        total = None
-        for i, (_, values) in enumerate(split_rows):
-            cell = dict(values).get(c)
+    def down(
+        c: int,
+        indexes: Sequence[int],
+        label: str,
+        total: float | None = None,
+        stacked: bool = False,
+    ) -> Line:
+        """The line of column `c` over the rows `indexes`."""
+        members: list[tuple[str, float]] = []
+        adjustments: list[tuple[str, float]] = []
+        for i in indexes:
+            cell = dict(split_rows[i][1]).get(c)
             if cell is None:
                 continue
             name, role = row_label(i)
@@ -1354,11 +1456,131 @@ def _lines(table: Table, vocabulary: NoteVocabulary) -> tuple[list[Line], list[L
                 continue
             else:
                 members.append((_member_text(name, spaced), cell))
-        by_row.append(Line(label=headers[c] if c < len(headers) else "", members=_merged(members),
-                           total=total, adjustment=_adjustment(adjustments),
-                           periods=_side_by_side(members),
-                           adjustments=_merged(adjustments)))  # fmt: skip
+        return Line(label=label, members=_merged(members), total=total,
+                    adjustment=_adjustment(adjustments), periods=_side_by_side(members),
+                    adjustments=_merged(adjustments), column=c if stacked else None)  # fmt: skip
+
+    numeric_columns = sorted({c for _, values in split_rows for c, _ in values})
+    blocks = None if spaced else _stacked(split_rows, row_names, vocabulary)
+    if blocks is not None:
+        # A STACKED TABLE IS READ BLOCK BY BLOCK, each closed by the row naming its metric.
+        by_row = [
+            down(c, members, label, dict(split_rows[closer][1]).get(c), stacked=True)
+            for c in numeric_columns
+            for label, members, closer in blocks
+        ]
+        return by_column, by_row
+    grouped = None if spaced else _grouped(rows[:head], split_rows, row_names, vocabulary)
+    if grouped is not None:
+        # A TABLE GROUPED BY SEGMENT IS READ ACROSS ITS GROUPS: each repeated row is a line whose
+        # members are the groups.
+        labels, groups = grouped
+        by_row = []
+        for c in numeric_columns:
+            for j, label in enumerate(labels):
+                members = [
+                    (_member_text(name, False), figure)
+                    for name, rows_of in groups
+                    if (figure := dict(split_rows[rows_of[j]][1]).get(c)) is not None
+                ]
+                by_row.append(
+                    Line(label=label, members=_merged(members), total=None,
+                         periods=_side_by_side(members), column=c)
+                )  # fmt: skip
+        return by_column, by_row
+    rows_all = range(len(split_rows))
+    by_row = [down(c, rows_all, headers[c] if c < len(headers) else "") for c in numeric_columns]
     return by_column, by_row
+
+
+def _grouped(
+    header: Sequence[Sequence[str]],
+    split_rows: Sequence[tuple[list[str], list[tuple[int, float]]]],
+    names: Sequence[str],
+    vocabulary: NoteVocabulary,
+) -> tuple[list[str], list[tuple[str, list[int]]]] | None:
+    """A TABLE GROUPED BY SEGMENT, in Japan: the rows repeated under every group, and each group
+    (its name, the rows of those labels under it), or None for any other table.
+
+    富士フイルム's reports to FY2020 set each segment as a row with no figure, and under every one
+    the same rows: 「外部顧客に対するもの」, 「セグメント間取引」, 「計」. Read as one line per
+    column, the three segments' rows were members of one line under names repeated three times,
+    and only its regions were read (2026-12-23). The segments are the members and each repeated
+    row a line.
+
+    Every figure-less row must name a group (a section label such as 「営業利益：」 names a
+    metric, not a segment), there must be two groups or more, and each must open with the first
+    group's labels, two or more and in the same order; only the last may carry rows after them
+    (セグメント間取引消去, 連結合計), which are none of it. The first group's row holds no figure,
+    so it is the header's last row: a label alone in its first cell."""
+    groups: list[tuple[str, list[tuple[str, int]]]] = []
+    last = [clean(cell) for cell in header[-1]] if header else []
+    if last and last[0] and not any(last[1:]):
+        if _role(last[0], vocabulary) is not None or not _member_text(last[0], False):
+            return None
+        groups.append((member_name(last[0]), []))
+    for i, (parts, values) in enumerate(split_rows):
+        if not values:
+            if not parts:
+                continue
+            if _role(names[i], vocabulary) is not None or not _member_text(names[i], False):
+                return None
+            groups.append((names[i], []))
+        elif groups:
+            groups[-1][1].append((member_name(names[i]), i))
+    if len(groups) < 2:
+        return None
+    labels = [label for label, _ in groups[0][1]]
+    if len(labels) < 2 or len(set(labels)) < len(labels):
+        return None
+    for n, (_, rows_of) in enumerate(groups):
+        mine = [label for label, _ in rows_of]
+        if mine[: len(labels)] != labels or (n < len(groups) - 1 and len(mine) != len(labels)):
+            return None
+    return labels, [(name, [i for _, i in rows_of]) for name, rows_of in groups]
+
+
+#: The row closing a block of a stacked table: 「売上高 計」, 「研究開発費 計」 (names are compared
+#: without spaces, `member_name`).
+_BLOCK_TOTAL = re.compile(r"^(?P<metric>.+?)計$")
+
+
+def _stacked(
+    split_rows: Sequence[tuple[list[str], list[tuple[int, float]]]],
+    names: Sequence[str],
+    vocabulary: NoteVocabulary,
+) -> list[tuple[str, list[int], int]] | None:
+    """A TABLE STACKING ITS METRICS, in Japan: the blocks (metric name, member rows, closing row),
+    or None for any other table. 富士フイルム sets its four segments down the rows four times,
+    each block closed by a row naming the metric (「売上高 計」, 「研究開発費 計」, 「その他費用
+    計」, 「営業利益 計」), and its two years across. Read as one line per column, its revenue
+    members were the segments' first figures beside 「売上高計」 and 「研究開発費計」 as members of
+    their own, and nothing added up (2026-12-23).
+
+    A table is stacked only when it holds two such closing rows over the SAME members, so a table
+    of regions closed by 「アジア計」 and 「欧州計」 is not one; rows after the last block are none
+    of it (全社費用等, 連結営業利益)."""
+    blocks: list[tuple[str, list[int], int]] = []
+    start = 0
+    for i, (_, values) in enumerate(split_rows):
+        found = _BLOCK_TOTAL.match(member_name(names[i])) if values else None
+        if found is None or _role(names[i], vocabulary) in STRUCTURAL:
+            continue
+        members = [
+            j for j in range(start, i)
+            if split_rows[j][1] and _role(names[j], vocabulary) is None
+            and _member_text(names[j], False)
+        ]  # fmt: skip
+        blocks.append((found.group("metric"), members, i))
+        start = i + 1
+    if len(blocks) < 2:
+        return None
+    first = [member_name(names[j]) for j in blocks[0][1]]
+    if len(first) < 2 or any(
+        sorted(member_name(names[j]) for j in members) != sorted(first) for _, members, _ in blocks
+    ):
+        return None
+    return blocks
 
 
 def _sections_closed(
@@ -1540,6 +1762,7 @@ def read_note(
     scale: float | None = default_scale
     placed: set[tuple[str, str, str, str]] = set()
     later: list[tuple[Table, str, float | None, str | None, int]] = []
+    held: list[list[SegmentFact]] = []
 
     def attempt_one(
         table: Table,
@@ -1552,6 +1775,26 @@ def read_note(
     ) -> tuple[list[SegmentFact], bool]:
         """The table's facts, and whether a geography reading was refused for no place."""
         refused = False
+        bounded, bounded_fallback = anchors, fallback
+        stated = None if vocabulary.spaced else _stated_period(table.before)
+        if stated is not None:
+            stated = _trusted_period(stated, [*anchors, *fallback], vocabulary)
+        if stated is not None:
+            # A TABLE UNDER ITS OWN PERIOD LINE STATES THAT PERIOD, in Japan. Any figure the filing
+            # tags is an anchor, so a line could add up to ANOTHER year's: E03555's FY2022 segment
+            # revenue (71,422 百万円) came within its slack of its FY2021 consolidated 経常収益
+            # (71,418), under 「当連結会計年度（自 2021年4月1日 至 2022年3月31日）」, and the
+            # year's split was dated a year early (2026-12-23 gate). A figure tagged with a
+            # metric's own concept dates a table, so only that period's are anchors. A coincidence
+            # of value stays one (`_read_lines`): bounding every anchor unplaced 1,453 segment
+            # figures in 289 reports that the table's own period had placed (the gate, same day).
+            stated_end = stated[1]
+
+            def of_period(a: Anchor) -> bool:
+                return (a.end or a.instant) == stated_end or _metric("", [a], vocabulary) is None
+
+            bounded = [a for a in anchors if of_period(a)]
+            bounded_fallback = [a for a in fallback if of_period(a)]
         if scale is not None:
             # THE DERIVED FIGURE IS THE LAST RESORT (Japan): a table is read first as it was before
             # the reader derived revenue less an adjustment column. E00024 (FY2023) placed its
@@ -1563,10 +1806,11 @@ def read_note(
                 if vocabulary.derives_revenue_less_adjustments
                 else vocabulary
             )
-            facts, refused = _read_table(table, anchors, plain, scale, table_kind, hint,
+            facts, refused = _read_table(table, bounded, plain, scale, table_kind, hint,
                                          axis=axes[table_kind], prefix=axis_prefix,
-                                         by_tag=by_tag, other=other)  # fmt: skip
-            if fallback and not _learns(facts):
+                                         by_tag=by_tag, other=other,
+                                         table_period=stated)  # fmt: skip
+            if bounded_fallback and not _learns(facts):
                 # A SPLIT THAT ADDS UP TO THE FILING'S OWN SEGMENT TOTAL, where no consolidated
                 # figure matches it: a bank's gross profit by business group (SMFG, Resona), or
                 # segment revenue stated apart from items outside the segments (Musashino Bank).
@@ -1574,23 +1818,43 @@ def read_note(
                 # that places revenue reads the same; and with the consolidated anchors still in,
                 # so Musashino's depreciation keeps the consolidated figure it matched.
                 again, refused_again = _read_table(
-                    table, [*anchors, *fallback], plain, scale, table_kind, hint,
+                    table, [*bounded, *bounded_fallback], plain, scale, table_kind, hint,
                     axis=axes[table_kind], prefix=axis_prefix, by_tag=by_tag, other=other,
+                    table_period=stated,
                 )  # fmt: skip
                 if _learns(again):
                     facts, refused = again, refused_again
+            elif bounded_fallback:
+                # AND A TABLE WHOSE REVENUE A CONSOLIDATED FIGURE PLACES may hold lines only the
+                # segment totals match: E03652 (a regional bank) adds its segments' 経常収益 up to
+                # its consolidated 経常収益, so the first pass placed revenue, and its segment
+                # profit and assets, which add up to the segment totals it tags, lost the pass that
+                # placed them (the gate, 2026-12-23). Read again with both, where that places
+                # everything the first did and more, and held until every table is read: a
+                # segment total never takes a split a consolidated figure places (Sansan).
+                # Placing everything the first reading did means it is the same reading, not the
+                # table turned the other way, so its members are the ones already kept.
+                again, _ = _read_table(
+                    table, [*bounded, *bounded_fallback], plain, scale, table_kind, hint,
+                    axis=axes[table_kind], prefix=axis_prefix, by_tag=by_tag, other=other,
+                    table_period=stated,
+                )  # fmt: skip
+                if _extends(facts, again):
+                    held.append(again)
             if plain is not vocabulary and not _learns(facts):
                 again, refused_again = _read_table(
-                    table, anchors, vocabulary, scale, table_kind, hint,
+                    table, bounded, vocabulary, scale, table_kind, hint,
                     axis=axes[table_kind], prefix=axis_prefix, by_tag=by_tag, other=other,
+                    table_period=stated,
                 )  # fmt: skip
                 if _learns(again):
                     facts, refused = again, refused_again
             return facts, refused
         for candidate in _INFERRED_SCALES:
             facts, no_places = _read_table(
-                table, anchors, vocabulary, candidate, table_kind, hint,
+                table, bounded, vocabulary, candidate, table_kind, hint,
                 axis=axes[table_kind], prefix=axis_prefix, by_tag=by_tag, other=other,
+                table_period=stated,
             )  # fmt: skip
             refused = refused or no_places
             if any(f.partition_id for f in facts):
@@ -1841,6 +2105,15 @@ def read_note(
             out.no_anchor -= 1
             out.facts += facts
             out.printed[at] = replace(out.printed[at], outcome="read")
+    # A SPLIT PLACED BY THE FILING'S SEGMENT TOTAL, for a metric and period no table placed by a
+    # consolidated figure. Its members were kept unplaced as their table was read; they are the
+    # same figures, now placed. Sansan's adjusted segment profit adds up to its segment total, and
+    # a later table's GAAP operating profit to the company's: that one is the split.
+    for facts in held:
+        facts = [f for f in keep(facts) if f.partition_id]
+        remember(facts)
+        now = _placed(facts)
+        out.facts = [f for f in out.facts if f.partition_id or _figure(f) not in now] + facts
     return out
 
 
@@ -1944,6 +2217,7 @@ def _read_table(
     to_rounding: bool = False,
     by_tag: bool = False,
     other: bool = False,
+    table_period: tuple[str | None, str] | None = None,
 ) -> tuple[list[SegmentFact], bool]:
     """The table's split, and whether a geography table was refused because no reading of it is
     of places. `by_tag` lets a line take its total from a tagged figure (`_total_by_tag`).
@@ -1955,7 +2229,7 @@ def _read_table(
     # orientation, and whether it names places, is decided on the split's own lines.
     pairs = [
         _read_lines(lines, anchors, vocabulary, scale, hint, axis=axis, prefix=prefix,
-                    to_rounding=to_rounding, by_tag=by_tag)
+                    to_rounding=to_rounding, by_tag=by_tag, table_period=table_period)
         for lines in (by_column, by_row)
     ]  # fmt: skip
     # Whether each reading's split comes from a line labelled as its metric, read before the
@@ -2151,9 +2425,11 @@ def _read_lines(
     prefix: str,
     to_rounding: bool = False,
     by_tag: bool = False,
+    table_period: tuple[str | None, str] | None = None,
 ) -> tuple[list[SegmentFact], list[SegmentFact]]:
     """The split's facts, and the figures kept beside it: adjustment columns and lines whose metric
-    is known but that matched nothing, all unplaced."""
+    is known but that matched nothing, all unplaced. `table_period` is the period the table's own
+    period line states (`_stated_period`)."""
     matched: list[_Match] = []
     unmatched: list[tuple[Line, str]] = []
     # Each line's candidate figures, chosen between once the table's period is known.
@@ -2269,8 +2545,15 @@ def _read_lines(
     named = [a for _, metric, pool, _, _, _ in pending for a in pool if own(a, metric)]
     spans = {(a.start, a.end) for a in named if a.start is not None}
     ends = {a.end or a.instant for a in named}
-    span = next(iter(spans)) if len(spans) == 1 else None
+    span: tuple[str | None, str | None] | None = next(iter(spans)) if len(spans) == 1 else None
     table_end = next(iter(ends)) if len(ends) == 1 else None
+    if table_period is not None:
+        # ITS PERIOD LINE NAMES THE TABLE'S PERIOD, even where no figure of a metric's own tag
+        # matched. E00566's FY2016 report dates its prior year 2014-04-01..2015-03-31 in its XBRL
+        # and 「自平成27年4月1日 至平成28年3月31日」 above the table; its figures equal the
+        # misdated tags, and the year was stored a year early.
+        table_end = table_period[1]
+        span = table_period if table_period[0] is not None else span
 
     for line, wanted, pool, member_sum, sum_slack, labelled_line in pending:
         # ITS OWN FIGURE FIRST, THEN A FLOW OVER A PERIOD AND A STOCK AT A DATE, then the
@@ -2478,12 +2761,19 @@ def _read_lines(
     # (the user, 2026-12-12), dated by the lines of its table that did match: a table states one
     # period, so a stock is a balance at its end and a flow covers its one duration. A table
     # whose lines matched several periods dates nothing, and its rows stay printed only.
-    ends = {m.anchor.end or m.anchor.instant for m in chosen.values()}
-    durations = {(m.anchor.start, m.anchor.end) for m in chosen.values() if m.anchor.start}
+    #
+    # A COLUMN OF A STACKED TABLE STATES ONE PERIOD OF ITS OWN (`_stacked`): 富士フイルム sets
+    # two years across, and its segments' operating profit, which matches no tagged figure (the
+    # company's adds 全社費用等), is dated by the revenue its own column matched.
     known = {(f.metric_code, f.period_type, f.period_ending) for f in [*facts, *kept]}
     currency = next(iter(chosen.values())).anchor.currency
-    if len(ends) == 1 and (end := next(iter(ends))) is not None:
-        for line, metric in unmatched:
+    for line, metric in unmatched:
+        dating = list(chosen.values())
+        if line.column is not None:
+            dating = [m for m in dating if m.line.column == line.column]
+        ends = {m.anchor.end or m.anchor.instant for m in dating}
+        durations = {(m.anchor.start, m.anchor.end) for m in dating if m.anchor.start}
+        if len(ends) == 1 and (end := next(iter(ends))) is not None:
             if metric in STOCKS:
                 period_type, start = "instant", end
             elif len(durations) == 1:

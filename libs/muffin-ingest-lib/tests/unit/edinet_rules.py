@@ -36,10 +36,11 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
     # 地域別セグメント情報は以下の…」.
     # 事業セグメント only as a whole heading: Nissan's 「(3) 自動車事業セグメントと販売金融事業
     # セグメントを区分した要約連結キャッシュ・フロー計算書」 names no segment table, and its kind
-    # carried onto the regional table after it (2026-12-23 gate).
+    # carried onto the regional table after it (2026-12-23 gate). 富士フイルム heads its reports
+    # to FY2022 「(1) オペレーティングセグメント」, with no middle dot.
     (
         "heading",
-        r"(?<![ぁ-んァ-ヶー一-龥])事業セグメント(情報)?$|オペレーティング・セグメント",
+        r"(?<![ぁ-んァ-ヶー一-龥])事業セグメント(情報)?$|オペレーティング・?セグメント",
         "business",
         30,
     ),
@@ -133,6 +134,12 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
         "revenue",
         10,
     ),
+    # A bank's revenue is its 経常収益, `OrdinaryIncomeBNK`: ゆうちょ銀行 tags nothing else its
+    # services add up to. As a concept it names a line only when the members sum to it; a
+    # label (外部顧客に対する経常収益) would also name 武蔵野銀行's line, which adds up to its
+    # segment total and not to that figure. `OrdinaryIncome` alone is an industrial's ordinary
+    # PROFIT.
+    ("concept", r"^OrdinaryIncomeBNK$", "revenue", 10),
 )
 
 AXES = (
