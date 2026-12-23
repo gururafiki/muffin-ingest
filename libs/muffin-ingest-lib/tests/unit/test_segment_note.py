@@ -2097,3 +2097,102 @@ def test_a_segment_total_of_another_year_never_places_a_table() -> None:
     r = sn.read_note(html, [this_year], VOCABULARY, axis_prefix="edinet:", axes=AXES,
                      fallback=[prior_total])  # fmt: skip
     assert not [f for f in r.facts if f.partition_id]
+
+
+_FUJIFILM = (
+    ("", "前連結会計年度 (百万円)", "当連結会計年度 (百万円)"),
+    ("ヘルスケア", "1,047,754", "1,098,925"),
+    ("エレクトロニクス", "407,607", "456,157"),
+    ("ビジネスイノベーション", "1,198,494", "1,174,800"),
+    ("イメージング", "541,973", "627,087"),
+    ("売上高 計", "3,195,828", "3,356,969"),
+    ("ヘルスケア", "61,279", "53,346"),
+    ("エレクトロニクス", "25,179", "28,209"),
+    ("ビジネスイノベーション", "54,507", "55,406"),
+    ("イメージング", "13,329", "13,366"),
+    ("研究開発費 計", "154,294", "150,327"),
+    ("ヘルスケア", "79,882", "63,637"),
+    ("エレクトロニクス", "75,068", "100,883"),
+    ("ビジネスイノベーション", "74,614", "63,712"),
+    ("イメージング", "139,214", "160,003"),
+    ("営業利益 計", "368,778", "388,235"),
+    ("全社費用等", "△38,623", "△38,025"),
+    ("連結営業利益", "330,155", "350,210"),
+)
+
+
+def test_a_stacked_table_is_read_block_by_block() -> None:
+    """富士フイルム (E00988, FY2025) stacks its metrics: its segments down the rows once per
+    metric, each block closed by 「売上高 計」, 「研究開発費 計」, 「営業利益 計」, and its two
+    years across. Read as one line per column, revenue's members sat beside 「売上高計」 and
+    「研究開発費計」 as members of their own, and the table placed nothing."""
+    html = (
+        "<p>(1) 事業セグメント</p><p>a. セグメント損益</p><table>" + _rows(*_FUJIFILM) + "</table>"
+    )
+    anchors = [
+        sn.Anchor("x:NetSales", 3_356_969e6, "2025-04-01", "2026-03-31", None, "JPY"),
+        sn.Anchor("x:NetSales", 3_195_828e6, "2024-04-01", "2025-03-31", None, "JPY"),
+    ]
+    r = sn.read_note(html, anchors, VOCABULARY, axis_prefix="edinet:", axes=AXES)
+    placed = {
+        (f.member_code.removeprefix("edinet:"), str(f.period_ending), f.value)
+        for f in r.facts if f.partition_id and f.metric_code == "revenue"
+    }  # fmt: skip
+    assert placed == {
+        ("ヘルスケア", "2026-03-31", 1_098_925e6),
+        ("エレクトロニクス", "2026-03-31", 456_157e6),
+        ("ビジネスイノベーション", "2026-03-31", 1_174_800e6),
+        ("イメージング", "2026-03-31", 627_087e6),
+        ("ヘルスケア", "2025-03-31", 1_047_754e6),
+        ("エレクトロニクス", "2025-03-31", 407_607e6),
+        ("ビジネスイノベーション", "2025-03-31", 1_198_494e6),
+        ("イメージング", "2025-03-31", 541_973e6),
+    }
+    # Each block's metric is its own: operating profit is kept, the segments' figures standing.
+    profit = {
+        (f.member_code.removeprefix("edinet:"), f.value)
+        for f in r.facts
+        if f.metric_code == "operating_income" and str(f.period_ending) == "2026-03-31"
+    }  # fmt: skip
+    assert ("ヘルスケア", 63_637e6) in profit
+
+
+def test_regions_closed_by_their_own_subtotals_are_no_stack() -> None:
+    """Two closing rows over DIFFERENT members are subtotals of regions, not a stack: the table
+    is read as it always was."""
+    rows = (
+        ("", "当連結会計年度"),
+        ("中国", "300"),
+        ("韓国", "200"),
+        ("アジア計", "500"),
+        ("ドイツ", "250"),
+        ("フランス", "150"),
+        ("欧州計", "400"),
+    )
+    table = sn.tables("<table>" + _rows(*rows) + "</table>")[0]
+    split = [(([r[0]] if r[0] else []), [(1, float(r[1]))]) for r in rows[1:]]
+    assert sn._stacked(split, [r[0] for r in rows[1:]], VOCABULARY) is None
+    assert table.rows
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        # One closing row is a subtotal of the rows above it, never a stack.
+        (("中国", "300"), ("韓国", "200"), ("アジア計", "500"), ("ドイツ", "250")),
+        # A subtotal closes nothing, even over the same members twice.
+        (
+            ("A事業", "1"),
+            ("B事業", "2"),
+            ("小計", "3"),
+            ("A事業", "4"),
+            ("B事業", "5"),
+            ("小計", "9"),
+        ),
+    ],
+)
+def test_a_table_is_no_stack_without_two_metric_closing_rows(
+    rows: tuple[tuple[str, str], ...],
+) -> None:
+    split = [([name], [(1, float(value))]) for name, value in rows]
+    assert sn._stacked(split, [name for name, _ in rows], VOCABULARY) is None

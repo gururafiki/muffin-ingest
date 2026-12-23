@@ -662,6 +662,9 @@ class Line:
     #: Each adjustment column or row under its own name (調整額, 消去, `Eliminations`), kept as a
     #: figure: `adjustment` is their sum, used only to offer a derived total.
     adjustments: list[tuple[str, float]] = field(default_factory=list)
+    #: The column a STACKED table's line was read down (`_stacked`), which states one period of
+    #: its own; None for every other line.
+    column: int | None = None
 
 
 #: A printed table is bounded, as everything the app renders is: nothing a note legitimately
@@ -1364,14 +1367,18 @@ def _lines(table: Table, vocabulary: NoteVocabulary) -> tuple[list[Line], list[L
                  adjustments=_merged(adjustments))
         )  # fmt: skip
 
-    by_row: list[Line] = []
-    numeric_columns = sorted({c for _, values in split_rows for c, _ in values})
-    for c in numeric_columns:
-        members = []
-        adjustments = []
-        total = None
-        for i, (_, values) in enumerate(split_rows):
-            cell = dict(values).get(c)
+    def down(
+        c: int,
+        indexes: Sequence[int],
+        label: str,
+        total: float | None = None,
+        stacked: bool = False,
+    ) -> Line:
+        """The line of column `c` over the rows `indexes`."""
+        members: list[tuple[str, float]] = []
+        adjustments: list[tuple[str, float]] = []
+        for i in indexes:
+            cell = dict(split_rows[i][1]).get(c)
             if cell is None:
                 continue
             name, role = row_label(i)
@@ -1383,11 +1390,66 @@ def _lines(table: Table, vocabulary: NoteVocabulary) -> tuple[list[Line], list[L
                 continue
             else:
                 members.append((_member_text(name, spaced), cell))
-        by_row.append(Line(label=headers[c] if c < len(headers) else "", members=_merged(members),
-                           total=total, adjustment=_adjustment(adjustments),
-                           periods=_side_by_side(members),
-                           adjustments=_merged(adjustments)))  # fmt: skip
+        return Line(label=label, members=_merged(members), total=total,
+                    adjustment=_adjustment(adjustments), periods=_side_by_side(members),
+                    adjustments=_merged(adjustments), column=c if stacked else None)  # fmt: skip
+
+    numeric_columns = sorted({c for _, values in split_rows for c, _ in values})
+    blocks = None if spaced else _stacked(split_rows, row_names, vocabulary)
+    if blocks is not None:
+        # A STACKED TABLE IS READ BLOCK BY BLOCK, each closed by the row naming its metric.
+        by_row = [
+            down(c, members, label, dict(split_rows[closer][1]).get(c), stacked=True)
+            for c in numeric_columns
+            for label, members, closer in blocks
+        ]
+        return by_column, by_row
+    rows_all = range(len(split_rows))
+    by_row = [down(c, rows_all, headers[c] if c < len(headers) else "") for c in numeric_columns]
     return by_column, by_row
+
+
+#: The row closing a block of a stacked table: 「売上高 計」, 「研究開発費 計」 (names are compared
+#: without spaces, `member_name`).
+_BLOCK_TOTAL = re.compile(r"^(?P<metric>.+?)計$")
+
+
+def _stacked(
+    split_rows: Sequence[tuple[list[str], list[tuple[int, float]]]],
+    names: Sequence[str],
+    vocabulary: NoteVocabulary,
+) -> list[tuple[str, list[int], int]] | None:
+    """A TABLE STACKING ITS METRICS, in Japan: the blocks (metric name, member rows, closing row),
+    or None for any other table. 富士フイルム sets its four segments down the rows four times,
+    each block closed by a row naming the metric (「売上高 計」, 「研究開発費 計」, 「その他費用
+    計」, 「営業利益 計」), and its two years across. Read as one line per column, its revenue
+    members were the segments' first figures beside 「売上高計」 and 「研究開発費計」 as members of
+    their own, and nothing added up (2026-12-23).
+
+    A table is stacked only when it holds two such closing rows over the SAME members, so a table
+    of regions closed by 「アジア計」 and 「欧州計」 is not one; rows after the last block are none
+    of it (全社費用等, 連結営業利益)."""
+    blocks: list[tuple[str, list[int], int]] = []
+    start = 0
+    for i, (_, values) in enumerate(split_rows):
+        found = _BLOCK_TOTAL.match(member_name(names[i])) if values else None
+        if found is None or _role(names[i], vocabulary) in STRUCTURAL:
+            continue
+        members = [
+            j for j in range(start, i)
+            if split_rows[j][1] and _role(names[j], vocabulary) is None
+            and _member_text(names[j], False)
+        ]  # fmt: skip
+        blocks.append((found.group("metric"), members, i))
+        start = i + 1
+    if len(blocks) < 2:
+        return None
+    first = [member_name(names[j]) for j in blocks[0][1]]
+    if len(first) < 2 or any(
+        sorted(member_name(names[j]) for j in members) != sorted(first) for _, members, _ in blocks
+    ):
+        return None
+    return blocks
 
 
 def _sections_closed(
@@ -2518,12 +2580,19 @@ def _read_lines(
     # (the user, 2026-12-12), dated by the lines of its table that did match: a table states one
     # period, so a stock is a balance at its end and a flow covers its one duration. A table
     # whose lines matched several periods dates nothing, and its rows stay printed only.
-    ends = {m.anchor.end or m.anchor.instant for m in chosen.values()}
-    durations = {(m.anchor.start, m.anchor.end) for m in chosen.values() if m.anchor.start}
+    #
+    # A COLUMN OF A STACKED TABLE STATES ONE PERIOD OF ITS OWN (`_stacked`): 富士フイルム sets
+    # two years across, and its segments' operating profit, which matches no tagged figure (the
+    # company's adds 全社費用等), is dated by the revenue its own column matched.
     known = {(f.metric_code, f.period_type, f.period_ending) for f in [*facts, *kept]}
     currency = next(iter(chosen.values())).anchor.currency
-    if len(ends) == 1 and (end := next(iter(ends))) is not None:
-        for line, metric in unmatched:
+    for line, metric in unmatched:
+        dating = list(chosen.values())
+        if line.column is not None:
+            dating = [m for m in dating if m.line.column == line.column]
+        ends = {m.anchor.end or m.anchor.instant for m in dating}
+        durations = {(m.anchor.start, m.anchor.end) for m in dating if m.anchor.start}
+        if len(ends) == 1 and (end := next(iter(ends))) is not None:
             if metric in STOCKS:
                 period_type, start = "instant", end
             elif len(durations) == 1:
