@@ -2196,3 +2196,119 @@ def test_a_table_is_no_stack_without_two_metric_closing_rows(
 ) -> None:
     split = [([name], [(1, float(value))]) for name, value in rows]
     assert sn._stacked(split, [name for name, _ in rows], VOCABULARY) is None
+
+
+_FUJIFILM_2019 = (
+    ("", "前連結会計年度 (百万円)", "当連結会計年度 (百万円)"),
+    ("イメージング ソリューション", "", ""),
+    ("外部顧客に対するもの", "382,961", "386,914"),
+    ("セグメント間取引", "2,315", "2,160"),
+    ("計", "385,276", "389,074"),
+    ("ヘルスケア\uff06マテリアルズ ソリューション", "", ""),
+    ("外部顧客に対するもの", "1,002,602", "1,038,966"),
+    ("セグメント間取引", "940", "1,559"),
+    ("計", "1,003,542", "1,040,525"),
+    ("ドキュメント ソリューション", "", ""),
+    ("外部顧客に対するもの", "1,047,802", "1,005,609"),
+    ("セグメント間取引", "7,824", "9,177"),
+    ("計", "1,055,626", "1,014,786"),
+    ("セグメント間取引消去", "△11,079", "△12,896"),
+    ("連結合計", "2,433,365", "2,431,489"),
+)
+
+
+def test_a_table_grouped_by_segment_is_read_across_its_groups() -> None:
+    """富士フイルム (E00988, FY2018) sets each segment as a row with no figure, and under each the
+    same three rows. Its external revenue is the 「外部顧客に対するもの」 of every group."""
+    html = "<p>(1) 事業セグメント</p><p>a. 売上高</p><table>"
+    html += _rows(*_FUJIFILM_2019) + "</table>"
+    anchors = [
+        sn.Anchor("x:NetSales", 2_431_489e6, "2018-04-01", "2019-03-31", None, "JPY"),
+        sn.Anchor("x:NetSales", 2_433_365e6, "2017-04-01", "2018-03-31", None, "JPY"),
+    ]
+    r = sn.read_note(html, anchors, VOCABULARY, axis_prefix="edinet:", axes=AXES)
+    placed = {
+        (f.member_code.removeprefix("edinet:"), str(f.period_ending), f.value)
+        for f in r.facts if f.partition_id and f.metric_code == "revenue"
+    }  # fmt: skip
+    assert placed == {
+        ("イメージングソリューション", "2019-03-31", 386_914e6),
+        ("ヘルスケア&マテリアルズソリューション", "2019-03-31", 1_038_966e6),
+        ("ドキュメントソリューション", "2019-03-31", 1_005_609e6),
+        ("イメージングソリューション", "2018-03-31", 382_961e6),
+        ("ヘルスケア&マテリアルズソリューション", "2018-03-31", 1_002_602e6),
+        ("ドキュメントソリューション", "2018-03-31", 1_047_802e6),
+    }
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        # Regions whose groups hold different rows are a geography table, not a grouping.
+        (("日本", ""), ("東京", "1"), ("大阪", "2"), ("米州", ""), ("米国", "3"), ("カナダ", "4")),
+        # A figure-less row naming a metric is a section label, not a group.
+        (
+            ("営業利益：", ""),
+            ("A事業", "1"),
+            ("B事業", "2"),
+            ("C事業", ""),
+            ("A事業", "3"),
+            ("B事業", "4"),
+        ),
+        # One row under each group is a list, not a grouping.
+        (
+            ("A事業", ""),
+            ("外部顧客に対するもの", "1"),
+            ("B事業", ""),
+            ("外部顧客に対するもの", "2"),
+        ),
+        # One group is a section, not a grouping.
+        (("A事業", ""), ("外部顧客に対するもの", "1"), ("計", "1")),
+    ],
+)
+def test_a_table_is_no_grouping_without_the_same_rows_under_every_group(
+    rows: tuple[tuple[str, str], ...],
+) -> None:
+    split = [([name], [(1, float(value))] if value else []) for name, value in rows]
+    assert sn._grouped((), split, [name for name, _ in rows], VOCABULARY) is None
+
+
+@pytest.mark.parametrize(
+    "heading", ["【オペレーティング・セグメント情報】", "(1) オペレーティングセグメント"]
+)
+def test_an_operating_segment_heading_names_the_business_kind(heading: str) -> None:
+    """Omron writes the middle dot; 富士フイルム's reports to FY2022 do not, and their business
+    tables had no kind and were never read (2026-12-23)."""
+    assert sn._kind([heading], VOCABULARY) == "business"
+
+
+def test_a_grouped_table_dates_an_unmatched_line_by_its_own_column() -> None:
+    """Each group's operating profit matches no tagged figure (the company's adds its corporate
+    costs); two years stand side by side, so it is dated by the revenue of its own column."""
+    html = (
+        "<p>(1) 事業セグメント</p><table>"
+        + _rows(
+            ("", "前連結会計年度", "当連結会計年度"),
+            ("A事業", "", ""),
+            ("外部顧客への売上高", "600", "700"),
+            ("営業利益", "60", "75"),
+            ("B事業", "", ""),
+            ("外部顧客への売上高", "400", "500"),
+            ("営業利益", "30", "45"),
+        )
+        + "</table>"
+    )
+    anchors = [
+        sn.Anchor("x:NetSales", 1_200e6, "2025-04-01", "2026-03-31", None, "JPY"),
+        sn.Anchor("x:NetSales", 1_000e6, "2024-04-01", "2025-03-31", None, "JPY"),
+    ]
+    r = sn.read_note(html, anchors, VOCABULARY, axis_prefix="edinet:", axes=AXES,
+                     default_scale=1e6)  # fmt: skip
+    profit = {
+        (f.member_code.removeprefix("edinet:"), str(f.period_ending), f.value)
+        for f in r.facts if f.metric_code == "operating_income"
+    }  # fmt: skip
+    assert profit == {
+        ("A事業", "2026-03-31", 75e6), ("B事業", "2026-03-31", 45e6),
+        ("A事業", "2025-03-31", 60e6), ("B事業", "2025-03-31", 30e6),
+    }  # fmt: skip

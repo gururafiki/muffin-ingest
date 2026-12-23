@@ -1404,9 +1404,74 @@ def _lines(table: Table, vocabulary: NoteVocabulary) -> tuple[list[Line], list[L
             for label, members, closer in blocks
         ]
         return by_column, by_row
+    grouped = None if spaced else _grouped(rows[:head], split_rows, row_names, vocabulary)
+    if grouped is not None:
+        # A TABLE GROUPED BY SEGMENT IS READ ACROSS ITS GROUPS: each repeated row is a line whose
+        # members are the groups.
+        labels, groups = grouped
+        by_row = []
+        for c in numeric_columns:
+            for j, label in enumerate(labels):
+                members = [
+                    (_member_text(name, False), figure)
+                    for name, rows_of in groups
+                    if (figure := dict(split_rows[rows_of[j]][1]).get(c)) is not None
+                ]
+                by_row.append(
+                    Line(label=label, members=_merged(members), total=None,
+                         periods=_side_by_side(members), column=c)
+                )  # fmt: skip
+        return by_column, by_row
     rows_all = range(len(split_rows))
     by_row = [down(c, rows_all, headers[c] if c < len(headers) else "") for c in numeric_columns]
     return by_column, by_row
+
+
+def _grouped(
+    header: Sequence[Sequence[str]],
+    split_rows: Sequence[tuple[list[str], list[tuple[int, float]]]],
+    names: Sequence[str],
+    vocabulary: NoteVocabulary,
+) -> tuple[list[str], list[tuple[str, list[int]]]] | None:
+    """A TABLE GROUPED BY SEGMENT, in Japan: the rows repeated under every group, and each group
+    (its name, the rows of those labels under it), or None for any other table.
+
+    富士フイルム's reports to FY2020 set each segment as a row with no figure, and under every one
+    the same rows: 「外部顧客に対するもの」, 「セグメント間取引」, 「計」. Read as one line per
+    column, the three segments' rows were members of one line under names repeated three times,
+    and only its regions were read (2026-12-23). The segments are the members and each repeated
+    row a line.
+
+    Every figure-less row must name a group (a section label such as 「営業利益：」 names a
+    metric, not a segment), there must be two groups or more, and each must open with the first
+    group's labels, two or more and in the same order; only the last may carry rows after them
+    (セグメント間取引消去, 連結合計), which are none of it. The first group's row holds no figure,
+    so it is the header's last row: a label alone in its first cell."""
+    groups: list[tuple[str, list[tuple[str, int]]]] = []
+    last = [clean(cell) for cell in header[-1]] if header else []
+    if last and last[0] and not any(last[1:]):
+        if _role(last[0], vocabulary) is not None or not _member_text(last[0], False):
+            return None
+        groups.append((member_name(last[0]), []))
+    for i, (parts, values) in enumerate(split_rows):
+        if not values:
+            if not parts:
+                continue
+            if _role(names[i], vocabulary) is not None or not _member_text(names[i], False):
+                return None
+            groups.append((names[i], []))
+        elif groups:
+            groups[-1][1].append((member_name(names[i]), i))
+    if len(groups) < 2:
+        return None
+    labels = [label for label, _ in groups[0][1]]
+    if len(labels) < 2 or len(set(labels)) < len(labels):
+        return None
+    for n, (_, rows_of) in enumerate(groups):
+        mine = [label for label, _ in rows_of]
+        if mine[: len(labels)] != labels or (n < len(groups) - 1 and len(mine) != len(labels)):
+            return None
+    return labels, [(name, [i for _, i in rows_of]) for name, rows_of in groups]
 
 
 #: The row closing a block of a stacked table: 「売上高 計」, 「研究開発費 計」 (names are compared
