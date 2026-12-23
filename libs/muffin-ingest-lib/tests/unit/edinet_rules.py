@@ -57,7 +57,7 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
     ("label", r"^海外(計|合計|小計)$", "subtotal", 115),
     (
         "label",
-        r"^\(?(連結|連結合計|連結計|合計|合計額|総計|計)\)?$|計上額$|^報告セグメント(合)?計$",
+        r"^\(?(連結|連結合計|連結計|合計|合計額|総計|計)\)?$|計上額$|^(報告)?セグメント(合)?計$",
         "total",
         110,
     ),
@@ -101,6 +101,8 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
     # Places: a geography table with not one among its members is no geography table (version 4).
     # The list is broad, not complete; one known place is enough.
     ("member", r"^(日本|国内|海外|本邦|外国)$|^その他(の)?(地域|海外|国)", "geography", 20),
+    # Regions a Japanese filer names in English or katakana (migration 20261213160000).
+    ("member", r"EMEA|APAC|アセアン|ASEAN", "geography", 10),
     (
         "member",
         r"米国|アメリカ|北米|南米|中南米|北中米|中米|米州|米大陸|欧州|ヨーロッパ|欧米|アジア|中国|"
