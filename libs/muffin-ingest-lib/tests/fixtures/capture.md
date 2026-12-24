@@ -403,6 +403,8 @@ itemised them) and `running` (the lines the whole report repeats, which a few pa
 | `asiainfo_fy2025.json` | a line over its two parts, inside a list with its total below |
 | `tianli_fy2026.json` | a revenue note after a sentence about major customers |
 | `alibaba_health_fy2021.json` | the revenue by business, then by type of goods or services |
+| `microport_fy2019.json` | a list short of the revenue by one line of another list |
+| `xinyi_solar_fy2015.json` | one part of the revenue by place |
 | `xd_fy2019.json` | a list down a segment table with a subtotal part of the way |
 | `imax_china_fy2025.json` | columns `Recognised under IFRS 15` and `16` beside the segments' own table |
 | `guotai_junan_fy2025.json` | a segment table whose rows list the revenue by nature, one of them a loss |

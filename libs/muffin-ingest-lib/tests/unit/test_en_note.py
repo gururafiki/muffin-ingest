@@ -1035,6 +1035,34 @@ def test_a_revenue_list_goes_to_the_split_still_missing() -> None:
     }  # fmt: skip
 
 
+def test_last_year_s_split_is_no_answer_for_this_year_s() -> None:
+    """MicroPort: 2018's three products read at once, and 2019's come short by the rental income
+    until the table's parts are read as one list."""
+    assert split(read("microport_fy2019"), "products", "revenue", "2019-12-31") == {
+        "Sales of medical devices": 780, "Revenue from post-sales services": 14,
+        "Gross rentals from investment properties": 0,
+    }  # fmt: skip
+
+
+def test_a_part_of_a_list_is_split_where_the_whole_is_not() -> None:
+    """Xinyi Solar places its glass (3,911 m of 4,750 m), and not its power or its services."""
+    note = read("xinyi_solar_fy2015")
+    assert split(note, "geography", "revenue", "2015-12-31") == {
+        "The PRC": 3_210, "Other countries": 701,
+    }  # fmt: skip
+    assert {round(f.reconciled_to / 1e6) for f in note.note.facts
+            if f.axis == "hkex:geography" and f.reconciled_to} == {3_911, 2_379}  # fmt: skip
+
+
+def test_a_later_reading_keeps_the_years_it_does_not_place() -> None:
+    first, again = note_of(("A", 60, 60, 1)), note_of(("B", 40, 40, 1), ("C", 5, 0, 0))
+    first.facts[0] = replace(first.facts[0], period_ending="2024-12-31")
+    en_note._take(first, again, {"hkex:products"})
+    assert [(f.member_code, f.period_ending) for f in first.facts] == [
+        ("hkex:A", "2024-12-31"), ("hkex:B", "2025-12-31"), ("hkex:C", "2025-12-31"),
+    ]  # fmt: skip
+
+
 def _supplied(*blocks: pt.Block) -> list[str]:
     headed = en_note._headed(blocks, en_note.SEGMENT_NOTE, VOCABULARY.note)
     return [b for b in headed if isinstance(b, str) and b.startswith("Supplied")]
@@ -1240,10 +1268,11 @@ def note_of(*facts: tuple[str, float, float, int]) -> sn.NoteRead:
 
 def test_the_lines_of_a_split_are_counted_where_it_reaches_the_revenue() -> None:
     part = note_of(("A", 60, 90, 1), ("B", 30, 90, 1), ("C", 0, 90, 1), ("D", 10, 0, 0))
-    assert en_note._lines(part, "hkex:products") == 2
-    assert en_note._lines(part, "hkex:products", {100.0}) == 0
-    assert en_note._lines(part, "hkex:products", {90.0}) == 2
-    assert en_note._lines(part, "hkex:segments") == 0
+    assert en_note._lines(part, "hkex:products", 2025) == 2
+    assert en_note._lines(part, "hkex:products", 2025, {100.0}) == 0
+    assert en_note._lines(part, "hkex:products", 2025, {90.0}) == 2
+    assert en_note._lines(part, "hkex:segments", 2025) == 0
+    assert en_note._lines(part, "hkex:products", 2026) == 0
 
 
 def test_a_table_the_reader_found_no_kind_for_is_given_one() -> None:

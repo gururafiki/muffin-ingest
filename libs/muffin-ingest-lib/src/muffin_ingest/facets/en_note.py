@@ -1628,19 +1628,34 @@ def _places_a_split(note: sn.NoteRead, axis: str) -> bool:
     return any(f.axis == axis and f.partition_id and f.metric_code in _LEARNT for f in note.facts)
 
 
-def _lines(note: sn.NoteRead, axis: str, totals: Collection[float] | None = None) -> int:
-    """How many lines with a figure the axis's newest split has, or 0 where it has none or (given
-    `totals`) adds up to none of them."""
-    split = [
-        f for f in note.facts
-        if f.axis == axis and f.partition_id and f.metric_code in _LEARNT and f.value
-    ]  # fmt: skip
-    newest = max((f.period_ending for f in split), default=None)
+def _lines(note: sn.NoteRead, axis: str, year: int, totals: Collection[float] | None = None) -> int:
+    """How many lines with a figure the axis's split of the report's own year has, or 0 where it has
+    none or (given `totals`) adds up to none of them. The year before is no answer: MicroPort's
+    2018 products read at once, and its 2019 ones only with the table's parts as one list."""
     return sum(
-        f.period_ending == newest
-        and (totals is None or any(abs((f.reconciled_to or 0.0) - t) <= 5e-4 * t for t in totals))
-        for f in split
+        totals is None or any(abs((f.reconciled_to or 0.0) - t) <= 5e-4 * t for t in totals)
+        for f in note.facts
+        if f.axis == axis
+        and f.partition_id
+        and f.metric_code in _LEARNT
+        and f.value
+        and str(f.period_ending)[:4] == str(year)
     )
+
+
+def _take(note: sn.NoteRead, again: sn.NoteRead, axes: Collection[str]) -> None:
+    """`again`'s splits on `axes`, and the ones `note` has of a period `again` places none of."""
+    placed = {(f.axis, f.period_ending) for f in again.facts if f.partition_id}
+    kept = [
+        f
+        for f in note.facts
+        if f.axis not in axes or (f.partition_id and (f.axis, f.period_ending) not in placed)
+    ]
+    held = {(f.axis, f.period_ending) for f in kept}
+    note.facts = kept + [
+        f for f in again.facts if f.axis in axes and (f.axis, f.period_ending) not in held
+    ]
+    note.read = max(note.read, again.read)
 
 
 def _read_blocks(
@@ -1654,8 +1669,10 @@ def _read_blocks(
     *,
     folded: bool = False,
     own_units: bool = False,
+    of_a_part: bool = False,
 ) -> sn.NoteRead:
-    """The note read once, its tables as printed or with their groups folded (`_folded`)."""
+    """The note read once, its tables as printed or with their groups folded (`_folded`), and with
+    `of_a_part` the total of a part of a list as good as another (`_totals_of_a_part`)."""
     latest = year_end[0]
     revenues = {v for _, v, _ in statement.figures}
     read_as, changed = _read_as(
@@ -1667,7 +1684,7 @@ def _read_blocks(
     last_resort: list[sn.Anchor] = []
     if unit is not None:
         stated = [_anchor(c, v, unit, latest - back, year_end) for c, v, back in statement.figures]
-        parts = _totals_of_a_part(blocks)
+        parts = set() if of_a_part else _totals_of_a_part(blocks)
         every, last_resort = printed_totals(read_as, vocabulary, statement, unit, year_end, parts)
     note = sn.read_note(
         pt.to_html(read_as),
@@ -1712,7 +1729,7 @@ def read(
     revenue = {v * scale for _, v, _ in statement.figures}
     unnamed = {_printed_rows(t.rows) for t in note.printed if t.outcome == "no_kind"}
     for folded, wider in ((True, False), (False, True), (True, True)):
-        short = [axis for axis in axes.values() if not _lines(note, axis, revenue)]
+        short = [axis for axis in axes.values() if not _lines(note, axis, year_end[0], revenue)]
         if not short:
             break
         if wider and not marked:
@@ -1735,26 +1752,32 @@ def read(
             if (
                 _places_a_split(again, axis)
                 if not _places_a_split(note, axis)
-                else _lines(again, axis, revenue) >= max(1, _lines(note, axis))
+                else _lines(again, axis, year_end[0]) > 0
+                if not (lines := _lines(note, axis, year_end[0]))
+                else _lines(again, axis, year_end[0], revenue) >= lines
             )
         }
         if found:
-            note.facts = [f for f in note.facts if f.axis not in found] + [
-                f for f in again.facts if f.axis in found
-            ]
-            note.read = max(note.read, again.read)
+            _take(note, again, found)
             if len(again.printed) > len(note.printed):
                 note.printed = again.printed
-    # WHAT IS STILL MISSING MAY SPLIT ONE LINE OF THE REVENUE, its contracts with customers.
-    missing = [axis for axis in axes.values() if not _places_a_split(note, axis)]
-    if statement.customers and missing:
-        part = replace(statement, figures=statement.customers)
-        again = _read_blocks(blocks, vocabulary, part, unit, year_end, axis_prefix, axes)
-        found = {axis for axis in missing if _places_a_split(again, axis)}
-        note.facts = [f for f in note.facts if f.axis not in found] + [
-            f for f in again.facts if f.axis in found
-        ]
-        note.read = max(note.read, again.read)
+    # WHAT IS STILL MISSING MAY SPLIT ONE LINE OF THE REVENUE, its contracts with customers, or one
+    # part of a list (Xinyi Solar's glass by place, 3,911 m of 4,750 m).
+    of_customers = replace(statement, figures=statement.customers) if statement.customers else None
+    for part in (of_customers, statement):
+        missing = [axis for axis in axes.values() if not _lines(note, axis, year_end[0])]
+        if part is None or not missing:
+            continue
+        again = _read_blocks(
+            blocks, vocabulary, part, unit, year_end, axis_prefix, axes, of_a_part=part is statement
+        )
+        found = {
+            axis
+            for axis in missing
+            if _lines(again, axis, year_end[0])
+            or (_places_a_split(again, axis) and not _places_a_split(note, axis))
+        }
+        _take(note, again, found)
     note.facts = _once(note.facts, axes)
     return Read(note, statement, year_end, pages, unit)
 
