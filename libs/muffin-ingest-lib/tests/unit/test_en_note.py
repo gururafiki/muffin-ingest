@@ -941,6 +941,18 @@ def test_the_standards_revenue_is_recognised_under_are_no_segments() -> None:
     }  # fmt: skip
 
 
+def test_a_part_s_total_is_not_the_group_s() -> None:
+    """Yongda totals its cars (61,438 m) before its after-sales services, 85% of its revenue and
+    near enough to be taken for it."""
+    note = read("yongda_fy2022")
+    assert split(note, "products", "revenue", "2022-12-31") == {
+        "Luxury and ultra-luxury brands": 50_388, "Mid-to-high-end brands": 6_808,
+        "Independent new energy brands": 871, "Sale of pre-owned vehicles distribution": 3_370,
+        "After-sales services": 10_095,
+    }  # fmt: skip
+    assert len(split(note, "products", "revenue", "2021-12-31")) == 5
+
+
 def test_the_group_over_two_years_names_no_column() -> None:
     """Z-Obee: with a name over them its lists were read as one table of segments, and added up to
     nothing."""

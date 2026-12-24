@@ -1245,12 +1245,28 @@ def _as_printed(tables: Iterable[sn.NoteTable], changed: Sequence[pt.Grid]) -> l
     return out
 
 
+def _totals_of_a_part(blocks: Sequence[pt.Block]) -> set[str]:
+    """What the lists of one table come to where the table goes on to add them up: Yongda's cars
+    (61,438 m) and its after-sales services (10,095 m) are parts of one list of 71,532 m, and read
+    without it the cars came near enough to the revenue to stand for all of it."""
+    whole = [b for h, b in pairwise(blocks) if h == pt.ONE_LIST and isinstance(b, pt.Grid)]
+    tables = {id(b.groups) for b in whole}
+    return {
+        cell
+        for b in blocks
+        if isinstance(b, pt.Grid) and b.rows and id(b.groups) in tables
+        and b.rows[-1].label == "Total" and not any(b is w for w in whole)
+        for cell in b.rows[-1].cells
+    }  # fmt: skip
+
+
 def printed_totals(
     blocks: Sequence[pt.Block],
     vocabulary: sn.NoteVocabulary,
     statement: Statement,
     unit: Unit,
     year_end: tuple[int, int, int],
+    parts: Collection[str] = (),
 ) -> tuple[list[sn.Anchor], list[sn.Anchor]]:
     """The totals the note's own tables print, as anchors: (for every table, for one that reaches
     no figure of the statement).
@@ -1293,7 +1309,8 @@ def printed_totals(
         metric = next((m for t in reversed(context[-3:]) if (m := _listed(t, vocabulary))), None)
         if metric and block.rows and block.rows[-1].label == "Total":
             for cell, own in zip(block.rows[-1].cells, block.years, strict=True):
-                add(metric, pt.amount(cell), own or year)
+                if cell not in parts:
+                    add(metric, pt.amount(cell), own or year)
     return every, last_resort
 
 
@@ -1592,8 +1609,9 @@ def _read_blocks(
 ) -> sn.NoteRead:
     """The note read once, its tables as printed or with their groups folded (`_folded`)."""
     latest = year_end[0]
+    revenues = {v for _, v, _ in statement.figures}
     read_as, changed = _read_as(
-        blocks, latest, {v for _, v, _ in statement.figures}, vocabulary,
+        blocks, latest, revenues, vocabulary,
         folded=folded, scale=unit.scale if own_units and unit is not None else None,
     )  # fmt: skip
     stated: list[sn.Anchor] = []
@@ -1601,7 +1619,8 @@ def _read_blocks(
     last_resort: list[sn.Anchor] = []
     if unit is not None:
         stated = [_anchor(c, v, unit, latest - back, year_end) for c, v, back in statement.figures]
-        every, last_resort = printed_totals(read_as, vocabulary, statement, unit, year_end)
+        parts = _totals_of_a_part(blocks)
+        every, last_resort = printed_totals(read_as, vocabulary, statement, unit, year_end, parts)
     note = sn.read_note(
         pt.to_html(read_as),
         [*stated, *every],
