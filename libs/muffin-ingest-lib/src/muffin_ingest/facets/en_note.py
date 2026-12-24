@@ -1396,6 +1396,15 @@ _REVENUE_TITLE = re.compile(
 )
 
 
+#: A line that calls itself a business: `Pharmaceutical direct sales business` (Alibaba Health).
+_A_BUSINESS = re.compile(r"(?i)\b(?:business(?:es)?|segments?|divisions?)\W*$")
+
+
+def _names_businesses(grid: pt.Grid) -> bool:
+    lines = [r.label for r in grid.rows if r.cells and r.label != "Total"]
+    return 2 * sum(1 for line in lines if _A_BUSINESS.search(line)) > len(lines)
+
+
 def _headed(
     blocks: Sequence[pt.Block],
     heading: str,
@@ -1423,7 +1432,8 @@ def _headed(
                 or sn.kind_of_headings(named, vocabulary) is None
                 or _printed_rows(pt.to_rows(block)) in unnamed
             ):
-                yield of_revenue if titled or timed else heading
+                own = SEGMENT_NOTE if _names_businesses(block) else of_revenue
+                yield own if titled or timed else heading
             over = []
         yield block
 

@@ -1049,6 +1049,9 @@ def test_a_list_under_when_revenue_is_recognised_says_what_earns_it() -> None:
     assert _supplied("Information about major customers", "5. REVENUE", sales) == [
         en_note.REVENUE_NOTE
     ]
+    # Alibaba Health's lines name themselves businesses, beside its goods and services.
+    lines = ("Direct sales business", ["26", "23"]), ("E-commerce platform business", ["4", "3"])
+    assert _supplied("5. REVENUE", _rows(*lines, ("Others", ["1", "1"]))) == [en_note.SEGMENT_NOTE]
 
 
 def test_a_day_in_figures_over_a_column_is_its_year() -> None:
