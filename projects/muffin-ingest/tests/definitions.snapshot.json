@@ -3586,6 +3586,8 @@
         "cninfo_segment_every_cninfo_report_was_read",
         "dart_segment_every_dart_filing_was_read",
         "esef_segment_every_esef_filing_was_read",
+        "hkex_segment_every_hkex_report_was_read",
+        "mops_segment_every_mops_report_was_read",
         "nse_segment_every_nse_filing_was_read"
       ],
       "partitions": null
@@ -3752,7 +3754,7 @@
     },
     "hkex_report_list_daily": {
       "cron_schedule": "10 15 * * 1-5",
-      "default_status": "STOPPED",
+      "default_status": "RUNNING",
       "execution_timezone": "UTC",
       "job": "hkex_report_lists"
     },
@@ -3764,7 +3766,7 @@
     },
     "mops_filers_floor": {
       "cron_schedule": "35 9 * * *",
-      "default_status": "STOPPED",
+      "default_status": "RUNNING",
       "execution_timezone": "UTC",
       "job": "mops_segments"
     },
@@ -3851,7 +3853,7 @@
       "type": "STANDARD"
     },
     "hkex_reports_due": {
-      "default_status": "STOPPED",
+      "default_status": "RUNNING",
       "jobs": [
         "hkex_segments"
       ],
