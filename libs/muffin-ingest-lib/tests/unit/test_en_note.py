@@ -749,7 +749,7 @@ def test_a_statement_of_the_group_and_the_company_states_the_group_s_two_years_f
     cells = ["2,170,988,338", "2,085,679,527", "1,993,393,631", "1,935,036,408"]
     row = pt.Row("Revenue", cells)
     group = (2_170_988_338.0, 2_085_679_527.0)
-    years = [2024, 2023, 2024, 2023]
+    years: list[int | None] = [2024, 2023, 2024, 2023]
     assert en_note._pair(pt.Grid(names, [row], years), row) == group
     # As it is printed, its column names stand above the page's own table.
     bare = pt.Row("Revenue", ["1", "1", *cells])
