@@ -435,7 +435,8 @@ _SEGMENT = re.compile(
     r"|(?:operating|reportable|business|geographical)\s+segments?"
     r"|geographical\s+(?:information|locations?|markets?|areas?|regions?)"
     r"|(?:revenue|turnover)\s+(?:and|by)\s+segment|disaggregat\w+\s+of\s+revenue"
-    r"|revenue\s+from\s+contracts\s+with\s+customers|operating\s+activities\s+is|contributions?\s+by"
+    r"|revenue\s+from\s+contracts\s+with\s+customers|contributions?\s+by"
+    r"|(?:turnover|revenue)[^\n]{0,40}by\s+operating\s+activit"
     r"|analys\w+\s+(?:of|by)[^\n]{0,40}(?:turnover|revenue)|(?:turnover|revenue)[^\n]{0,30}analys"
 )
 MAX_NOTE_PAGES = 30

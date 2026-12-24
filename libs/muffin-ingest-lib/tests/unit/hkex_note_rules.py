@@ -77,7 +77,8 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
     ),
     (
         "heading",
-        r"(?i)segment|division|business (?:line|unit)|principal activit",
+        r"(?i)segment|division|business (?:line|unit)|principal activit|(?:turnover"
+        r"|revenue).{0,40}by operating activit",
         "business",
         10,
     ),
