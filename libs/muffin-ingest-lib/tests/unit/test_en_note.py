@@ -1,0 +1,369 @@
+"""Hong Kong's segment note, read from an English annual report's PDF (Phase 6c step 10).
+
+The fixtures are pages of real reports from HKEXnews: each page's text, its words with their
+positions, and the lines the whole report repeats, as `en_note.open_report` and
+`pdf_tables.page_words` gave them on 2026-12-24 (tests/fixtures/capture.md, `en_note`). Every
+figure asserted here was read off the page.
+  - Tencent FY2025: a sum with no name under `Revenues`, then segments as columns with their year;
+  - China Travel FY2013: the note's number printed above the labels, each year on its own page;
+  - Geely FY2017: places down the rows, revenue and non-current assets stacked in one table;
+  - Cathay FY2025: US dollars beside its Hong Kong dollars, and a segment called `The Company`;
+  - WH Group FY2017: three columns a year in its statement, its segments stated for China, the
+    U.S., Europe and the group;
+  - Greentown FY2025: Chinese beside the English, and a table wider than the page's own gutter;
+  - Meituan FY2025: revenue types down the rows of its segment table;
+  - China Guangfa Bank FY2020: a bank, whose split is of total operating income;
+  - Nexteer FY2020: 2020 over 2019 in one table;
+  - Chow Tai Fook FY2026 (its note number beside the figures), Pacific Basin FY2025 (one segment,
+    its notes set in two text columns) and BYD Electronic FY2020.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from muffin_ingest.facets import cn_child, en_note
+from muffin_ingest.facets import pdf_tables as pt
+
+from . import hkex_note_rules as rules
+
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
+VOCABULARY = rules.vocabulary()
+
+
+def report(name: str) -> en_note.Report:
+    data = json.loads((FIXTURES / "en_note" / f"{name}.json").read_text())
+    words = [[pt.Word(*w) for w in page] for page in data["words"]]
+    out = en_note.Report(
+        data["texts"], lambda i: [pt.page_lines(c) for c in pt.page_columns(words[i])]
+    )
+    out.running = frozenset(data["running"])
+    return out
+
+
+def read(name: str) -> en_note.Read:
+    return en_note.read(
+        report(name), VOCABULARY.note, axis_prefix="hkex:", axes=dict(VOCABULARY.axes)
+    )
+
+
+def split(
+    found: en_note.Read, axis: str, metric: str, period: str, *, placed: bool = True
+) -> dict[str, float]:
+    """A split in millions: member -> value."""
+    return {
+        f.member_code.removeprefix("hkex:"): round(f.value / 1e6)
+        for f in found.note.facts
+        if (f.axis, f.metric_code, str(f.period_ending)) == (f"hkex:{axis}", metric, period)
+        and bool(f.partition_id) == placed
+    }
+
+
+# ── The statement a split is held to ───────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("name", "unit", "revenue"),
+    [
+        # The parts under `Revenues` and their sum, which is printed with no name.
+        ("tencent_fy2025", ("CNY", 1e6), (751_766, 660_257)),
+        ("geely_fy2017", ("CNY", 1e3), (92_760_718, 53_721_576)),
+        # HK$M, then US$M `for information only`.
+        ("cathay_fy2025", ("HKD", 1e6), (116_766, 104_371)),
+        # Before fair value adjustments, the adjustments, and the total: the year's last column.
+        ("wh_group_fy2017", ("USD", 1e6), (22_379, 21_534)),
+        # `Revenue 4 94,398.4 89,656.0`: 4 is the note's number.
+        ("chow_tai_fook_fy2026", ("HKD", 1e6), (94_398.4, 89_656.0)),
+        ("greentown_fy2025", ("CNY", 1e3), (154_966_177, 158_546_170)),
+        ("pacific_basin_fy2025", ("USD", 1e3), (2_081_039, 2_581_552)),
+    ],
+)
+def test_the_statement_states_the_revenue_of_both_years_in_its_unit(
+    name: str, unit: tuple[str, float], revenue: tuple[float, float]
+) -> None:
+    statement = en_note.find_statement(report(name))
+    assert statement is not None
+    assert (statement.unit.currency, statement.unit.scale) == unit
+    assert statement.figures == [("Revenue", revenue[0], 0), ("Revenue", revenue[1], 1)]
+
+
+def test_a_bank_states_its_total_operating_income_not_a_revenue() -> None:
+    found = read("guangfa_bank_fy2020")
+    assert found.statement is not None
+    assert {c for c, _, _ in found.statement.figures} == {"TotalIncome"}
+    assert split(found, "segments", "total_income", "2020-12-31") == {
+        "Corporate banking": 13_936,
+        "Retail banking": 8_617,
+        "Financial market business": 9_550,
+        "Others": 389,
+    }
+    assert not any(f.metric_code == "revenue" for f in found.note.facts)
+
+
+def test_a_year_end_is_the_statement_s_not_december_by_default() -> None:
+    page = report("chow_tai_fook_fy2026")
+    assert en_note.fiscal_year_end(page, en_note.find_statement(page)) == (2026, 3, 31)
+
+
+# ── Segments as columns ────────────────────────────────────────────────────────────────────────
+
+
+def test_segments_set_as_columns_are_read_for_both_years() -> None:
+    found = read("tencent_fy2025")
+    assert split(found, "segments", "revenue", "2025-12-31") == {
+        "VAS": 369_281,
+        "Marketing Services": 144_973,
+        "FinTech and Business Services": 229_435,
+        "Others": 8_077,
+    }
+    assert sum(split(found, "segments", "revenue", "2024-12-31").values()) == 660_257
+    assert {f.currency for f in found.note.facts} == {"CNY"}
+
+
+def test_a_note_number_above_the_labels_does_not_hide_the_header() -> None:
+    found = read("china_travel_fy2013")
+    assert (
+        split(found, "segments", "revenue", "2013-12-31")["Tourist attraction operations"] == 1448
+    )
+    # The table of 2012 is on a page of its own, whose only sign of the year is its period line.
+    assert (
+        split(found, "segments", "revenue", "2012-12-31")["Tourist attraction operations"] == 1467
+    )
+
+
+def test_the_company_beside_a_total_is_a_segment() -> None:
+    assert split(read("cathay_fy2025"), "segments", "revenue", "2025-12-31") == {
+        "The Company": 105_631,
+        "HK Express": 6_778,
+        "Air Hong Kong": 3_222,
+        "Airline services": 1_135,
+    }
+
+
+def test_a_metric_stated_section_by_section_is_the_group_s() -> None:
+    found = read("wh_group_fy2017")
+    # China's 692 / 103 / 23 / (293) comes first and adds up to its own total too; so does Europe's
+    # line, the only one named `Reportable segment profit` without its `(loss)`.
+    assert split(found, "segments", "operating_income", "2017-12-31") == {
+        "Packaged meats": 1_435,
+        "Fresh pork": 547,
+        "Hog production": 56,
+        "Others": -455,
+    }
+    assert split(found, "segments", "revenue", "2017-12-31")["Packaged meats"] == 11_777
+
+
+def test_a_table_stacked_by_year_is_read_one_year_at_a_time() -> None:
+    found = read("nexteer_fy2020")
+    assert split(found, "segments", "total_assets", "2020-12-31")["North America"] == 1_941
+    assert split(found, "segments", "total_assets", "2019-12-31")["North America"] == 2_042
+
+
+# ── A page of two languages ────────────────────────────────────────────────────────────────────
+
+
+def test_a_table_across_a_bilingual_page_is_not_cut_at_its_gutter() -> None:
+    found = read("greentown_fy2025")
+    assert split(found, "segments", "revenue", "2025-12-31") == {
+        "Property development": 147_190,
+        "Hotel operations": 993,
+        "Property investment": 298,
+        "Project management": 3_066,
+        "Others": 3_420,
+    }
+
+
+def test_when_revenue_is_recognised_is_no_split_of_it() -> None:
+    found = read("greentown_fy2025")
+    members = {f.member_code.removeprefix("hkex:").lower() for f in found.note.facts}
+    assert not any("point in time" in m or "over time" in m for m in members)
+    # The lines are kept as the page prints them.
+    printed = [row[0] for table in found.note.printed for row in table.rows]
+    assert "Recognised at a point in time" in printed
+
+
+@pytest.mark.parametrize(
+    ("raw", "kept"),
+    [
+        ("Revenue\u6536\u5165", "Revenue"),
+        ("\u622a\u81f32024\u5e7412\u670831\u65e5\u6b62", None),  # a Chinese date, not 20241231
+        ("\u6536\u5165", None),
+    ],
+)
+def test_chinese_is_dropped_with_the_digits_it_dates(raw: str, kept: str | None) -> None:
+    word = pt._english(pt.Word(raw, 0.0, 100.0, 0.0, 10.0))
+    assert (word.s if word else None) == kept
+
+
+# ── Lists down the rows ────────────────────────────────────────────────────────────────────────
+
+
+def test_a_list_down_a_segment_table_is_products_and_its_columns_are_the_segments() -> None:
+    found = read("meituan_fy2025")
+    assert split(found, "segments", "revenue", "2025-12-31") == {
+        "Core local commerce": 260_826,
+        "New initiatives": 104_029,
+    }
+    assert split(found, "products", "revenue", "2025-12-31") == {
+        "Delivery services": 96_068,
+        "Commission": 105_477,
+        "Online marketing services": 51_920,
+        "Other services and sales (including interest revenue)": 111_390,
+    }
+
+
+def test_a_table_read_without_its_list_is_kept_with_it() -> None:
+    printed = read("meituan_fy2025").note.printed
+    table = next(t for t in printed if t.rows[0][1:3] == ["Core local commerce", "New initiatives"])
+    assert table.outcome == "read"
+    assert "Delivery services" in [row[0] for row in table.rows]
+    # Nothing this reader set apart, and none of its own markers, is stored as the page's.
+    texts = "\n".join(t.heading for t in printed)
+    assert en_note.DOWN_THE_ROWS not in texts
+    assert "of table" not in texts
+
+
+def test_places_down_the_rows_are_geography_each_metric_in_its_own_list() -> None:
+    found = read("geely_fy2017")
+    revenue = split(found, "geography", "revenue", "2017-12-31")
+    assert (revenue["PRC"], sum(revenue.values())) == (92_168, 92_761)
+    assets = split(found, "geography", "long_lived_assets", "2017-12-31")
+    assert assets == {"Hong Kong, place of domicile": 0, "PRC": 31_442, "Other countries": 107}
+    assert not split(found, "segments", "revenue", "2017-12-31")
+
+
+def test_a_turnover_listed_by_operating_activities_is_the_segments() -> None:
+    # Cheung Kong's note never says `segment`.
+    line = "Turnover of the Group by operating activities for the year is as follows:"
+    assert en_note._SEGMENT.search(line)
+    assert not en_note._SEGMENT.search("Net cash generated by operating activities")
+    assert (
+        next(h.kind for h in VOCABULARY.note.headings if re.search(h.pattern, line)) == "business"
+    )
+
+
+def test_a_company_of_one_segment_has_no_split() -> None:
+    found = read("pacific_basin_fy2025")
+    assert found.pages
+    assert not found.note.facts
+
+
+# ── Rules a page alone cannot show ─────────────────────────────────────────────────────────────
+
+
+def grid(names: list[str], rows: list[tuple[str, list[str]]]) -> pt.Grid:
+    return pt.Grid(names, [pt.Row(a, b) for a, b in rows], [None] * len(names))
+
+
+def test_a_period_line_is_a_running_header_only_where_it_is_the_usual_one() -> None:
+    usual = "For the year ended 31 December 2025\nNotes to the statements\nbody"
+    odd = "For the year ended 31 December 2024\nNotes to the statements\nbody"
+    running = en_note._running([usual] * 9 + [odd])
+    assert en_note._shape("For the year ended 31 December 2025") in running
+    assert en_note._shape("For the year ended 31 December 2024") not in running
+
+
+def test_a_period_spread_over_the_columns_is_not_in_their_names() -> None:
+    assert en_note._without_period(["For Packaged meats", "the Pork", "31 December Others"]) == [
+        "Packaged meats", "Pork", "Others",
+    ]  # fmt: skip
+    assert en_note._without_period(["For ADAS", "Robotics"]) == ["For ADAS", "Robotics"]
+
+
+def test_a_year_of_several_columns_states_its_total_in_the_last() -> None:
+    # Before the biological assets' fair value, that value, and the total, for each year.
+    years: list[int | None] = [2024, 2024, 2024, 2023, 2023, 2023]
+    revenue = pt.Row("Revenue", ["90", "10", "100", "70", "", "70"])
+    assert en_note._pair(pt.Grid([""] * 6, [revenue], years), revenue) == (100, 70)
+
+
+def test_a_table_is_read_without_its_two_timing_lines() -> None:
+    greentown = grid(
+        ["Property sales", "Hotel operations", "Total"],
+        [("Recognised at a point in time", ["147", "0", "147"]),
+         ("Recognised over time", ["0", "11", "11"]),
+         ("Revenue from contracts with customers", ["147", "11", "158"])],
+    )  # fmt: skip
+    blocks, changed = en_note._read_as([greentown], 2025, {158.0}, VOCABULARY.note)
+    table = blocks[-1]
+    assert isinstance(table, pt.Grid)
+    assert [r.label for r in table.rows] == ["Revenue from contracts with customers"]
+    assert changed == [greentown]
+
+
+def test_a_table_is_read_up_to_the_group_s_own_total() -> None:
+    # Continuing segments, their total, a discontinued one, and a total the statement never states.
+    names = ["Retail", "Wholesale", "Total for continuing operations", "Broking", "Total"]
+    jeweller = grid(names, [("Segment revenue", ["198", "20", "218", "13", "231"])])
+    blocks, changed = en_note._read_as([jeweller], 2021, {218.0, 150.0}, VOCABULARY.note)
+    table = blocks[-1]
+    assert isinstance(table, pt.Grid)
+    assert (table.names, table.rows[0].cells) == (
+        ["Retail", "Wholesale", "Total"],
+        ["198", "20", "218"],
+    )
+    assert changed == [jeweller]  # printed whole
+    # Where the statement states the last total, every column is the group's.
+    assert en_note._read_as([jeweller], 2021, {231.0}, VOCABULARY.note) == ([jeweller], [])
+    names = ["Retail", "Wholesale", "Total segments", "Other", "Total"]
+    whole = grid(names, [("Segment revenue", ["198", "20", "218", "0", "218"])])
+    assert en_note._read_as([whole], 2021, {218.0}, VOCABULARY.note) == ([whole], [])
+
+
+def test_one_timing_line_alone_is_the_revenue() -> None:
+    chervon = grid(
+        ["Power tools", "Outdoor", "Total"],
+        [("Revenue from external customers", []), ("Point in time", ["6", "10", "16"])],
+    )
+    blocks, changed = en_note._read_as([chervon], 2025, {16.0}, VOCABULARY.note)
+    assert blocks == [chervon]
+    assert not changed
+
+
+def test_a_list_of_the_statement_s_lines_is_no_list_of_products() -> None:
+    lines = grid(
+        ["Smelting", "Coal", "Total"],
+        [("Sales to external customers", ["6", "10", "16"]), ("Other income", ["1", "1", "2"]),
+         ("Total", ["7", "11", "18"])],
+    )  # fmt: skip
+    assert not en_note._lists_within(lines, 2025, {18.0}, VOCABULARY.note)
+
+
+def test_a_product_split_repeating_the_segments_is_dropped() -> None:
+    segments = [f for f in read("tencent_fy2025").note.facts if f.metric_code == "revenue"]
+    products = [replace(f, axis="hkex:products") for f in segments]
+    # 2024's differs in one figure, so it says something of its own.
+    other = next(f for f in products if str(f.period_ending) == "2024-12-31" and f.partition_id)
+    products = [replace(f, value=f.value + 1e6) if f is other else f for f in products]
+    kept = en_note._once([*segments, *products], VOCABULARY.axes)
+    assert [f for f in kept if f.axis == "hkex:segments"] == segments
+    periods = {str(f.period_ending) for f in kept if f.axis == "hkex:products"}
+    assert periods == {"2024-12-31"}
+
+
+# ── The child process ──────────────────────────────────────────────────────────────────────────
+
+
+def test_a_pdf_is_read_in_its_own_process() -> None:
+    """Two pages of Tencent's own PDF: the whole path, from its bytes."""
+    answer = cn_child.read(
+        (FIXTURES / "hkex" / "tencent_two_pages.pdf").read_bytes(),
+        note=VOCABULARY.note,
+        english=cn_child.English("hkex:", VOCABULARY.axes),
+    )
+    assert not isinstance(answer, cn_child.Unreadable), answer
+    assert answer.period_ending == "2025-12-31"
+    placed = {f.member_code: f.value for f in answer.facts
+              if f.metric_code == "revenue" and str(f.period_ending) == "2025-12-31"}  # fmt: skip
+    assert sum(placed.values()) == 751_766e6
+    assert answer.tables
+
+
+def test_an_english_report_needs_its_vocabulary() -> None:
+    answer = cn_child.read(b"%PDF-", english=cn_child.English("hkex:", {}))
+    assert isinstance(answer, cn_child.Unreadable)

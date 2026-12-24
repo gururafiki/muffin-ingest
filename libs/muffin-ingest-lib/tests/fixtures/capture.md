@@ -353,3 +353,37 @@ muffin-ingest container, with no credential of ours reaching a file.
 
 Re-capture: the same requests from the node. The Yahoo history is frozen in mid-2025, so its rows
 will not change; the calendar changes daily.
+
+## `en_note/*.json` and `hkex/*` — Hong Kong's HKEXnews, captured 2026-12-24
+
+Phase 6c step 10 (umbrella docs/specs/2026-12-23-hong-kong-segments.md).
+
+`en_note/*.json` holds chosen pages of an English annual report as the reader sees them: `texts`
+(each page's text), `words` (`[text, x0, x1, y, size]` for every word, as `pdf_tables.page_words`
+itemised them) and `running` (the lines the whole report repeats, which a few pages cannot show).
+`pages` counts from 1, `source` is `<filing year>_<stock code>`.
+
+| file | what it pins |
+|---|---|
+| `tencent_fy2025.json` | an unlabelled sum under `Revenues`; segments as columns under their year |
+| `china_travel_fy2013.json` | the note's number printed above the labels; 2012's table on its own page |
+| `geely_fy2017.json` | places down the rows, revenue and non-current assets stacked in one table |
+| `cathay_fy2025.json` | US$ columns beside HK$; a segment named `The Company` |
+| `wh_group_fy2017.json` | three columns a year in the statement; segments for China, the U.S., Europe and the group |
+| `greentown_fy2025.json` | Chinese beside English; a table wider than the page's gutter; `over time` lines |
+| `meituan_fy2025.json` | revenue types down the rows of the segment table |
+| `guangfa_bank_fy2020.json` | a bank, split by total operating income |
+| `nexteer_fy2020.json` | 2020 over 2019 in one table |
+| `chow_tai_fook_fy2026.json` | a March year end; a note number beside the figures |
+| `pacific_basin_fy2025.json` | one segment; notes in two text columns |
+| `byd_electronic_fy2020.json` | geography only |
+
+`hkex/list_20260409.json` is the whole market's answer for 2026-04-09
+(`/search/titleSearchServlet.do`, `t1code=40000&t2code=40100`, `fromDate=toDate=20260409`,
+`stockId=-1`), byte for byte. `hkex/tencent_two_pages.pdf` is pages 130 and 194 of Tencent's FY2025
+report (`/listedco/listconews/sehk/2026/0409/2026040901231.pdf`), cut with
+`PdfDocument.import_pages`.
+
+To re-capture a report: fetch its PDF from the link its list row gives, then for each page write
+`en_note.open_report(document).texts[n]`, `pdf_tables.page_words(document, n)` and
+`en_note.open_report(document).running`.

@@ -216,3 +216,10 @@ def test_the_code_location_keeps_every_name_and_setting_state_is_keyed_on() -> N
         + "\n\nIf deliberate: MUFFIN_UPDATE_SNAPSHOT=1 pytest "
         "tests/test_definitions_snapshot.py, then read the diff."
     )
+
+
+def test_the_code_location_validates() -> None:
+    """What `dagster definitions validate` proves in CI. Loading the definitions does not resolve
+    the asset graph: a dependency between two grids with no partition mapping passed every test
+    here and failed the image (2026-12-24)."""
+    dg.Definitions.validate_loadable(loaded_defs())

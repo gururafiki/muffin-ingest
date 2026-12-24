@@ -36,7 +36,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
-from muffin_ingest.facets.segment_note import NoteVocabulary
+from muffin_ingest.facets.segment_note import NoteTable, NoteVocabulary
 from muffin_ingest.facets.segments import SegmentFact, assign_partitions
 
 #: A report is refused above this, unread. The edge set 12 MB where a 9.15 MB report fitted its
@@ -490,6 +490,8 @@ class CnParseResult:
     period_ending: str | None
     #: `note` when the facts came from the segment note (`cn_note`), else "".
     form: str = ""
+    #: The note's tables as printed, from a reader that keeps them (`en_note`).
+    tables: tuple[NoteTable, ...] = ()
 
 
 def tidy_member_name(raw: str) -> str:
