@@ -822,7 +822,8 @@ def by_section(grid: Grid) -> list[Block]:
             ):
                 # The same service `over time` and `at a point in time` (Sunac Services) is one.
                 lines = [("", r) for r in _merged([r for _, r in lines])]
-            if len({r.label for _, r in lines}) < len(lines):
+            crossed = len({r.label for _, r in lines}) < len(lines)
+            if crossed:
                 # `Casino`, `Rooms` ... under `Wynn Palace:` and again under `Wynn Macau:`.
                 lines = [
                     (h, Row(f"{h.rstrip(': ')} \u2013 {r.label}" if h else r.label, r.cells))
@@ -833,6 +834,14 @@ def by_section(grid: Grid) -> list[Block]:
                 whole = [*listed, total]
                 continue
             every = listed if len(listed) == len(every) else every
+            if crossed and len(every) > 1 and adds_up(every, row):
+                # Two splits at once, so finer than either: read after every table that states one
+                # (First Pacific's divisions, which its revenue note lists under each kind of sale).
+                for heading, rows in sections:
+                    emit(heading, rows)
+                emit(ONE_LIST, [*every, total])
+                sections = [("", [])]
+                continue
             if len(every) > 1 and adds_up(every, row):
                 # The heading nearest the first row: `31 December 2025`, then `Types of goods`.
                 first = next(n for n, (_, rows) in enumerate(sections) if rows)

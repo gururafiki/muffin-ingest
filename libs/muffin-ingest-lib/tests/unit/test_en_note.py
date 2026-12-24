@@ -612,6 +612,32 @@ def test_a_figure_left_of_the_names_is_no_part_of_them() -> None:
     ]  # fmt: skip
 
 
+def test_a_list_crossing_two_splits_is_for_a_later_reading() -> None:
+    """First Pacific lists its divisions under each kind of sale, before the segment table that
+    states the divisions themselves; read first, `Sale of goods - Infrastructure` was served."""
+    sales = pt.Grid(
+        ["", ""],
+        [pt.Row("Sale of goods", []), pt.Row("Food", ["70", "68"]), pt.Row("Power", ["6", "5"]),
+         pt.Row("Rendering of services", []), pt.Row("Food", ["10", "9"]),
+         pt.Row("Power", ["14", "12"]), pt.Row("Total", ["100", "94"])],
+        [2025, 2024],
+    )  # fmt: skip
+    blocks = pt.by_section(sales)
+    whole = blocks[blocks.index(pt.ONE_LIST) + 1]
+    assert isinstance(whole, pt.Grid)
+    assert [r.label for r in whole.rows] == [
+        "Sale of goods \u2013 Food", "Sale of goods \u2013 Power",
+        "Rendering of services \u2013 Food", "Rendering of services \u2013 Power", "Total",
+    ]  # fmt: skip
+    first = en_note._read_as(blocks, 2025, {100.0}, VOCABULARY.note)[0]
+    assert whole not in first
+    # What the page prints is still there, list by list.
+    assert [[r.label for r in b.rows] for b in first if isinstance(b, pt.Grid)] == [
+        ["Food", "Power"], ["Food", "Power"],
+    ]  # fmt: skip
+    assert whole in en_note._read_as(blocks, 2025, {100.0}, VOCABULARY.note, folded=True)[0]
+
+
 def test_a_note_number_may_have_a_decimal() -> None:
     row = pt.Row("Revenue", ["17.4", "6,870,957,074.51", "7,057,403,684.42"])
     assert en_note._pair(pt.Grid([""] * 3, [row], [None] * 3), row) == (
