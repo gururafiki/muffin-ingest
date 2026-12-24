@@ -71,6 +71,9 @@ _CURRENCY = {
     "USD": "USD", "S$": "SGD", "SGD": "SGD", "A$": "AUD", "EUR": "EUR", "€": "EUR", "GBP": "GBP",
     "£": "GBP", "JPY": "JPY", "MOP": "MOP", "CAD": "CAD", "C$": "CAD", "HONG KONG DOLLARS": "HKD",
     "UNITED STATES DOLLARS": "USD", "US DOLLARS": "USD", "$": None,
+    # `(All amounts in Hong Kong dollar thousands unless otherwise stated)`: said once over the
+    # statement, with nothing over its columns (Xinyi Glass FY2007-FY2019).
+    "HONG KONG DOLLAR": "HKD", "UNITED STATES DOLLAR": "USD", "US DOLLAR": "USD",
 }  # fmt: skip
 _MONEY = "|".join(re.escape(c) for c in sorted(_CURRENCY, key=len, reverse=True))
 _THOUSAND = (
@@ -211,7 +214,9 @@ _NOT_STATEMENT = re.compile(
 @dataclass(slots=True)
 class Statement:
     page: int
-    unit: Unit
+    #: None where the report states none: nothing is read then, because a figure in thousands read
+    #: as full amounts still adds up (Xinyi Glass was stored 1,000 times too small, 2026-12-24).
+    unit: Unit | None
     #: (metric, value in the statement's unit, how many years before the report's)
     figures: list[tuple[str, float, int]] = field(default_factory=list)
 
@@ -364,6 +369,16 @@ def _statement_rank(text: str) -> int | None:
     return {3: 1, 2: 2}.get(points)
 
 
+def _unit_of_the_notes(texts: Sequence[str]) -> Unit | None:
+    """The multiple the most of the notes' pages state, for a statement that states none. None on a
+    tie, and a bare currency is no statement of a multiple."""
+    pages = Counter(u for t in texts if (u := unit_in(t)) is not None and u.scale != 1.0)
+    ranked = pages.most_common(2)
+    if not ranked or (len(ranked) == 2 and ranked[0][1] == ranked[1][1]):
+        return None
+    return ranked[0][0]
+
+
 def find_statement(report: Report) -> Statement | None:
     """The audited consolidated income statement: titled so or built so, not a multi-year summary,
     not a note, and holding a revenue (or a bank's total income) line of two years. Pages after the
@@ -401,8 +416,9 @@ def find_statement(report: Report) -> Statement | None:
                 unit_in(printed)
                 or unit_in(report.texts[i])
                 or unit_in("\n".join(report.texts[max(0, i - 3) : i + 4]))
+                or _unit_of_the_notes(report.texts[i + 1 :])
             )
-            return Statement(i, unit or Unit(None, 1.0), figures)
+            return Statement(i, unit, figures)
     return None
 
 
@@ -707,6 +723,7 @@ def printed_totals(
     blocks: Sequence[pt.Block],
     vocabulary: sn.NoteVocabulary,
     statement: Statement,
+    unit: Unit,
     year_end: tuple[int, int, int],
 ) -> tuple[list[sn.Anchor], list[sn.Anchor]]:
     """The totals the note's own tables print, as anchors: (for every table, for one that reaches
@@ -725,7 +742,7 @@ def printed_totals(
         if not value or year_end[0] - year not in (0, 1):
             return
         anchor = _anchor(
-            _CONCEPTS[metric], value, statement.unit, year, year_end, instant=metric in sn.STOCKS
+            _CONCEPTS[metric], value, unit, year, year_end, instant=metric in sn.STOCKS
         )
         if metric not in _LEARNT:
             every.append(anchor)
@@ -936,32 +953,36 @@ def read(
     statement = find_statement(report)
     year_end = fiscal_year_end(report, statement)
     pages = note_pages(report, statement)
-    if statement is not None and statement.unit.currency is None:
-        statement.unit = Unit(_currency_of(report), statement.unit.scale)
+    unit = statement.unit if statement is not None else None
+    if statement is not None and unit is not None and unit.currency is None:
+        unit = statement.unit = Unit(_currency_of(report), unit.scale)
     if statement is None or year_end is None or not pages:
         return Read(sn.NoteRead(), statement, year_end, pages)
     blocks = note_blocks(report, pages, year_end[0])
-    stated = [
-        _anchor(c, v, statement.unit, year_end[0] - back, year_end)
-        for c, v, back in statement.figures
-    ]
     blocks, changed = _read_as(
         blocks, year_end[0], {v for _, v, _ in statement.figures}, vocabulary
     )
-    every, last_resort = printed_totals(blocks, vocabulary, statement, year_end)
+    stated: list[sn.Anchor] = []
+    every: list[sn.Anchor] = []
+    last_resort: list[sn.Anchor] = []
+    if unit is not None:
+        stated = [
+            _anchor(c, v, unit, year_end[0] - back, year_end) for c, v, back in statement.figures
+        ]
+        every, last_resort = printed_totals(blocks, vocabulary, statement, unit, year_end)
     note = sn.read_note(
         pt.to_html(blocks),
         [*stated, *every],
         vocabulary,
         axis_prefix=axis_prefix,
         axes=axes,
-        default_scale=statement.unit.scale,
+        default_scale=unit.scale if unit is not None else None,
         detect_numbers=True,
         fallback=[*every, *last_resort],
     )
     note.facts = _once(note.facts, axes)
     note.printed = _as_printed(note.printed, changed)
-    return Read(note, statement, year_end, pages, statement.unit)
+    return Read(note, statement, year_end, pages, unit)
 
 
 def open_report(document: object) -> Report:
