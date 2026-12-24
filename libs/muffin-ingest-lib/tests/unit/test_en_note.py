@@ -888,6 +888,37 @@ def test_what_the_first_wide_read_found() -> None:
     assert sorted(hotels.values()) == [1, 83, 128, 230, 2_207]
 
 
+def test_a_statement_no_column_holds_is_read_from_its_text() -> None:
+    """CLP FY2017 sets its profit or loss beside its other comprehensive income, and the reader took
+    the revenue of the Scheme of Control (39,259) from a later page."""
+    unit, figures = stated("clp_fy2017")
+    assert unit == en_note.Unit("HKD", 1e6)
+    assert figures == [("Revenue", 92_073.0, 0), ("Revenue", 79_434.0, 1)]
+    older_first = "2016 2017\nHK$M HK$M\nTurnover 2, 3 79,434 92,073\nRevenue growth 4 5\n"
+    assert en_note._figures_in_text(older_first) == figures
+    # Only the line itself: not a sentence, a share or a later total.
+    prose = "2017 2016\nRevenue grew by 12,639 79,434\nRevenue (%) 100.0 100.0 100.0\n"
+    assert en_note._figures_in_text(prose) == []
+
+
+def test_figures_beside_the_years_columns_are_still_the_years() -> None:
+    """Rusal sets the parts of its gross profit left of each year's column."""
+    assert stated("rusal_fy2017")[1] == [("Revenue", 9_969.0, 0), ("Revenue", 7_983.0, 1)]
+    revenue = pt.Row("REVENUE", ["9,969", "", "7,983", ""])
+    gross = pt.Row("GROSS PROFIT", ["", "2,786", "", "1,953"])
+    years: list[int | None] = [None, 2017, None, 2016]
+    grid = pt.Grid(["", "USD MILLION", "", "USD MILLION"], [revenue, gross], years)
+    assert en_note._pair(grid, revenue) == (9_969.0, 7_983.0)
+    assert en_note._pair(grid, gross) == (2_786.0, 1_953.0)
+
+
+def test_the_group_over_two_years_names_no_column() -> None:
+    """Z-Obee: with a name over them its lists were read as one table of segments, and added up to
+    nothing."""
+    found = split(read("z_obee_fy2015"), "segments", "revenue", "2014-03-31")
+    assert sorted(found.values()) == [1, 130]
+
+
 def test_a_period_over_a_table_s_rows_names_no_group() -> None:
     """China Overseas Grand Oceans: a product called `For the year ended 31 December 2019`."""
     assert en_note._group_name(["For the year ended 31 December 2019"]) == ""

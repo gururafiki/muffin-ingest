@@ -398,6 +398,9 @@ itemised them) and `running` (the lines the whole report repeats, which a few pa
 | `melco_fy2025.json` | an operating income that is a profit |
 | `cimc_fy2012.json` | a unit stated only on the facing page |
 | `far_east_horizon_fy2025.json` | revenue printed as three lines, and a product list of one of them |
+| `z_obee_fy2015.json` | `Group` over two years, above lists that stack in one table |
+| `clp_fy2017.json` | two statements side by side, a line of each in every row |
+| `rusal_fy2017.json` | parts of the revenue in columns beside the years' own |
 | `ck_hutchison_fy2025.json` | a US dollar column left of the names; a nameless row of three lines that are no revenue |
 | `east_asia_fy2025.json` | the end of a paragraph above a table's column names |
 | `shangri_la_fy2019.json` | groups with nameless sums, and a named subtotal of two of them |

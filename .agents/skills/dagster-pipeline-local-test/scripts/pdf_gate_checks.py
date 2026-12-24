@@ -45,11 +45,15 @@ def against_the_old(old: dict[str, dict], new: dict[str, dict]) -> None:
         print("  LOST", new[a]["code"], a, old[a].get("stated"), "->", new[a].get("stated"))
     for a in both:
         now = splits(new[a])
-        for key, members in splits(old[a]).items():
-            before = sum(bool(v) for v in members.values())
-            after = sum(bool(v) for v in now.get(key, {}).values())
-            if after < before and a not in lost:
-                print("  FEWER", new[a]["code"], a, key, before, "->", after, list(members)[:5])
+        for (axis, period), members in splits(old[a]).items():
+            # A split read under another axis is not lost: a product list that repeats the segments
+            # is dropped once the segment table itself is read.
+            held = [collections.Counter(m.values()) for (_, p), m in now.items() if p == period]
+            figures_ = collections.Counter(v for v in members.values() if v)
+            before, after = len(members), len(now.get((axis, period), {}))
+            if after < before and a not in lost and not any(figures_ <= h for h in held):
+                print("  FEWER", new[a]["code"], a, axis, period, before, "->", after,
+                      list(members)[:5])  # fmt: skip
 
 
 def figures(record: dict) -> dict[tuple[str, int], float]:

@@ -352,8 +352,8 @@ def _pair(grid: pt.Grid, row: pt.Row, *, company: bool = False) -> tuple[float, 
     # A dash is a year without the figure (a business bought or begun since).
     # A `Note` column has no year where the two years' columns do.
     dated = [k for k in at if grid.years[k] is not None]
-    if len({grid.years[k] for k in dated}) == 2:
-        at = dated
+    if len({grid.years[k] for k in dated}) == 2 and all(row.cells[k] for k in dated):
+        at = dated  # not where the figures stand beside the years' columns (Rusal's)
     values = [
         0.0 if re.fullmatch(r"[-\u2013\u2014\u2212]", row.cells[k]) else pt.amount(row.cells[k])
         for k in at
@@ -431,6 +431,33 @@ def _opening_revenue(
     if not any(_PART_OF_REVENUE.match(label) for label, _ in parts):
         return None
     return sum(p[0] for _, p in parts), sum(p[1] for _, p in parts)
+
+
+#: `Revenue 2 92,073 79,434`: a name, its notes, and two years of it.
+_TWO_YEARS = re.compile(
+    r"^(?P<name>[A-Za-z][A-Za-z ,&()-]*?)(?:\s+\d{1,2}(?:\([a-z]\))?(?:\s*[&,/]\s*\d{1,2})*)?"
+    r"\s+(?P<now>\d[\d,]*(?:\.\d+)?)\s+(?P<before>\d[\d,]*(?:\.\d+)?)$"
+)
+
+
+def _figures_in_text(text: str) -> list[tuple[str, float, int]]:
+    """The revenue line of a page two statements share side by side (CLP FY2017, VTech): its rows
+    hold a line of each and no column is one statement's, and its TEXT runs down one at a time."""
+    years = [int(y) for y in re.findall(r"\b(?:19|20)\d\d\b", text[:400])]
+    pairs = [(a, b) for a, b in pairwise(years) if abs(a - b) == 1]
+    found: dict[str, tuple[float, float]] = {}
+    for line in text.splitlines():
+        m = _TWO_YEARS.match(line.strip())
+        if m is None:
+            continue
+        for concept, pattern in (
+            (REVENUE, _TOTAL_REVENUE), (REVENUE, _REVENUE), (TOTAL_INCOME, _TOTAL_INCOME),
+        ):  # fmt: skip
+            now, before = pt.amount(m["now"]), pt.amount(m["before"])
+            if pattern.match(m["name"]) and concept not in found and now and before:
+                found[concept] = (now, before) if not pairs or pairs[0][0] > pairs[0][1] else (
+                    before, now)  # fmt: skip
+    return [(c, v, n) for c, pair in found.items() for n, v in enumerate(pair)]
 
 
 def _statement_figures(
@@ -617,6 +644,8 @@ def find_statement(report: Report) -> Statement | None:
         grids = [b for b in report.blocks(i) if isinstance(b, pt.Grid)]
         company = _WITH_THE_COMPANY.search(report.texts[i][:900]) is not None
         figures = _statement_figures(grids, company=company)
+        if not figures and _TITLE.search(report.texts[i][:900]):
+            figures = _figures_in_text(report.texts[i])
         figures = _of_one_kind(
             figures,
             bank=_is_a_bank_s(report.texts[i]),
@@ -823,6 +852,8 @@ def note_blocks(report: Report, pages: Iterable[int], year: int) -> list[pt.Bloc
                 part for g in pt.by_year(_without_shares(block)) for part in _years_down(g)
             ]:
                 grid.names = _without_period([_named(n) for n in grid.names])
+                if all(re.fullmatch(r"(?i)(?:the\s+)?group|consolidated|", n) for n in grid.names):
+                    grid.names = [""] * len(grid.names)  # `Group` over two years names no column
                 grid.rows = [pt.Row(_labelled(r.label), r.cells) for r in grid.rows]
                 # `4 OPERATING SEGMENT INFORMATION` over the table leaves the note's number above
                 # the labels, where it reads as a figure and the header as a row of them.
