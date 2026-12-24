@@ -2019,8 +2019,31 @@ def segment_facts(
         extra_facts,
     )
     if not _splits_the_company(widened, xml, concepts):
-        return facts
+        return _with_the_figures_of(facts, widened)
     return beside(facts, widened)
+
+
+def _with_the_figures_of(
+    facts: Sequence[SegmentFact], refused: Sequence[SegmentFact]
+) -> list[SegmentFact]:
+    """`facts`, and unplaced beside them the figures only a refused reading holds.
+
+    A RULE DECIDES THE SPLIT, NEVER WHAT IS KEPT (the user, 2026-12-06): NextEra states one
+    segment's revenue on the axis, 7,542 m of 24,753 m. That is no split of the company, and it is
+    still what the filing says of that segment."""
+
+    def key(f: SegmentFact) -> tuple[object, ...]:
+        return (*_bucket(f), f.member_code, f.qualifiers)
+
+    held = {key(f) for f in facts}
+    return [
+        *facts,
+        *(
+            replace(f, partition_id=0, reconciled_to=None)
+            for f in refused
+            if f.metric_code in _ADDS_UP and key(f) not in held
+        ),
+    ]
 
 
 def beside(facts: Sequence[SegmentFact], widened: Sequence[SegmentFact]) -> list[SegmentFact]:

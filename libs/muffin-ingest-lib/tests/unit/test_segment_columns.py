@@ -919,6 +919,33 @@ def test_a_fallback_split_that_states_a_small_part_of_the_company_is_refused() -
     assert placed(546, {"country:US": 540, "country:CA": 0}) == {}
 
 
+def test_the_figures_of_a_refused_fallback_are_kept_unplaced() -> None:
+    # NextEra FY2024 (0000753308-25-000011, USD m): one of its two segments is on the axis, and
+    # nothing else says what it sold.
+    sales = "RegulatedAndUnregulatedOperatingRevenue"
+    vocabulary = Vocabulary(
+        tuple(AXES), tuple(CONCEPTS), (), 21, (ConceptSpec("revenue", sales, 58),)
+    )
+    profit = {"nee:NEERSegmentMember": 2299, "nee:FPLMember": 4543}
+    document = instance(
+        [
+            year(sales, 24753),
+            year(sales, 7542, {BIZ: "nee:NEERSegmentMember"}),
+            # Read without the fallback too, and kept once: two rows of one key fail the upsert.
+            year(REV, 31, {BIZ: "nee:CorporateMember"}),
+            year("OperatingIncomeLoss", 6842),
+            *(year("OperatingIncomeLoss", v, {BIZ: m}) for m, v in profit.items()),
+        ]
+    )
+    out = segment_facts(document, vocabulary)
+    kept = [f for f in out if f.metric_code == "revenue"]
+    assert [(f.member_code, f.value, f.partition_id, f.reconciled_to) for f in kept] == [
+        ("nee:CorporateMember", 31, 0, None),
+        ("nee:NEERSegmentMember", 7542, 0, None),
+    ]
+    assert split([f for f in out if f.metric_code == "operating_income"], BIZ) == profit
+
+
 def test_a_fallback_split_is_measured_by_its_lines_not_by_the_total_it_was_given() -> None:
     # Aegon FY2024 (0001193125-25-037543, EUR m): premiums add up over its regions, and its
     # insurance revenue, which has two of them, was placed against the whole of 4,923 m.

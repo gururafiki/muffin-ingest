@@ -1531,7 +1531,11 @@ def test_a_fallback_split_of_a_small_part_of_the_company_is_not_its_split() -> N
     vocabulary = _vocabulary((ConceptSpec("revenue", lease, 50),))
     bank = instance([fact(REV, 9541, **YEAR), *by_segment])
     assert not segments.places_a_split(segments.segment_facts(bank, vocabulary))
-    assert segments.segment_facts(bank, vocabulary) == segment_facts_from(bank, AXES, CONCEPTS)
+    # Its lines are still what the filing states of those segments, and are kept unplaced.
+    assert [
+        (f.member_code, f.value, f.partition_id, f.reconciled_to)
+        for f in segments.segment_facts(bank, vocabulary)
+    ] == [("fcnca:RailMember", 680, 0, None), ("fcnca:CommercialBankMember", 370, 0, None)]
     # The company's revenue is the largest it states with no dimension: not a segment's, and not
     # its revenue from contracts, whichever is filed first or ranks higher.
     total = "Revenues"
