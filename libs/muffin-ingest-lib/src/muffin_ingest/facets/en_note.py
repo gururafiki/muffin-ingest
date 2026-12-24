@@ -607,13 +607,14 @@ def _read_as(
     revenues: Collection[float],
     vocabulary: sn.NoteVocabulary,
 ) -> tuple[list[pt.Block], list[pt.Grid]]:
-    """The blocks as they are read, and the tables read without some of their rows.
+    """The blocks as they are read, and the tables read without part of what they print.
 
-    TWO KINDS OF ROWS ADD UP TO THE REVENUE AND ARE NOT SEGMENTS, so a table is read by its columns
-    without them. `At a point in time` and `over time` say when revenue is recognised (Greentown's
-    147,326 and 10,936). A list of goods or places down the rows is a split of its own, read by
-    itself after the note's tables (Meituan's delivery, commission and marketing revenue across
-    its three segments). One timing line alone is the revenue itself (Chervon's `Point in time`)."""
+    A table can run on past the group's own total (`_columns_of_the_group`). And two kinds of rows
+    add up to the revenue and are not segments, so a table is read by its columns without them:
+    `at a point in time` and `over time` say when revenue is recognised (Greentown's 147,326 and
+    10,936), and a list of goods or places is a split of its own, read by itself after the note's
+    tables (Meituan's delivery, commission and marketing revenue across its three segments). One
+    timing line alone is the revenue itself (Chervon's `Point in time`)."""
     out: list[pt.Block] = []
     after: list[pt.Block] = []
     changed: list[pt.Grid] = []
@@ -627,9 +628,16 @@ def _read_as(
         if len(timing) < 2 or len(timing) == len(figures):
             timing = []
         rows = [r for r in block.rows if not any(r is t for t in timing)]
-        grid = pt.Grid(list(block.names), rows, list(block.years))
+        kept = _columns_of_the_group(block, revenues)
+        grid = pt.Grid(
+            block.names[:kept],
+            [pt.Row(r.label, r.cells[:kept]) for r in rows],
+            block.years[:kept],
+        )
+        if kept < len(block.names):
+            grid.names[-1] = "Total"  # `Total for continuing operations`
         lists = _lists_within(grid, years[id(block)], revenues, vocabulary)
-        if not timing and not lists:
+        if not timing and not lists and kept == len(block.names):
             out.append(block)
             continue
         across = lists and not any(re.search(r"(?i)\bcontinuing\b", n) for n in grid.names)
@@ -644,6 +652,20 @@ def _read_as(
             named = [] if re.search(r"(?i)segment|division", heading) else [heading]
             after.extend([DOWN_THE_ROWS, *filter(None, named), listed])
     return [*out, *after], changed
+
+
+def _columns_of_the_group(grid: pt.Grid, revenues: Collection[float]) -> int:
+    """How many of the columns state the group: all of them, or up to the first total when that is
+    the statement's revenue and the last is not. Shenzhen Investment sets its discontinued
+    operations, their own total and a grand total after its continuing segments."""
+    totals = [k for k, n in enumerate(grid.names) if _TOTAL_NAME.match(n)]
+    if len(totals) < 2 or totals[0] < 2:
+        return len(grid.names)
+    first, last = totals[0], totals[-1]
+    for row in grid.rows:
+        if row.cells and pt.amount(row.cells[first]) in revenues:
+            return len(grid.names) if pt.amount(row.cells[last]) in revenues else first + 1
+    return len(grid.names)
 
 
 def _without(grid: pt.Grid, lists: Sequence[pt.Grid], vocabulary: sn.NoteVocabulary) -> pt.Grid:

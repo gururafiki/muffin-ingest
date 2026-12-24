@@ -285,6 +285,25 @@ def test_a_table_is_read_without_its_two_timing_lines() -> None:
     assert changed == [greentown]
 
 
+def test_a_table_is_read_up_to_the_group_s_own_total() -> None:
+    # Continuing segments, their total, a discontinued one, and a total the statement never states.
+    names = ["Retail", "Wholesale", "Total for continuing operations", "Broking", "Total"]
+    jeweller = grid(names, [("Segment revenue", ["198", "20", "218", "13", "231"])])
+    blocks, changed = en_note._read_as([jeweller], 2021, {218.0, 150.0}, VOCABULARY.note)
+    table = blocks[-1]
+    assert isinstance(table, pt.Grid)
+    assert (table.names, table.rows[0].cells) == (
+        ["Retail", "Wholesale", "Total"],
+        ["198", "20", "218"],
+    )
+    assert changed == [jeweller]  # printed whole
+    # Where the statement states the last total, every column is the group's.
+    assert en_note._read_as([jeweller], 2021, {231.0}, VOCABULARY.note) == ([jeweller], [])
+    names = ["Retail", "Wholesale", "Total segments", "Other", "Total"]
+    whole = grid(names, [("Segment revenue", ["198", "20", "218", "0", "218"])])
+    assert en_note._read_as([whole], 2021, {218.0}, VOCABULARY.note) == ([whole], [])
+
+
 def test_one_timing_line_alone_is_the_revenue() -> None:
     chervon = grid(
         ["Power tools", "Outdoor", "Total"],
