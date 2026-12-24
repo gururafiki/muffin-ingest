@@ -1521,8 +1521,15 @@ _RECOGNITION = re.compile(
 )
 
 
+#: The group with and without a business it merged with, `The Group before acquired business` and
+#: `Acquired subsidiary`: how accounts were restated (Tong Ren Tang), not what earns the revenue.
+_MERGED = re.compile(r"(?i)\bbefore\s+(?:the\s+)?acquired\s+business")
+
+
 def _of_recognition(grid: pt.Grid) -> bool:
     members = [r.label for r in grid.rows if r.cells and r.label != "Total"]
+    if any(_MERGED.search(n) for n in [*members, *grid.names]):
+        return True
     if any(grid.names):
         return any(_HOW.search(n) for n in grid.names)
     others = [m for m in members if not _HOW.search(m)]

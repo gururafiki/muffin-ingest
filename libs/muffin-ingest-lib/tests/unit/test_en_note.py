@@ -1082,6 +1082,17 @@ def test_a_list_under_when_revenue_is_recognised_says_what_earns_it() -> None:
     assert _supplied("5. REVENUE", _rows(*lines, ("Others", ["1", "1"]))) == [en_note.SEGMENT_NOTE]
 
 
+def test_the_group_before_a_merger_is_no_line_of_business() -> None:
+    """Tong Ren Tang restates its revenue for a business it merged with."""
+    merged = ("The Group before acquired business", ["2,898", "2,430"])
+    assert en_note._of_recognition(_rows(merged, ("Acquired subsidiary", ["13", "9"])))
+    assert not en_note._of_recognition(_rows(("Tea", ["2,898", "2,430"]), ("Acquired", ["1", "1"])))
+    across = pt.Grid(
+        ["The Group before acquired business", "Acquired subsidiary"], [], [None, None]
+    )
+    assert en_note._of_recognition(across)
+
+
 def test_a_day_in_figures_over_a_column_is_its_year() -> None:
     """China Foods heads its columns `31/12/2019` and `31/12/2018`."""
     juices = pt.Grid(["31/12/2019", "31/12/2018"], [pt.Row("Juices", ["2", "3"])], [None, None])
