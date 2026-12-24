@@ -92,8 +92,9 @@ KEPT: dict[str, int] = {
     "aapl_10q_2026q3": 2,
     # Goodwill by acquisition (Wiz 22.7 bn), revenue reclassified from cash-flow hedges.
     "googl_10q_2026q3": 6,
-    # Chevron USA's revenue (a legal entity), Tengiz's (an equity investee), eliminations.
-    "cvx_10k_2025": 67,
+    # Chevron USA's revenue (a legal entity), Tengiz's (an equity investee), eliminations; and since
+    # 2026-12-24 the segments' sales after those to each other, 15 figures under `Revenues`.
+    "cvx_10k_2025": 82,
     # Corporate and eliminations, intersegment columns beside the segment ones.
     "scco_10k_2018": 58,
     # Intersegment eliminations, a joint venture.

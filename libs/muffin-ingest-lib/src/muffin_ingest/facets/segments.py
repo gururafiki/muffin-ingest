@@ -915,8 +915,7 @@ def segment_facts_from(
             elif c.rest and c.rest != taken_by.rest:
                 rest_of.append(c)
             elif c.value != taken_by.value:
-                under = f"{c.rest};concept={c.concept}" if c.rest else f"concept={c.concept}"
-                kept.append(replace(_kept_row(c), qualifiers=under))
+                kept.append(replace(_kept_row(c), qualifiers=_under_concept(c)))
         candidates = [*column, *rest_of]
         gone = {id(row) for row in replaced}
         kept = [row for row in kept if id(row) not in gone]
@@ -925,6 +924,8 @@ def segment_facts_from(
     # counted twice inside its own partition. A SECOND FACT THAT DIFFERS IN ITS QUALIFIERS is a
     # different figure (an intersegment column beside the external one): the first in document
     # order takes part in the split, as it always has, and the other is kept under its qualifiers.
+    # One that differs in its CONCEPT alone is kept under that: a segment's revenue from contracts
+    # beside its total revenue.
     # A QUALIFIER AXIS AT NEGATIVE PRIORITY YIELDS to a plain figure, whatever the order: a
     # concentration benchmark is the concentration note's device, and Markel states its Markel
     # Ventures revenue plainly (578,756k) and again under `RevenueFromContractWithCustomerMember`
@@ -956,6 +957,8 @@ def segment_facts_from(
             continue
         if c.rest and c.rest != first.rest:
             keep_qualified(c)
+        elif c.concept != first.concept and abs(c.value - first.value) > _tolerance(first.value):
+            kept.append(replace(_kept_row(c), qualifiers=_under_concept(c)))
 
     # A cross-tab summed both ways (below) is built from EVERY figure, the yielding ones included:
     # built after they are set aside, a parent stated only under a benchmark looks unstated and is
@@ -1197,6 +1200,11 @@ def _kept_row(c: _Candidate) -> SegmentFact:
         partition_id=0,
         qualifiers=c.rest,
     )
+
+
+def _under_concept(c: _Candidate) -> str:
+    """The qualifiers of a figure whose key another concept's figure takes."""
+    return f"{c.rest};concept={c.concept}" if c.rest else f"concept={c.concept}"
 
 
 def _count(placement: dict[str, int]) -> int:

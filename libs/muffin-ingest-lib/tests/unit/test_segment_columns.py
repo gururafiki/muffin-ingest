@@ -890,3 +890,27 @@ def test_the_fallback_gives_revenue_its_split_and_moves_no_other_metric() -> Non
     out = segment_facts(document, vocabulary)
     assert split([f for f in out if f.metric_code == "revenue"], GEO) == sales
     assert split([f for f in out if f.metric_code == "total_assets"], GEO) == held
+
+
+def test_a_second_concept_s_figure_for_one_line_is_kept_beside_the_first() -> None:
+    # Tanger FY2025 (0001628280-26-012252): its one segment's total revenue and its lease income.
+    # Revenue has one row a line, so the figure filed second was dropped.
+    segment = {BIZ: "skt:TangerSingleReportingSegmentMember"}
+    out = segment_facts_from(
+        instance(
+            [
+                year(REV, 547, segment),
+                year("Revenues", 571.79, segment),
+                # The same figure at other decimals is one figure.
+                year("Revenues", 547.2, {BIZ: "x:OtherMember"}),
+                year(REV, 547, {BIZ: "x:OtherMember"}),
+            ]
+        ),
+        AXES,
+        TWO_CONCEPTS,
+    )
+    assert unplaced(out, BIZ) == {
+        ("skt:TangerSingleReportingSegmentMember", "", 547),
+        ("skt:TangerSingleReportingSegmentMember", "concept=Revenues", 571.79),
+        ("x:OtherMember", "", 547.2),
+    }
