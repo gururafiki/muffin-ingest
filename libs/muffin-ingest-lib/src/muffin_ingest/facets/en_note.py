@@ -420,7 +420,7 @@ def _opening_revenue(
         if min(pair) < 0 or (_AFTER_REVENUE.search(label) and not _PART_OF_REVENUE.match(label)):
             break
         so_far = [sum(p[n] for _, p in parts) - pair[n] for n in (0, 1)]
-        if not label and len(parts) > 1:
+        if not label and len(parts) > 1 and any(_PART_OF_REVENUE.match(name) for name, _ in parts):
             if max(map(abs, so_far)) <= len(parts) + 1:
                 continue  # their total so far
             # A line between them was not read: the total is the revenue all the same.
@@ -1062,6 +1062,12 @@ def _folded(grid: pt.Grid, vocabulary: sn.NoteVocabulary) -> pt.Grid:
             rows.append(row)
             since = len(rows)
             continue
+        if re.match(r"(?i)sub[- ]?total\b", row.label) and any(
+            pt.adds_up(rows[n:], row)
+            for n in range(len(rows) - 1)
+            if all(r.cells for r in rows[n:])
+        ):
+            continue  # of groups already folded (Shangri-La's hotels and their management)
         lines = rows[since:]
         if (
             not row.label and len(lines) > 1 and pt.adds_up(lines, row)
@@ -1084,9 +1090,16 @@ def _folded(grid: pt.Grid, vocabulary: sn.NoteVocabulary) -> pt.Grid:
     return out
 
 
+#: `For the year ended 31 December 2019` over a table's rows says when, and names no group of them.
+_A_PERIOD = re.compile(
+    r"(?i)^(?:for\s+the\s+)?(?:financial\s+)?(?:years?|period)\s+ended\b|^as\s+at\b"
+)
+
+
 def _group_name(names: Sequence[str]) -> str:
     """The first name over a group, with its wrapped end: `Hotel properties`, over `The People's
     Republic of China`, names the group; `Change in fair value of` goes on in the next line."""
+    names = [n for n in names if not _A_PERIOD.match(n)]
     if not names:
         return ""
     out = names[0]

@@ -492,7 +492,9 @@ def _header_top(
         line = lines[j]
         # A label that wraps before its figures is no sentence while it keeps to its own side
         # (China Lesso's `Sale of goods relating to building materials / and home improvement`).
-        sentence = _prose(line, width) and line.x1 > first
+        # Above the columns' names there is no such label, only the text before the table (Bank of
+        # East Asia: `with special risks associated with` named two of its places).
+        sentence = _prose(line, width) and (line.x1 > first or top < i)
         if lines[j].y - lines[j + 1].y > 6.5 * line.size or sentence:
             break
         phrases = line.phrases

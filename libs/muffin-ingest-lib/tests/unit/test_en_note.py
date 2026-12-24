@@ -873,6 +873,27 @@ def test_what_is_sold_may_split_only_the_contracts_with_customers() -> None:
     assert sum(split(found, "segments", "revenue", "2025-12-31").values()) == 35_785
 
 
+def test_what_the_first_wide_read_found() -> None:
+    """Reports the rules above had made worse, found by reading every stored one twice."""
+    # CK Hutchison: `38,934` under its associates' and ventures' profits is no total of revenue.
+    assert stated("ck_hutchison_fy2025")[1][0] == ("Revenue", 280_036.0, 0)
+    # Bank of East Asia: `... with special risks associated with` ends the text over the table.
+    places = split(read("east_asia_fy2025"), "geography", "total_income", "2025-12-31")
+    assert places == {
+        "Hong Kong": 13_932, "Chinese Mainland": 4_906,
+        "Other Asian Countries and Regions": 730, "Others": 1_880,
+    }  # fmt: skip
+    # Shangri-La: a subtotal of two groups is none of the lines that add up to the total.
+    hotels = split(read("shangri_la_fy2019"), "segments", "revenue", "2018-12-31")
+    assert sorted(hotels.values()) == [1, 83, 128, 230, 2_207]
+
+
+def test_a_period_over_a_table_s_rows_names_no_group() -> None:
+    """China Overseas Grand Oceans: a product called `For the year ended 31 December 2019`."""
+    assert en_note._group_name(["For the year ended 31 December 2019"]) == ""
+    assert en_note._group_name(["As at 31 December 2019", "Hotel properties"]) == "Hotel properties"
+
+
 def test_a_year_without_a_29_february_ends_on_the_28th() -> None:
     """Topsports: `FOR THE YEAR ENDED 28 FEBRUARY 2025 AND 29 FEBRUARY 2024`, and once the other
     way round, which is a day no database stores."""
