@@ -481,6 +481,7 @@ def test_every_pool_is_a_provider_and_is_spelled_the_same_way_twice() -> None:
         "edinet",
         "xbrl_org",
         "mops",
+        "hkex",
         "alphavantage",
         "sql",
         "openfigi_filter",

@@ -28,6 +28,10 @@
       "additional_deps": [],
       "blocking": false
     },
+    "hkex_segment:every_hkex_report_was_read": {
+      "additional_deps": [],
+      "blocking": false
+    },
     "macro_observation:macro_series_fresh": {
       "additional_deps": [],
       "blocking": false
@@ -569,6 +573,73 @@
       "owners": [],
       "partitions": null,
       "pools": [],
+      "tags": {}
+    },
+    "hkex_filing": {
+      "automation_condition": null,
+      "backfill_policy": {
+        "max_partitions_per_run": null,
+        "type": "SINGLE_RUN"
+      },
+      "code_version": null,
+      "deps": {
+        "raw_hkex_report_list": "TimeWindowPartitionMapping"
+      },
+      "execution_type": "MATERIALIZATION",
+      "freshness_policy": {
+        "fail_window_seconds": 345600.0,
+        "kind": "time_window",
+        "warn_window_seconds": null
+      },
+      "group_name": "segments",
+      "io_manager_key": "io_manager",
+      "kinds": [
+        "postgres"
+      ],
+      "owners": [],
+      "partitions": {
+        "cron_schedule": "0 0 1 1 *",
+        "end": null,
+        "end_offset": 1,
+        "fmt": "%Y",
+        "kind": "time_window",
+        "start": "2007-01-01T00:00:00+08:00",
+        "timezone": "Asia/Hong_Kong"
+      },
+      "pools": [
+        "sql"
+      ],
+      "tags": {}
+    },
+    "hkex_segment": {
+      "automation_condition": null,
+      "backfill_policy": {
+        "max_partitions_per_run": 10,
+        "type": "MULTI_RUN"
+      },
+      "code_version": null,
+      "deps": {
+        "raw_hkex_filings": "IdentityPartitionMapping"
+      },
+      "execution_type": "MATERIALIZATION",
+      "freshness_policy": {
+        "fail_window_seconds": 3024000.0,
+        "kind": "time_window",
+        "warn_window_seconds": null
+      },
+      "group_name": "segments",
+      "io_manager_key": "io_manager",
+      "kinds": [
+        "postgres"
+      ],
+      "owners": [],
+      "partitions": {
+        "kind": "dynamic",
+        "name": "hkex_filer"
+      },
+      "pools": [
+        "sql"
+      ],
       "tags": {}
     },
     "index_return": {
@@ -1192,6 +1263,73 @@
       },
       "pools": [
         "yahoo"
+      ],
+      "tags": {}
+    },
+    "raw_hkex_filings": {
+      "automation_condition": null,
+      "backfill_policy": {
+        "max_partitions_per_run": 10,
+        "type": "MULTI_RUN"
+      },
+      "code_version": null,
+      "deps": {
+        "hkex_filing": "IdentityPartitionMapping"
+      },
+      "execution_type": "MATERIALIZATION",
+      "freshness_policy": {
+        "fail_window_seconds": 3024000.0,
+        "kind": "time_window",
+        "warn_window_seconds": null
+      },
+      "group_name": "segments",
+      "io_manager_key": "parquet_io",
+      "kinds": [
+        "hkex",
+        "parquet"
+      ],
+      "owners": [],
+      "partitions": {
+        "kind": "dynamic",
+        "name": "hkex_filer"
+      },
+      "pools": [
+        "hkex"
+      ],
+      "tags": {}
+    },
+    "raw_hkex_report_list": {
+      "automation_condition": null,
+      "backfill_policy": {
+        "max_partitions_per_run": null,
+        "type": "SINGLE_RUN"
+      },
+      "code_version": null,
+      "deps": {},
+      "execution_type": "MATERIALIZATION",
+      "freshness_policy": {
+        "fail_window_seconds": 345600.0,
+        "kind": "time_window",
+        "warn_window_seconds": null
+      },
+      "group_name": "segments",
+      "io_manager_key": "parquet_io",
+      "kinds": [
+        "hkex",
+        "parquet"
+      ],
+      "owners": [],
+      "partitions": {
+        "cron_schedule": "0 0 1 1 *",
+        "end": null,
+        "end_offset": 1,
+        "fmt": "%Y",
+        "kind": "time_window",
+        "start": "2007-01-01T00:00:00+08:00",
+        "timezone": "Asia/Hong_Kong"
+      },
+      "pools": [
+        "hkex"
       ],
       "tags": {}
     },
@@ -2385,6 +2523,29 @@
       ],
       "tags": {}
     },
+    "security_hkex_filer": {
+      "automation_condition": null,
+      "backfill_policy": null,
+      "code_version": null,
+      "deps": {},
+      "execution_type": "MATERIALIZATION",
+      "freshness_policy": {
+        "fail_window_seconds": 1209600.0,
+        "kind": "time_window",
+        "warn_window_seconds": null
+      },
+      "group_name": "segments",
+      "io_manager_key": "io_manager",
+      "kinds": [
+        "postgres"
+      ],
+      "owners": [],
+      "partitions": null,
+      "pools": [
+        "sql"
+      ],
+      "tags": {}
+    },
     "security_listing": {
       "automation_condition": "on an upstream change, or daily (910c21a4e37c)",
       "backfill_policy": null,
@@ -3241,6 +3402,55 @@
       "ops": [],
       "partitions": null
     },
+    "hkex_filings_replay": {
+      "assets": [
+        "hkex_filing"
+      ],
+      "ops": [],
+      "partitions": {
+        "cron_schedule": "0 0 1 1 *",
+        "end": null,
+        "end_offset": 1,
+        "fmt": "%Y",
+        "kind": "time_window",
+        "start": "2007-01-01T00:00:00+08:00",
+        "timezone": "Asia/Hong_Kong"
+      }
+    },
+    "hkex_registry": {
+      "assets": [
+        "security_hkex_filer"
+      ],
+      "ops": [],
+      "partitions": null
+    },
+    "hkex_report_lists": {
+      "assets": [
+        "hkex_filing",
+        "raw_hkex_report_list"
+      ],
+      "ops": [],
+      "partitions": {
+        "cron_schedule": "0 0 1 1 *",
+        "end": null,
+        "end_offset": 1,
+        "fmt": "%Y",
+        "kind": "time_window",
+        "start": "2007-01-01T00:00:00+08:00",
+        "timezone": "Asia/Hong_Kong"
+      }
+    },
+    "hkex_segments": {
+      "assets": [
+        "hkex_segment",
+        "raw_hkex_filings"
+      ],
+      "ops": [],
+      "partitions": {
+        "kind": "dynamic",
+        "name": "hkex_filer"
+      }
+    },
     "macro_daily": {
       "assets": [
         "macro_observation",
@@ -3534,6 +3744,18 @@
       "execution_timezone": "UTC",
       "job": "__anonymous_asset_job_heartbeat"
     },
+    "hkex_registry": {
+      "cron_schedule": "10 8 * * 1",
+      "default_status": "RUNNING",
+      "execution_timezone": "UTC",
+      "job": "hkex_registry"
+    },
+    "hkex_report_list_daily": {
+      "cron_schedule": "10 15 * * 1-5",
+      "default_status": "STOPPED",
+      "execution_timezone": "UTC",
+      "job": "hkex_report_lists"
+    },
     "macro_daily": {
       "cron_schedule": "40 7 * * *",
       "default_status": "RUNNING",
@@ -3628,6 +3850,14 @@
       "minimum_interval_seconds": 1800,
       "type": "STANDARD"
     },
+    "hkex_reports_due": {
+      "default_status": "STOPPED",
+      "jobs": [
+        "hkex_segments"
+      ],
+      "minimum_interval_seconds": 1800,
+      "type": "STANDARD"
+    },
     "new_cninfo_filers": {
       "default_status": "RUNNING",
       "jobs": [],
@@ -3666,6 +3896,14 @@
         "__anonymous_asset_job_new_exchange_sweeps"
       ],
       "minimum_interval_seconds": 86400,
+      "type": "STANDARD"
+    },
+    "new_hkex_filers": {
+      "default_status": "RUNNING",
+      "jobs": [
+        "hkex_filings_replay"
+      ],
+      "minimum_interval_seconds": 21600,
       "type": "STANDARD"
     },
     "new_macro_series": {

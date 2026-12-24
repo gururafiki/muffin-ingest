@@ -21,6 +21,6 @@ hkex_years = dg.TimeWindowPartitionsDefinition(
 hkex_filers = dg.DynamicPartitionsDefinition(name=HKEX_FILER_PARTITION)
 
 #: HOW MANY FILERS ONE RUN COVERS. A filer has ~13 reports since 2007 at ~6.4 MB each, so the
-#: first visit to ten filers is ~135 reports: ~7 minutes of requests three seconds apart and ~870 MB, which the
-#: byte budget ends sooner; what is left is due at the next wave.
+#: first visit to ten filers is ~135 reports and ~870 MB. The run's byte budget ends it sooner, and
+#: what is left is due at the next wave.
 HKEX_FILERS_PER_RUN = 10

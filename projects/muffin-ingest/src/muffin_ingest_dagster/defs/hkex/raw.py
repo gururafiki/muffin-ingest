@@ -24,8 +24,9 @@ from muffin_ingest_dagster.lib.resources import Postgres
 HKEX_FILINGS = dg.AssetKey("raw_hkex_filings")
 HKEX_FILING = dg.AssetKey("hkex_filing")
 
-#: The largest report fetched. Two of our 6,093 are over 64 MB (2026-12-23), printed as pictures.
-MAX_REPORT_BYTES = 64 * 1024 * 1024
+#: The largest report fetched. The largest of 208 sampled is NagaCorp's FY2025, 67 MB, whose segment
+#: note reads (2026-12-24).
+MAX_REPORT_BYTES = 100 * 1024 * 1024
 
 #: The current year's list is asked every weekday; three days without it is a stopped schedule.
 FRESH_LIST = dg.FreshnessPolicy.time_window(fail_window=timedelta(days=4))

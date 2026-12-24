@@ -264,6 +264,27 @@ def test_a_period_spread_over_the_columns_is_not_in_their_names() -> None:
     assert en_note._without_period(["For ADAS", "Robotics"]) == ["For ADAS", "Robotics"]
 
 
+def test_a_year_of_several_columns_states_its_total_in_the_last() -> None:
+    # Before the biological assets' fair value, that value, and the total, for each year.
+    years: list[int | None] = [2024, 2024, 2024, 2023, 2023, 2023]
+    revenue = pt.Row("Revenue", ["90", "10", "100", "70", "", "70"])
+    assert en_note._pair(pt.Grid([""] * 6, [revenue], years), revenue) == (100, 70)
+
+
+def test_a_table_is_read_without_its_two_timing_lines() -> None:
+    greentown = grid(
+        ["Property sales", "Hotel operations", "Total"],
+        [("Recognised at a point in time", ["147", "0", "147"]),
+         ("Recognised over time", ["0", "11", "11"]),
+         ("Revenue from contracts with customers", ["147", "11", "158"])],
+    )  # fmt: skip
+    blocks, changed = en_note._read_as([greentown], 2025, {158.0}, VOCABULARY.note)
+    table = blocks[-1]
+    assert isinstance(table, pt.Grid)
+    assert [r.label for r in table.rows] == ["Revenue from contracts with customers"]
+    assert changed == [greentown]
+
+
 def test_one_timing_line_alone_is_the_revenue() -> None:
     chervon = grid(
         ["Power tools", "Outdoor", "Total"],

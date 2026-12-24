@@ -30,8 +30,9 @@ from muffin_ingest_dagster.lib.runtime import stop_at
 #: The registry runs weekly; a fortnight with no run is a stopped schedule.
 FRESH_TWO_WEEKS = dg.FreshnessPolicy.time_window(fail_window=timedelta(days=14))
 
-#: The child's memory. The reader holds every page's text, and pdfium the document: measured
-#: 2026-12-24 over 208 reports of up to 494 pages.
+#: The child's memory. Over 208 reports the process peaked at 69 MB (the median), 110 MB (the 90th
+#: percentile) and 200 MB at most, a 67 MB PDF, and took 3.2 s at most (2026-12-24). The limit is on
+#: address space, which is larger than what is resident.
 CHILD_MB = 1024
 
 #: What the registry releases when another regulator starts giving a company its split (Phase 6c
