@@ -510,6 +510,11 @@ class _Candidate:
     rest: str = ""
 
 
+def _member_key(c: _Candidate, axis: str | None, member: str) -> str:
+    """One flat member's figure for the metric and period of `c`."""
+    return f"{axis}|{member}|{c.metric_code}|{c.period_type}|{c.period_start}|{c.period_ending}"
+
+
 def _key(metric: str, period_type: str, start: str, end: str) -> str:
     return f"{metric}|{period_type}|{start}|{end}"
 
@@ -554,8 +559,9 @@ def segment_facts_from(
         total such as an elimination): the dimension that sorts first is the axis, the rest
         qualifiers;
       * a second fact for a member that differs only in its qualifiers (an intersegment column
-        beside the external one): the first in document order takes part, as it always has, and the
-        other is kept under its qualifiers.
+        beside the external one): the first in document order takes part, unless another column
+        states the company and that one does not (`_company_columns`), and the other is kept under
+        its qualifiers.
 
     `geography` names the members that are places (`segment_member` rows of kind geography; a
     `country:` member always is). A split that mixes places with business lines on one axis and
@@ -614,9 +620,18 @@ def segment_facts_from(
     # `axis|metric|periodType|start|end` -> (qualifier member -> value), for facts with no segment
     # dimension and exactly one qualifier: the columns a segment column's total is derived from.
     qualifier_member_totals: dict[str, dict[str, float]] = {}
+    # What the filing states with no dimension at all: by concept, the highest-priority concept's,
+    # and the largest, which is the company's (total revenue is never less than revenue from
+    # contracts). A column is measured against these (`_company_columns`).
+    undimensioned: dict[str, float] = {}
+    stated_plainly: dict[str, tuple[float, int]] = {}
+    whole: dict[str, float] = {}
     candidates: list[_Candidate] = []
     # Figures no split may use, stored as the filing states them (the docstring's list).
     kept: list[SegmentFact] = []
+    # Cells of "all reportable segments", read as members of their other axis, each with the kept
+    # row it would replace (`_company_columns`).
+    through_subtotal: list[tuple[_Candidate, SegmentFact]] = []
 
     def order_segments(segs: list[tuple[str, str]]) -> list[tuple[str, str]]:
         """Finest axis first (higher `segment_axis.priority`), then by name."""
@@ -679,13 +694,36 @@ def segment_facts_from(
         segs = [(a, m) for a, m in dims if is_segment(a)]
         # A SUBTOTAL IS NOT A SEGMENT, kept out of partitioning: a subtotal plus a residual can
         # reconcile perfectly and would then BE the chosen partition. Its figure is still kept.
-        if any(m in subtotals for _, m in segs):
-            keep(f, dims, segs, period_type, start, end, currency)
-            continue
         unknown = [a for a, _ in dims if a not in kind_of]
         wrong_member = any(
             (req := required_member_of.get(a)) is not None and req != m for a, m in dims
         )
+        if any(m in subtotals for _, m in segs):
+            keep(f, dims, segs, period_type, start, end, currency)
+            named = [(a, m) for a, m in segs if m not in subtotals]
+            if len(segs) == 2 and len(named) == 1 and not unknown and not wrong_member:
+                axis, member = named[0]
+                through_subtotal.append(
+                    (
+                        _Candidate(
+                            axis=axis,
+                            member_code=member,
+                            parent_axis=None,
+                            parent_member=None,
+                            concept=f.concept,
+                            metric_code=f.metric_code,
+                            period_type=period_type,
+                            period_start=start,
+                            period_ending=end,
+                            value=f.value,
+                            currency=currency,
+                            qualifier=qualifier_key(dims),
+                            rest=qualifiers_of(d for d in dims if d[0] != axis),
+                        ),
+                        kept[-1],
+                    )
+                )
+            continue
         # RECORDED BEFORE THE PIN REJECTS IT: an elimination must never be a segment MEMBER, and
         # must stay available as arithmetic. Equinor states the consolidated 106,462m and an
         # elimination of -42,421m, and 106,462 - (-42,421) = 148,883m is what its segments sum to.
@@ -712,6 +750,14 @@ def segment_facts_from(
             if held is None or priority > held[1]:
                 totals[k] = (f.value, priority)
             ck = f"{f.concept}|{k}"
+            # THE COMPANY'S FIGURE IS THE ONE WITH NO DIMENSION, when the filing states one: Emerson
+            # states its eliminations' total (-3 m) first and under the same concept.
+            if not dims:
+                undimensioned.setdefault(ck, f.value)
+                whole[k] = max(f.value, whole.get(k, f.value))
+                plainly = stated_plainly.get(k)
+                if plainly is None or priority > plainly[1]:
+                    stated_plainly[k] = (f.value, priority)
             prior = totals_by_concept.get(ck)
             if prior is not None and prior != f.value:
                 ambiguous_concept.add(ck)
@@ -754,6 +800,127 @@ def segment_facts_from(
             )
         )
 
+    def yields(rest: str) -> bool:
+        """A figure yields when ANY of its qualifiers is a yielding axis: Trimble states its
+        regions under `ConsolidationItemsAxis` (gross of intersegment sales), a qualifier that
+        does not yield, and they are still the plain figures a concentration country yields to."""
+        return bool(rest) and any(
+            priority_of_axis.get(pair.split("=", 1)[0], 0) < 0 for pair in rest.split(";")
+        )
+
+    company_totals = totals | stated_plainly
+
+    def total_for(
+        cands: Sequence[_Candidate],
+        held: dict[str, tuple[float, int]],
+        flat_value: dict[str, float] | None = None,
+    ) -> float | None:
+        return _target(
+            cands,
+            totals=held,
+            totals_by_concept=totals_by_concept,
+            ambiguous_concept=ambiguous_concept,
+            totals_by_qualifier=totals_by_qualifier,
+            totals_by_concept_qualifier=totals_by_concept_qualifier,
+            qualifier_member_totals=qualifier_member_totals,
+            flat_value=flat_value or {},
+            pinned=pinned,
+        )
+
+    def split_against(
+        cands: Sequence[_Candidate], target: float | None
+    ) -> tuple[float, dict[str, int]] | None:
+        """`target` and the split of it these figures state, or None where it is no total."""
+        # A REVENUE TOTAL IS POSITIVE. A filing can tag a contra or adjustment line with a revenue
+        # concept and a negative or zero value, and a split "reconciling" to it is not a split of
+        # the company: measured 2026-11-21, 3,576 revenue splits were stored against a total <= 0
+        # (Radiant Logistics, -103,000; Univest, a 337 m split against -9.2 m). Revenue only:
+        # segment operating income legitimately reconciles to a loss.
+        if target is None or (cands[0].metric_code == "revenue" and not target > 0):
+            return None
+        placement = assign_partitions([(c.member_code, c.value) for c in cands], target)
+        # ONLY ON AN AXIS THAT IS NOT GEOGRAPHY. There every member is a place whether or not
+        # `segment_member` resolves it, so partial resolution would make a regional split look
+        # mixed, and a US / non-US pair could replace it.
+        if kind_of.get(cands[0].axis) != "geography":
+            placement = _one_kind(cands, target, placement, places)
+        return target, placement
+
+    def of_the_company(
+        cands: Sequence[_Candidate], first: tuple[float, dict[str, int]] | None
+    ) -> tuple[float, dict[str, int]] | None:
+        """The split these figures state of the company's own figure, the one with no dimension,
+        unless they bear out `first` better, the total filed first (`_evidence`).
+
+        Emerson files its eliminations' total (-3 m) first, and the total its segments' column would
+        have by subtraction is nothing. GE files its segments' (86,778 m for FY2019): twelve
+        products state it, and only a chance mix of them and "products" comes near the company's
+        90,221 m."""
+        c = cands[0]
+        plain = company_totals.get(
+            _key(c.metric_code, c.period_type, c.period_start, c.period_ending)
+        )
+        best: tuple[float, dict[str, int]] | None = None
+        for found in (
+            split_against(cands, total_for(cands, company_totals)),
+            split_against(cands, None if plain is None else plain[0]),
+            first,
+        ):
+            if found is not None and (
+                best is None or _evidence(cands, found) > _evidence(cands, best)
+            ):
+                best = found
+        return best
+
+    def reconciles_to(cands: Sequence[_Candidate]) -> float | None:
+        """The total a flat bucket reaches as it stands, or None when it reaches none."""
+        found = of_the_company(cands, split_against(cands, total_for(cands, totals)))
+        return found[0] if found is not None and _placed_figures(cands, found[1]) >= 2 else None
+
+    # EVERY FIGURE A FLAT MEMBER IS STATED AT, in document order: a cell adds up to its parent in
+    # one of the parent's columns, and which of them takes part in the split says nothing about it.
+    stated_at: dict[str, list[float]] = {}
+    for c in candidates:
+        if c.parent_member is None:
+            stated_at.setdefault(_member_key(c, c.axis, c.member_code), []).append(c.value)
+
+    # The columns that state the company where the first one does not, and the total each states.
+    company: dict[tuple[str, str], tuple[float, dict[str, int]]] = {}
+    for column, total, column_placement, replaced in _company_columns(
+        candidates, through_subtotal, undimensioned, whole, yields, reconciles_to
+    ):
+        first = column[0]
+        bucket = _key(first.metric_code, first.period_type, first.period_start, first.period_ending)
+        company[first.axis, bucket] = (total, column_placement)
+        chosen_ids = {id(c) for c in column}
+        members = {c.member_code: c for c in column}
+        # The column goes first, so the rule below takes it and keeps every other figure of its
+        # members under its qualifiers. A member the column does not state takes no part.
+        # A FIGURE WHOSE KEY THE COLUMN TAKES IS KEPT UNDER ITS CONCEPT: MDU states a segment's
+        # revenue from contracts and its total revenue under the same qualifiers.
+        rest_of: list[_Candidate] = []
+        for c in candidates:
+            if id(c) in chosen_ids:
+                continue
+            same_bucket = (
+                c.axis == first.axis
+                and c.parent_member is None
+                and _key(c.metric_code, c.period_type, c.period_start, c.period_ending) == bucket
+            )
+            taken_by = members.get(c.member_code)
+            if not same_bucket:
+                rest_of.append(c)
+            elif taken_by is None:
+                kept.append(_kept_row(c))
+            elif c.rest and c.rest != taken_by.rest:
+                rest_of.append(c)
+            elif c.value != taken_by.value:
+                under = f"{c.rest};concept={c.concept}" if c.rest else f"concept={c.concept}"
+                kept.append(replace(_kept_row(c), qualifiers=under))
+        candidates = [*column, *rest_of]
+        gone = {id(row) for row in replaced}
+        kept = [row for row in kept if id(row) not in gone]
+
     # A filing can state one fact twice at different `decimals`; keep the first, or the member is
     # counted twice inside its own partition. A SECOND FACT THAT DIFFERS IN ITS QUALIFIERS is a
     # different figure (an intersegment column beside the external one): the first in document
@@ -769,32 +936,8 @@ def segment_facts_from(
     seen: dict[str, int] = {}
     unique: list[_Candidate] = []
 
-    def yields(rest: str) -> bool:
-        """A figure yields when ANY of its qualifiers is a yielding axis: Trimble states its
-        regions under `ConsolidationItemsAxis` (gross of intersegment sales), a qualifier that
-        does not yield, and they are still the plain figures a concentration country yields to."""
-        return bool(rest) and any(
-            priority_of_axis.get(pair.split("=", 1)[0], 0) < 0 for pair in rest.split(";")
-        )
-
     def keep_qualified(c: _Candidate) -> None:
-        kept.append(
-            SegmentFact(
-                axis=c.axis,
-                member_code=c.member_code,
-                metric_code=c.metric_code,
-                period_type=c.period_type,
-                period_start=c.period_start,
-                period_ending=c.period_ending,
-                value=c.value,
-                currency=c.currency,
-                parent_axis=c.parent_axis,
-                parent_member=c.parent_member,
-                reconciled_to=None,
-                partition_id=0,
-                qualifiers=c.rest,
-            )
-        )
+        kept.append(_kept_row(c))
 
     for c in candidates:
         k = (
@@ -862,10 +1005,7 @@ def segment_facts_from(
     for c in unique:
         if c.parent_member is not None:
             continue
-        flat_value[
-            f"{c.axis}|{c.member_code}|{c.metric_code}|{c.period_type}|"
-            f"{c.period_start}|{c.period_ending}"
-        ] = c.value
+        flat_value[_member_key(c, c.axis, c.member_code)] = c.value
 
     out: list[SegmentFact] = []
     for group in groups.values():
@@ -881,61 +1021,84 @@ def segment_facts_from(
         best_map: dict[str, int] | None = None
         best_placed = 0
         own_map: dict[str, dict[str, int]] = {}
+        # The split of a column chosen for the company, for the metrics no other split names.
+        company_map: dict[str, int] | None = None
+        # The split each bucket reaches by its own figures.
+        by_itself: dict[str, dict[str, int]] = {}
         # THE SPLIT IS SHARED ACROSS THE GROUP; THE TARGET IS NOT. A fiscal-year end is also Q4's
         # end, and stamping one bucket's target on the group handed quarters the year's revenue
         # (3,021 of 11,211 flat revenue splits, measured 2026-09-04).
         target_by_bucket: dict[str, float] = {}
         for bucket_key, cands in by_bucket.items():
-            target = _target(
-                cands,
-                totals=totals,
-                totals_by_concept=totals_by_concept,
-                ambiguous_concept=ambiguous_concept,
-                totals_by_qualifier=totals_by_qualifier,
-                totals_by_concept_qualifier=totals_by_concept_qualifier,
-                qualifier_member_totals=qualifier_member_totals,
-                flat_value=flat_value,
-                pinned=pinned,
+            # A COLUMN CHOSEN BECAUSE IT STATES THE COMPANY IS PLACED BY ITS OWN SPLIT, whatever
+            # other metric places more members. The others inherit it only where the split they
+            # had names none of their members, so choosing it unplaces nothing (CBRE's goodwill).
+            chosen = (
+                company.get((cands[0].axis, bucket_key)) if cands[0].parent_member is None else None
             )
-            if target is None:
+            if chosen is not None:
+                target_by_bucket[bucket_key], own_map[bucket_key] = chosen
+                if company_map is None or _count(chosen[1]) > _count(company_map):
+                    company_map = chosen[1]
                 continue
-            # A REVENUE TOTAL IS POSITIVE. A filing can tag a contra or adjustment line with a
-            # revenue concept and a negative or zero value, and a split "reconciling" to it is not a
-            # split of the company: measured 2026-11-21, 3,576 revenue splits were stored against a
-            # total <= 0 (Radiant Logistics, -103,000; Univest, a 337 m split against -9.2 m).
-            # Revenue only: segment operating income legitimately reconciles to a loss.
-            if cands[0].metric_code == "revenue" and not target > 0:
+            first_total = total_for(cands, totals, flat_value)
+            if cands[0].parent_member is not None:
+                first_total = _parent_figure(cands, first_total, stated_at)
+            found = split_against(cands, first_total)
+            yielding = all(yields(c.rest) for c in cands)
+            if found is not None:
+                target_by_bucket[bucket_key], by_itself[bucket_key] = found
+                # A BUCKET OF YIELDING FIGURES PLACES ONLY ITSELF. A concentration note's countries
+                # measure revenue only, and as the axis's shared split they were applied to its
+                # plain figures: Rayonier AM's long-lived assets (Canada, France, US and other,
+                # 1,907m, reconciling) were left with the US alone (the gate, 2026-12-20).
+                if yielding:
+                    own_map[bucket_key] = found[1]
+                    continue
+                if _count(found[1]) > best_placed:
+                    best_placed = _count(found[1])
+                    best_map = found[1]
+            if yielding or cands[0].parent_member is not None:
                 continue
-            placement = assign_partitions([(c.member_code, c.value) for c in cands], target)
-            # ONLY ON AN AXIS THAT IS NOT GEOGRAPHY. There every member is a place whether or not
-            # `segment_member` resolves it, so partial resolution would make a regional split look
-            # mixed, and a US / non-US pair could replace it.
-            if kind_of.get(cands[0].axis) != "geography":
-                placement = _one_kind(cands, target, placement, places)
-            target_by_bucket[bucket_key] = target
-            # A BUCKET OF YIELDING FIGURES PLACES ONLY ITSELF. A concentration note's countries
-            # measure revenue only, and as the axis's shared split they were applied to its plain
-            # figures: Rayonier AM's long-lived assets (Canada, France, US and other, 1,907m,
-            # reconciling) were left with the US alone (the gate, 2026-12-20).
-            if all(yields(c.rest) for c in cands):
-                own_map[bucket_key] = placement
-                continue
-            placed = sum(1 for p in placement.values() if p > 0)
-            if placed > best_placed:
-                best_placed = placed
-                best_map = placement
+            if cands[0].metric_code in _ADDS_UP:
+                stated = of_the_company(cands, found)
+                if stated is not None and stated != found:
+                    # NEWLY READ, SO NO OTHER METRIC IS MOVED BY IT: they follow the split they had,
+                    # and this one only where that names none of their members, as a column does.
+                    target_by_bucket[bucket_key], by_itself[bucket_key] = stated
+                    if company_map is None or _count(stated[1]) > _count(company_map):
+                        company_map = stated[1]
 
-        def mapped(
-            c: _Candidate,
-            own_map: dict[str, dict[str, int]] = own_map,
-            best_map: dict[str, int] | None = best_map,
-        ) -> int:
-            """The candidate's partition: its own bucket's where that bucket yields, else the
+        split_of: dict[str, dict[str, int]] = {}
+        for bucket_key, cands in by_bucket.items():
+            shared = best_map or {}
+            itself = by_itself.get(bucket_key, {})
+            if not any(shared.get(c.member_code, 0) > 0 for c in cands):
+                # The shared split names none of these members: its own, else the company column's.
+                shared = itself if _count(itself) > 0 else company_map or {}
+            # REVENUE KEEPS ITS OWN SPLIT WHERE THE SHARED ONE DOES NOT REACH ITS TOTAL: UiPath
+            # states revenue by three regions and long-lived assets by more countries, and the
+            # assets' split left the regions unplaced. It has to be exact and to place as many
+            # lines, or the shared one has to miss most of the company: a part that only comes near
+            # dropped Intel's foundry (4,369 m) to reach its consolidated revenue. Profit follows:
+            # a part of it that adds up is an accident.
+            elif cands[0].metric_code in _ADDS_UP and bucket_key in target_by_bucket:
+                total = target_by_bucket[bucket_key]
+                served = _add_up(c.value for c in cands if shared.get(c.member_code) == 1)
+                exact = _whole_or_exact(cands, total)
+                if abs(served - total) <= _tolerance(total) or _is_below_a_line(total, cands):
+                    pass
+                elif _placed_figures(cands, exact) >= max(2, _placed_figures(cands, shared)):
+                    shared = exact
+                elif served < total * _MOST_OF_THE_COMPANY and _placed_figures(cands, itself) >= 2:
+                    shared = itself
+            split_of[bucket_key] = own_map.get(bucket_key, shared)
+
+        def mapped(c: _Candidate, split_of: dict[str, dict[str, int]] = split_of) -> int:
+            """The candidate's partition: its own bucket's where that bucket has one, else the
             axis's shared split."""
-            own = own_map.get(_key(c.metric_code, c.period_type, c.period_start, c.period_ending))
-            if own is not None:
-                return own.get(c.member_code, 0)
-            return 0 if best_map is None else best_map.get(c.member_code, 0)
+            key = _key(c.metric_code, c.period_type, c.period_start, c.period_ending)
+            return split_of[key].get(c.member_code, 0)
 
         # A RESIDUAL ALONE IS NOT A SPLIT. A bucket holding only some of `best_map`'s members
         # inherits the partition anyway, and when those are all residual the leftovers wear the
@@ -1014,6 +1177,220 @@ def segment_facts_from(
             continue
         taken.add(fk)
         out.append(k_fact)
+    return out
+
+
+def _kept_row(c: _Candidate) -> SegmentFact:
+    """A figure that takes no part in a split, stored under its own qualifiers."""
+    return SegmentFact(
+        axis=c.axis,
+        member_code=c.member_code,
+        metric_code=c.metric_code,
+        period_type=c.period_type,
+        period_start=c.period_start,
+        period_ending=c.period_ending,
+        value=c.value,
+        currency=c.currency,
+        parent_axis=c.parent_axis,
+        parent_member=c.parent_member,
+        reconciled_to=None,
+        partition_id=0,
+        qualifiers=c.rest,
+    )
+
+
+def _count(placement: dict[str, int]) -> int:
+    return sum(1 for p in placement.values() if p > 0)
+
+
+def _parent_figure(
+    cells: Sequence[_Candidate], first: float | None, stated_at: dict[str, list[float]]
+) -> float | None:
+    """The parent's figure these cells add up to: one that all of them reach, else the one that
+    takes part in the parent's own split when some of them do, else another they state exactly in
+    part, else the first as before.
+
+    A FILING STATES A PARENT AT SEVERAL FIGURES: Brunswick's propulsion segment is 1,878 m with
+    sales to the group's own boats and 1,615 m without, and its three lines are the first."""
+    members = [(c.member_code, c.value) for c in cells]
+    parent = cells[0].parent_member
+    assert parent is not None
+    others = stated_at.get(_member_key(cells[0], cells[0].parent_axis, parent), [])
+    offered = [v for v in ([] if first is None else [first]) + others if v > 0]
+    every = _add_up(v for _, v in members)
+    for value in offered:
+        if abs(every - value) <= _tolerance(value):
+            return value
+    if first is not None and _count(assign_partitions(members, first)) > 0:
+        return first
+    for value in offered:
+        if _count(_whole_or_exact(cells, value)) > 0:
+            return value
+    return first
+
+
+def _evidence(cands: Sequence[_Candidate], found: tuple[float, dict[str, int]]) -> tuple[bool, int]:
+    """How well a split bears out its total: whether it states it exactly, or with every figure
+    there is, and then how many lines it places. A part that only comes near, half a percent off, is
+    easily an accident: among Santander's eighteen countries and business lines one always is."""
+    total, placement = found
+    served = [c.value for c in cands if placement.get(c.member_code) == 1]
+    exact = len(served) >= 2 and (
+        len(served) == len(cands)
+        or abs(_add_up(served) - total) <= _tolerance(total, ONE_KIND_EXACT)
+    )
+    return exact, _placed_figures(cands, placement)
+
+
+def _is_below_a_line(total: float, cands: Sequence[_Candidate]) -> bool:
+    """Whether one line alone is well over the total, which is then not the company's: KeyCorp
+    states its revenue by segment (3,221 m and 2,985 m) and no total for it but its revenue from
+    contracts, 1,316 m."""
+    return max(c.value for c in cands) * _NEARLY_THE_COMPANY > total
+
+
+def _placed_figures(cands: Sequence[_Candidate], placement: dict[str, int]) -> int:
+    """How many of these figures, none of them zero, the placement puts in a split."""
+    return sum(1 for c in cands if c.value != 0 and placement.get(c.member_code, 0) > 0)
+
+
+def _whole_or_exact(cands: Sequence[_Candidate], total: float) -> dict[str, int]:
+    """The placement of a column that states `total`: all of it, or a part that states it exactly.
+
+    Leaving a member out has to be the filing's own arithmetic (Becton Dickinson's `NonUsMember`
+    beside the regions it is made of), so the rest must reach the total to a hundredth of a percent.
+    Vistra's Q2 2020 segments, gross of sales to each other, came within 0.4% of its revenue without
+    ERCOT and MISO.
+    """
+    members = [(c.member_code, c.value) for c in cands]
+    if abs(_add_up(v for _, v in members) - total) <= _tolerance(total):
+        return {m: 1 for m, _ in members}
+    return assign_partitions(members, total, ONE_KIND_EXACT)
+
+
+#: A bank's income before its costs, which its business lines are stated in (the user's decision,
+#: 2026-11-27: a bank is read by its total income where another company is read by its revenue).
+TOTAL_INCOME = "total_income"
+#: The concept a rebuilt figure is filed under. It names no taxonomy: the figure is ours.
+REBUILT_CONCEPT = "muffin:BankTotalIncomeRebuilt"
+
+
+def rebuilt_that_adds_up(facts: Sequence[SegmentFact]) -> list[SegmentFact]:
+    """`facts` with every rebuilt total-income figure dropped except those in a placed flat group
+    of two lines or more whose members sum to its target, and those marked computed.
+
+    A REBUILT FIGURE STANDS ONLY WHERE ITS OWN SPLIT ADDS UP: it is ours and not the filing's, and
+    the reader would let it inherit another metric's split with a segment missing."""
+    sums: dict[tuple[str, str, str, int], float] = {}
+    lines: dict[tuple[str, str, str, int], int] = {}
+    targets: dict[tuple[str, str, str, int], float | None] = {}
+    for f in facts:
+        if f.metric_code == TOTAL_INCOME and f.partition_id and not f.parent_member:
+            key = (f.axis, f.period_type, f.period_ending, f.partition_id)
+            sums[key] = sums.get(key, 0.0) + f.value
+            lines[key] = lines.get(key, 0) + (f.value != 0)
+            targets[key] = f.reconciled_to
+    adds_up = {
+        key
+        for key, total in sums.items()
+        if lines[key] >= 2
+        and (target := targets[key]) is not None
+        and abs(total - target) <= _tolerance(target)
+    }
+    out: list[SegmentFact] = []
+    for f in facts:
+        if f.metric_code != TOTAL_INCOME:
+            out.append(f)
+        elif (
+            f.partition_id
+            and not f.parent_member
+            and (f.axis, f.period_type, f.period_ending, f.partition_id) in adds_up
+        ):
+            out.append(replace(f, computed=True))
+    return out
+
+
+#: The metrics whose segments make up the company. Segment profit never does: ASC 280 asks for a
+#: reconciliation, not an identity.
+_ADDS_UP = ("revenue", TOTAL_INCOME)
+#: A split keeps its column when it reaches at least this much of the company: Alico's revenue from
+#: contracts by fruit is 98% of its total revenue, which it states by two lines only.
+_NEARLY_THE_COMPANY = 0.9
+#: A column stands for the company when the total it states is at least this much of it: Oscar
+#: Health's revenue from contracts is 29 m of 11,701 m, and its split is not the company's.
+_MOST_OF_THE_COMPANY = 0.5
+
+
+def _company_columns(
+    candidates: Sequence[_Candidate],
+    through_subtotal: Sequence[tuple[_Candidate, SegmentFact]],
+    undimensioned: dict[str, float],
+    whole: dict[str, float],
+    yields: Callable[[str], bool],
+    reconciles_to: Callable[[Sequence[_Candidate]], float | None],
+) -> list[tuple[list[_Candidate], float, dict[str, int], list[SegmentFact]]]:
+    """For each revenue bucket whose first figures do not state the company, the column that does:
+    `(its figures, the total it states, their placement, the kept rows it replaces)`.
+
+    A COLUMN IS A CONCEPT UNDER ONE SET OF QUALIFIERS, as a table's column is. A filing tags several
+    for the same members, and the first in document order took part whatever it measured. Aon tags
+    each region's eliminations (-16, 0, 0) just before its revenue, so its eliminations were stored
+    as its regions' revenue and the 17,181 m its regions add up to was dropped. Over 3,228 filers'
+    newest annual reports, 62 state a complete split this rule reads (measured 2026-12-24).
+
+    THE FIRST COLUMN KEEPS ITS PLACE WHEN IT REACHES NEARLY THE COMPANY'S TOTAL OR MORE: Chevron's
+    segment revenue, gross of intersegment sales, comes first and is what the page serves. Reaching
+    a small total is not enough: an intersegment column adds up to its own.
+
+    A CELL OF "ALL REPORTABLE SEGMENTS" IS A COLUMN TOO: ACADIA states its two products only inside
+    that subtotal, which names no segment.
+
+    Only against the figure the filing states with NO dimension, so a filing that qualifies
+    everything (a Korean one) is never touched.
+    """
+    buckets: dict[tuple[str, str], list[_Candidate]] = {}
+    for c in [*candidates, *(c for c, _ in through_subtotal)]:
+        if c.parent_member is None and c.metric_code in _ADDS_UP:
+            key = _key(c.metric_code, c.period_type, c.period_start, c.period_ending)
+            buckets.setdefault((c.axis, key), []).append(c)
+    row_of = {id(c): row for c, row in through_subtotal}
+    out: list[tuple[list[_Candidate], float, dict[str, int], list[SegmentFact]]] = []
+    for (_, key), cands in buckets.items():
+        columns: dict[tuple[str, str], dict[str, _Candidate]] = {}
+        for c in cands:
+            if not yields(c.rest):
+                columns.setdefault((c.concept, c.rest), {}).setdefault(c.member_code, c)
+        stated = whole.get(key)
+        if stated is None or not stated > 0:
+            continue
+        # What takes part today: each member's first figure, a yielding one only where no other is.
+        first: dict[str, _Candidate] = {}
+        for c in cands:
+            if id(c) not in row_of and not yields(c.rest):
+                first.setdefault(c.member_code, c)
+        today = list(first.values())
+        reached = reconciles_to(today) if today else None
+        if reached is not None and reached >= stated * _NEARLY_THE_COMPANY:
+            continue
+        floor = max(stated * _MOST_OF_THE_COMPANY, reached or 0.0)
+        if _is_below_a_line(stated, cands):
+            continue
+        best: tuple[list[_Candidate], float, dict[str, int]] | None = None
+        # The fullest total, then the most lines, then the unqualified column, then document order.
+        for (concept, _), column in sorted(columns.items(), key=lambda kv: kv[0][1] != ""):
+            total = undimensioned.get(f"{concept}|{key}")
+            if total is None or not total > floor or (best is not None and total < best[1]):
+                continue
+            figures = list(column.values())
+            placement = _whole_or_exact(figures, total)
+            lines = _placed_figures(figures, placement)
+            if lines < 2 or (
+                best is not None and total == best[1] and lines <= _placed_figures(best[0], best[2])
+            ):
+                continue
+            best = (figures, total, placement)
+        if best is not None:
+            out.append((*best, [row_of[id(c)] for c in best[0] if id(c) in row_of]))
     return out
 
 
@@ -1164,10 +1541,7 @@ def _target(
     g0 = cands[0]
     flat_key = _key(g0.metric_code, g0.period_type, g0.period_start, g0.period_ending)
     if g0.parent_member is not None:
-        return flat_value.get(
-            f"{g0.parent_axis}|{g0.parent_member}|{g0.metric_code}|{g0.period_type}|"
-            f"{g0.period_start}|{g0.period_ending}"
-        )
+        return flat_value.get(_member_key(g0, g0.parent_axis, g0.parent_member))
 
     own_concept = list(dict.fromkeys(c.concept for c in cands))
     same_concept = (
@@ -1628,7 +2002,49 @@ def segment_facts(
         vocabulary.geography,
         extra_facts,
     )
-    return widened if places_a_split(widened) else facts
+    if not places_a_split(widened) or _is_a_small_part(widened, xml, concepts):
+        return facts
+    # THE FALLBACK GIVES REVENUE ITS SPLIT AND MOVES NO OTHER METRIC: Universal Corporation's
+    # long-lived assets are complete in four countries, and followed its revenue's into two.
+    split = {_bucket(f) for f in facts if f.partition_id > 0 and f.metric_code not in _ADDS_UP}
+    return [
+        *(f for f in widened if _bucket(f) not in split),
+        *(f for f in facts if _bucket(f) in split),
+    ]
+
+
+def _bucket(f: SegmentFact) -> tuple[str, str | None, str | None, str, str, str]:
+    """What one split is of: a metric over one period, on an axis or inside a parent."""
+    return (f.axis, f.parent_axis, f.parent_member, f.metric_code, f.period_type, f.period_ending)
+
+
+def _is_a_small_part(
+    widened: Sequence[SegmentFact], xml: str, concepts: Sequence[ConceptSpec]
+) -> bool:
+    """Whether every revenue split the fallback placed states less than half of the revenue the
+    filing states for the company (`_MOST_OF_THE_COMPANY`): First Citizens' rail lease income by
+    segment is 11% of the bank. The company's revenue is the largest it states, as in
+    `segment_facts_from`. A filing that states no revenue has nothing to be measured by."""
+    contexts = parse_contexts(xml)
+    company: dict[tuple[str, str], float] = {}
+    for f in parse_facts(xml, [c for c in concepts if c.metric_code == "revenue"]):
+        ctx = contexts.get(f.ctx_ref)
+        if ctx is None or ctx.dims or not ctx.start or not ctx.end:
+            continue
+        period = (ctx.start, ctx.end)
+        company[period] = max(f.value, company.get(period, f.value))
+    splits = [
+        f
+        for f in widened
+        if f.partition_id > 0 and not f.parent_member and f.metric_code in _ADDS_UP
+    ]
+    return all(
+        f.metric_code == "revenue"
+        and f.reconciled_to is not None
+        and (stated := company.get((f.period_start, f.period_ending))) is not None
+        and f.reconciled_to < stated * _MOST_OF_THE_COMPANY
+        for f in splits
+    )
 
 
 def places_a_revenue_split(facts: Sequence[SegmentFact]) -> bool:

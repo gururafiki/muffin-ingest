@@ -117,6 +117,8 @@ POISON: set[str] = set()
 #: Per security, the segment keys a NEWER filing holds:
 #: (axis, member_code, parent_key, metric_code, period_type, period_ending, qualifiers).
 NEWER: dict[str, set[tuple[str, ...]]] = {}
+#: Each filer's SEC industry; one with none reads as unknown.
+SIC: dict[int, int] = {}
 
 
 def _due(mark: int | None) -> bool:
@@ -179,6 +181,8 @@ class Cursor:
                 (c["metric_code"], c["concept"], c["priority"], None, None)
                 for c in VOCABULARY["concepts"]
             ]
+        elif "sic ~ '^[0-9]{1,4}$'" in text:
+            self.rows = [(cik, str(SIC[cik])) for cik in params[0] if cik in SIC]
         elif "from market.segment_member_class" in text:
             self.rows = [(r["member_code"], r["class"]) for r in VOCABULARY["member_roles"]]
         elif "from market.segment_parser" in text:
@@ -243,6 +247,7 @@ def _clean() -> Iterator[None]:
     CALLS.clear()
     POISON.clear()
     NEWER.clear()
+    SIC.clear()
     yield
 
 
@@ -839,3 +844,39 @@ def test_the_lane_s_names_and_pools() -> None:
         sec_segments.MERGE_ON
     )
     assert set(segments.SEGMENT_KEY) - {"parent_key"} <= {*segments.SEGMENT_KEY}
+
+
+def _bank_instance() -> bytes:
+    """Two segments' net interest and noninterest income, and the bank's, in one instance."""
+    axis = "us-gaap:StatementBusinessSegmentsAxis"
+    columns = {"": (100, 40), "x:ConsumerMember": (70, 15), "x:WholesaleMember": (30, 25)}
+    parts = ['<xbrli:unit id="usd"><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unit>']
+    for i, (member, (interest, other)) in enumerate(columns.items()):
+        dims = (
+            f'<xbrli:segment><xbrldi:explicitMember dimension="{axis}">{member}'
+            "</xbrldi:explicitMember></xbrli:segment>"
+            if member
+            else ""
+        )
+        parts.append(
+            f'<xbrli:context id="c{i}"><xbrli:entity><xbrli:identifier scheme="s">1'
+            f"</xbrli:identifier>{dims}</xbrli:entity><xbrli:period><xbrli:startDate>2025-01-01"
+            "</xbrli:startDate><xbrli:endDate>2025-12-31</xbrli:endDate></xbrli:period>"
+            f'</xbrli:context><us-gaap:InterestIncomeExpenseNet contextRef="c{i}" unitRef="usd">'
+            f"{interest}000000</us-gaap:InterestIncomeExpenseNet><us-gaap:NoninterestIncome "
+            f'contextRef="c{i}" unitRef="usd">{other}000000</us-gaap:NoninterestIncome>'
+        )
+    return f'<?xml version="1.0"?><xbrli:xbrl>{"".join(parts)}</xbrli:xbrl>'.encode()
+
+
+def test_a_bank_s_segments_are_written_as_computed_total_income(tmp_path: Path, sec: Sec) -> None:
+    """The lane passes each filer's industry, and a computed figure is stored as one."""
+    SIC[AAPL] = 6021
+    sec.filing(AAPL, Q3)
+    sec.answers[sec_edgar.filing_document_url(AAPL, Q3, NAME)] = (200, _bank_instance())
+    s = meta(run(tmp_path, instance_with(K_AAPL), [K_AAPL]), "sec_segment")
+    assert (s["read"], s["bank_total_income"], s["rows"], s["placed"]) == (1, 1, 4, 4)
+    inserts = writes("into market.security_segment")
+    params = [p for _, given in inserts for p in given]
+    assert all("computed" in sql for sql, _ in inserts)
+    assert params.count("total_income") == 4 == sum(p is True for p in params)

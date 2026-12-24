@@ -148,6 +148,56 @@ def sic_by_cik(conn: Any, ciks: Sequence[int]) -> dict[int, int]:
         return {int(cik): int(sic) for cik, sic in cur.fetchall()}
 
 
+#: SEC industries that lend and take deposits: commercial banks, savings institutions, credit.
+BANK_SIC = range(6000, 6200)
+_NET_INTEREST = "InterestIncomeExpenseNet"
+_NONINTEREST = "NoninterestIncome"
+
+
+def with_bank_total_income(
+    text: str,
+    vocabulary: segments.Vocabulary,
+    sic: int | None,
+    facts: Sequence[segments.SegmentFact],
+) -> tuple[list[segments.SegmentFact], bool]:
+    """`facts`, or the filing re-read with each segment's total income added, and whether it was.
+
+    A US BANK'S TOTAL REVENUE IS ITS NET INTEREST INCOME PLUS ITS NONINTEREST INCOME, and its
+    segment note tags the two and not their sum. Truist's three segments come to 20,319 m, exactly
+    its 14,423 m and 5,896 m. Measured 2026-12-24 over the 127 financials above $2 bn with no split:
+    14 banks worth about $180 bn state both halves by segment.
+
+    THE RULES ARE THE KOREAN BANKS' (`dart.with_bank_total_income`, the user's decision of
+    2026-12-22): only for a filing that places no split of its own, summed within one context (one
+    column of one segment, the company's own total included), marked computed, and kept only where
+    the split adds up. First Citizens leaves 568 m of 9,541 m out of its segments and stays without.
+    """
+    if sic not in BANK_SIC or segments.places_a_split(facts):
+        return list(facts), False
+    halves: dict[tuple[str, str | None], dict[str, float]] = {}
+    for concept, ref, unit, value in segments.numeric_facts(text):
+        if concept in (_NET_INTEREST, _NONINTEREST):
+            halves.setdefault((ref, unit), {}).setdefault(concept, value)
+    built = [
+        segments.RawFact(
+            segments.REBUILT_CONCEPT,
+            segments.TOTAL_INCOME,
+            ref,
+            unit,
+            interest + other,
+        )
+        for (ref, unit), found in halves.items()
+        if (interest := found.get(_NET_INTEREST)) is not None
+        and (other := found.get(_NONINTEREST)) is not None
+    ]
+    if not built:
+        return list(facts), False
+    widened = segments.rebuilt_that_adds_up(
+        segments.segment_facts(text, vocabulary, sic, extra_facts=built)
+    )
+    return (widened, True) if segments.places_a_split(widened) else (list(facts), False)
+
+
 def filings(conn: Any, ciks: Sequence[int], named: Sequence[str] = ()) -> dict[int, list[Filing]]:
     """Per filer, its due filings and any `named` accession, OLDEST FIRST.
 

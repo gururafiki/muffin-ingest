@@ -11,9 +11,11 @@ from typing import Any
 import pytest
 
 from muffin_ingest.facets import sec_segments, segments
-from muffin_ingest.facets.segments import SegmentFact
+from muffin_ingest.facets.segments import SegmentFact, Vocabulary
 from muffin_ingest.providers.documents import Document
 from muffin_ingest.providers.sec_edgar import InstanceFetch, SecAnswer
+
+from .test_segments import AXES, BIZ, CONCEPTS, YEAR, fact, instance
 
 ACCESSION = "0000320193-26-000020"
 
@@ -347,3 +349,94 @@ def test_two_regulators_reads_what_it_found_and_an_empty_answer() -> None:
     text = " ".join(segments.TWO_REGULATORS.split())
     assert "partition_id > 0" in text and "parent_member is null" in text
     assert "having count(distinct g.source_code) > 1" in text
+
+
+# ── A US bank's total income ───────────────────────────────────────────────────────────────────
+
+NII = "InterestIncomeExpenseNet"
+NONINTEREST = "NoninterestIncome"
+OPS_COLUMN = {"srt:ConsolidationItemsAxis": "us-gaap:OperatingSegmentsMember"}
+BANK = 6021
+
+
+def _bank(lines: dict[str, tuple[float, float]], nii: float, noninterest: float) -> str:
+    return instance(
+        [
+            fact(NII, nii, **YEAR),
+            fact(NONINTEREST, noninterest, **YEAR),
+            # The external column states only one of the two halves, so nothing is built from it.
+            *(fact(NII, 1, {BIZ: m}, **YEAR) for m in lines),
+            *(fact(NII, a, {BIZ: m, **OPS_COLUMN}, **YEAR) for m, (a, _) in lines.items()),
+            *(fact(NONINTEREST, b, {BIZ: m, **OPS_COLUMN}, **YEAR) for m, (_, b) in lines.items()),
+        ]
+    )
+
+
+TRUIST: dict[str, tuple[float, float]] = {
+    "tfc:ConsumerAndSmallBusinessBankingMember": (9584, 2073),
+    "tfc:WholesaleBankingMember": (6660, 4164),
+    "tfc:OtherTreasuryCorporateMember": (-1821, -341),
+}
+
+
+def test_a_us_bank_s_segments_are_its_net_interest_and_noninterest_income() -> None:
+    # Truist FY2025 (0000092230-26-000030, USD m): it tags no total of the two by segment.
+    xml = _bank(TRUIST, 14423, 5896)
+    vocabulary = Vocabulary(tuple(AXES), tuple(CONCEPTS), (), 20)
+    base = segments.segment_facts(xml, vocabulary, BANK)
+    assert not segments.places_a_split(base)
+    facts, built = sec_segments.with_bank_total_income(xml, vocabulary, BANK, base)
+    placed = {f.member_code: f.value for f in facts if f.partition_id == 1}
+    assert built and placed == {m: a + b for m, (a, b) in TRUIST.items()}
+    assert {(f.metric_code, f.reconciled_to, f.computed) for f in facts if f.partition_id == 1} == {
+        ("total_income", 20319, True)
+    }
+
+
+def test_a_bank_whose_segments_leave_part_of_it_out_has_no_total_income_split() -> None:
+    # First Citizens FY2025: its three segments are 8,973 m of 9,541 m, the rest untagged. Ours
+    # is a sum of the filing's figures, and is served only where it adds up.
+    lines: dict[str, tuple[float, float]] = {
+        "x:GeneralMember": (3299, 664),
+        "x:CommercialMember": (3205, 1125),
+        "x:RailMember": (-213, 893),
+    }
+    xml = _bank(lines, 6814, 2727)
+    vocabulary = Vocabulary(tuple(AXES), tuple(CONCEPTS), (), 20)
+    base = segments.segment_facts(xml, vocabulary, BANK)
+    assert sec_segments.with_bank_total_income(xml, vocabulary, BANK, base) == (base, False)
+
+
+def test_a_bank_of_one_segment_has_no_split_to_compute() -> None:
+    # Synchrony FY2025: one segment, which is the bank. SouthState's second states nothing.
+    vocabulary = Vocabulary(tuple(AXES), tuple(CONCEPTS), (), 20)
+    for lines in ({"x:OnlyMember": (14, 5)}, {"x:BankMember": (14, 5), "x:OtherMember": (0, 0)}):
+        xml = _bank(dict(lines), 14, 5)
+        base = segments.segment_facts(xml, vocabulary, BANK)
+        assert sec_segments.with_bank_total_income(xml, vocabulary, BANK, base) == (base, False)
+
+
+def test_only_a_bank_without_a_split_is_given_one() -> None:
+    vocabulary = Vocabulary(tuple(AXES), tuple(CONCEPTS), (), 20)
+    xml = _bank(TRUIST, 14423, 5896)
+    base = segments.segment_facts(xml, vocabulary, 2834)
+    assert sec_segments.with_bank_total_income(xml, vocabulary, 2834, base) == (base, False)
+    assert sec_segments.with_bank_total_income(xml, vocabulary, None, base) == (base, False)
+    # A bank whose filing already places a split keeps exactly what it placed.
+    split = [
+        SegmentFact(
+            BIZ,
+            "x:AMember",
+            "revenue",
+            "annual",
+            "2025-01-01",
+            "2025-12-31",
+            1.0,
+            "USD",
+            None,
+            None,
+            1.0,
+            1,
+        )
+    ]
+    assert sec_segments.with_bank_total_income(xml, vocabulary, BANK, split) == (split, False)

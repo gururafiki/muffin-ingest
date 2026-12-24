@@ -9,6 +9,7 @@ wrong rule each one rules out. The figures are the real ones where the edge's ch
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -1516,6 +1517,39 @@ def test_a_filing_that_places_a_split_keeps_exactly_what_it_placed() -> None:
     merged = segment_facts_from(xml, AXES, [*CONCEPTS, *fallback])
     assert merged != base, "the fixture must make the two rules disagree"
     assert segments.segment_facts(xml, _vocabulary(fallback)) == base
+
+
+def test_a_fallback_split_of_a_small_part_of_the_company_is_not_its_split() -> None:
+    """First Citizens FY2025: rail lease income by segment adds up to its own total, 11% of the
+    bank's revenue. Where the filing states no revenue at all, the fallback's total stands."""
+    lease = "OperatingLeaseLeaseIncome"
+    by_segment = [
+        fact(lease, 680, {BIZ: "fcnca:RailMember"}, **YEAR),
+        fact(lease, 370, {BIZ: "fcnca:CommercialBankMember"}, **YEAR),
+        fact(lease, 1050, **YEAR),
+    ]
+    vocabulary = _vocabulary((ConceptSpec("revenue", lease, 50),))
+    bank = instance([fact(REV, 9541, **YEAR), *by_segment])
+    assert not segments.places_a_split(segments.segment_facts(bank, vocabulary))
+    assert segments.segment_facts(bank, vocabulary) == segment_facts_from(bank, AXES, CONCEPTS)
+    # The company's revenue is the largest it states with no dimension: not a segment's, and not
+    # its revenue from contracts, whichever is filed first or ranks higher.
+    total = "Revenues"
+    plural = replace(vocabulary, concepts=(*CONCEPTS, ConceptSpec("revenue", total, 80)))
+    two = [
+        fact(REV, 90, {PROD: "fcnca:CardMember"}, **YEAR),
+        fact(REV, 1500, **YEAR),
+        fact(total, 9541, **YEAR),
+    ]
+    assert not segments.places_a_split(
+        segments.segment_facts(instance([*two, *by_segment]), plural)
+    )
+    landlord = instance([fact(REV, 1080, **YEAR), *by_segment])
+    assert segments.places_a_split(segments.segment_facts(landlord, vocabulary))
+    gross = fact(REV, 3000, {"srt:ConsolidationItemsAxis": "x:BeforeMember"}, **YEAR)
+    beside = instance([fact(REV, 1080, **YEAR), gross, *by_segment])
+    assert segments.places_a_split(segments.segment_facts(beside, vocabulary))
+    assert segments.places_a_split(segments.segment_facts(instance(by_segment), vocabulary))
 
 
 def test_a_filing_whose_only_split_is_nested_still_consults_the_fallback() -> None:

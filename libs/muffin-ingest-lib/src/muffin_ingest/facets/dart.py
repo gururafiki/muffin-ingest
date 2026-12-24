@@ -22,7 +22,7 @@ import json
 import re
 import zipfile
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import date
 from typing import Any, Literal
 
@@ -207,7 +207,7 @@ def instance_of(archive: bytes) -> bytes | None:
 # ── A bank's total income ──────────────────────────────────────────────────────────────────────
 
 #: The metric a bank's business lines are stated in (the user's decision, 2026-11-27).
-TOTAL_INCOME = "total_income"
+TOTAL_INCOME = segments.TOTAL_INCOME
 
 #: THE LABEL A KOREAN BANK GIVES ITS OWN TOTAL-INCOME LINE, in its Korean label linkbase. Korean
 #: banks tag their segment income statement line by line, each line on a filer extension, so no
@@ -226,8 +226,6 @@ _OPERATING_COSTS = ("GeneralAndAdministrativeExpense", "SellingGeneralAndAdminis
 _CREDIT_LOSSES = (
     "ImpairmentLossImpairmentGainAndReversalOfImpairmentLossDeterminedInAccordanceWithIFRS9",
 )
-#: The concept a rebuilt figure is filed under. It names no taxonomy: the figure is ours.
-REBUILT_CONCEPT = "muffin:BankTotalIncomeRebuilt"
 
 _LOC = re.compile(r"<(?:link:)?loc\b([^>]*)/?>")
 _LABEL = re.compile(r"<(?:link:)?label\b([^>]*)>([^<]*)</(?:link:)?label>")
@@ -332,7 +330,11 @@ def bank_total_income(
         charge = credit[1] if credit is not None and credit[0] == profit[0] else 0.0
         rebuilt.append(
             segments.RawFact(
-                REBUILT_CONCEPT, TOTAL_INCOME, ref, profit[0], profit[1] + costs[1] + charge
+                segments.REBUILT_CONCEPT,
+                TOTAL_INCOME,
+                ref,
+                profit[0],
+                profit[1] + costs[1] + charge,
             )
         )
     return rebuilt, True
@@ -364,40 +366,10 @@ def with_bank_total_income(
         return list(facts), None
     widened = segments.segment_facts(text, vocabulary, extra_facts=extra)
     if rebuilt:
-        widened = _reconciling_rebuilt(widened)
+        widened = segments.rebuilt_that_adds_up(widened)
     if not segments.places_a_split(widened):
         return list(facts), None
     return widened, "rebuilt" if rebuilt else "own"
-
-
-def _reconciling_rebuilt(facts: Sequence[segments.SegmentFact]) -> list[segments.SegmentFact]:
-    """`facts` with every rebuilt total-income figure dropped except those in a placed flat group
-    whose members sum to its target, and those marked computed."""
-    sums: dict[tuple[str, str, str, int], float] = {}
-    targets: dict[tuple[str, str, str, int], float | None] = {}
-    for f in facts:
-        if f.metric_code == TOTAL_INCOME and f.partition_id and not f.parent_member:
-            key = (f.axis, f.period_type, f.period_ending, f.partition_id)
-            sums[key] = sums.get(key, 0.0) + f.value
-            targets[key] = f.reconciled_to
-    adds_up = {
-        key
-        for key, total in sums.items()
-        if (target := targets[key]) is not None
-        and abs(total - target)
-        <= max(segments.TOLERANCE_FLOOR, abs(target) * segments.TOLERANCE_FRACTION)
-    }
-    out: list[segments.SegmentFact] = []
-    for f in facts:
-        if f.metric_code != TOTAL_INCOME:
-            out.append(f)
-        elif (
-            f.partition_id
-            and not f.parent_member
-            and ((f.axis, f.period_type, f.period_ending, f.partition_id) in adds_up)
-        ):
-            out.append(replace(f, computed=True))
-    return out
 
 
 # ── Queries ────────────────────────────────────────────────────────────────────────────────────
