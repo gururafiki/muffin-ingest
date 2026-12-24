@@ -793,6 +793,69 @@ def by_year(grid: Grid) -> list[Grid]:
 ONE_LIST = "Of the lists above, one list"
 
 
+@dataclass(slots=True)
+class _Line:
+    """A row of figures, and the rows printed under it that it is the total of."""
+
+    row: Row
+    parts: list[_Line] = field(default_factory=list)
+
+    def leaves(self) -> list[Row]:
+        return [r for p in self.parts for r in p.leaves()] if self.parts else [self.row]
+
+
+def _sums_to(rows: Sequence[Row], total: Row) -> bool:
+    """Every figure of `total` is its column's sum, to one unit of rounding."""
+    stated = [amount(c) for c in total.cells]
+    sums = [sum(amount(r.cells[k]) or 0.0 for r in rows) for k in range(len(stated))]
+    return any(stated) and all(
+        abs((v or 0.0) - summed) <= 1 for v, summed in zip(stated, sums, strict=True)
+    )
+
+
+def _run_that_sums(rows: Sequence[Row], total: Row) -> int:
+    """How many of the first `rows`, two at least, add up to `total`; 0 where none do."""
+    for n, row in enumerate(rows, 1):
+        if not row.cells or not row.label:
+            return 0
+        if n > 1 and _sums_to(rows[:n], total):
+            return n
+    return 0
+
+
+def totals_below(grid: Grid) -> Grid:
+    """A list of rows by years with each total under its parts, where it is printed over them.
+
+    Rusal prints `Total revenue by primary regions 11,994` and then the five regions. AsiaInfo
+    prints `Provision of services 6,073,668` over the two kinds of service it is, inside a list
+    whose own total stands below: there the parts take the line's place. A total that adds up what
+    is ABOVE it is left alone, since the next list may come to the same revenue."""
+    lines: list[_Line] = []
+    for n in reversed(range(len(grid.rows))):
+        row = grid.rows[n]
+        line = _Line(row)
+        if row.cells and row.label and not _run_that_sums(grid.rows[:n][::-1], row):
+            under = _run_that_sums([other.row for other in lines], row)
+            line.parts, lines = lines[:under], lines[under:]
+        lines.insert(0, line)
+    if not any(line.parts for line in lines):
+        return grid
+    #: The lines of a list that ends in a total of its own.
+    listed: set[int] = set()
+    for n, line in enumerate(lines):
+        if line.row.cells and (not line.row.label or _TOTAL.match(line.row.label)):
+            listed.update(
+                range(n - _run_that_sums([other.row for other in lines[:n][::-1]], line.row), n)
+            )
+    rows: list[Row] = []
+    for n, line in enumerate(lines):
+        if not line.parts or n in listed:
+            rows.extend(line.leaves())
+        else:
+            rows += [Row(line.row.label, []), *line.leaves(), Row("Total", line.row.cells)]
+    return Grid(grid.names, rows, grid.years, grid.stub, grid.groups)
+
+
 def by_section(grid: Grid) -> list[Block]:
     """A grid of rows by years, cut where one list ends and another begins: at a row of figures with
     no name that adds up the rows above it, and at a row with a name and no figures.
