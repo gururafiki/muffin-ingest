@@ -1,8 +1,7 @@
 """Taiwan's segment lane: its jobs, schedules and sensor.
 
-THE FLOOR SHIPS STOPPED: the grid is drained first by an operator's paced backfill (FY2013 on,
-~6,800 reports, ~1-1.5 days), and only then does a daily tick have only a floor's worth to ask.
-The registry and the sensor run: they ask MOPS nothing.
+THE FLOOR RUNS since 2026-12-24: the grid was drained first by an operator's paced backfill (FY2013
+on, 5,996 reports listed over three passes), so a daily tick has only a floor's worth to ask.
 """
 
 from datetime import date
@@ -102,7 +101,7 @@ def floor_runs(grid: list[str], day: date, collected: set[str]) -> list[dg.RunRe
     job=mops_segments_job,
     cron_schedule="35 9 * * *",
     execution_timezone="UTC",
-    default_status=dg.DefaultScheduleStatus.STOPPED,
+    default_status=dg.DefaultScheduleStatus.RUNNING,
     description="MOPS filers on their 30-day floor, daily 09:35 UTC, outside the run windows.",
 )
 def mops_filers_floor(context: dg.ScheduleEvaluationContext) -> list[dg.RunRequest]:
