@@ -250,9 +250,13 @@ def _currency_of(report: Report) -> str | None:
 # ── The income statement ───────────────────────────────────────────────────────────────────────
 
 _TITLE = re.compile(
-    r"(?i)(?:consolidated|group|combined)\s+(?:(?:income|profit\s+(?:and|or|&)\s+loss)\s+"
+    r"(?i)(?:consolidat(?:ed|ion)|group|combined)\s+(?:(?:income|profit\s+(?:and|or|&)\s+loss)\s+"
     r"(?:statement|account)|statements?\s+of\s+(?:comprehensive\s+income|profit\s+(?:or|and|&)\s+loss"
     r"|profit|income|operations|earnings))"
+)
+_OWN_TITLE = re.compile(
+    r"(?im)^(?:income\s+statement|statement\s+of\s+(?:comprehensive\s+income|profit\s+(?:or|and)\s+loss))"
+    r"(?!.*continued)"
 )
 _NOT_STATEMENT = re.compile(
     r"(?i)(?:five|ten|four|three|5|10)[- ]?years?\s+(?:financial|summary|consolidated|group)"
@@ -260,7 +264,10 @@ _NOT_STATEMENT = re.compile(
     r"|financial\s+(?:summary|highlights)|(?<!accompanying )notes\s+to\s+the|quarter"
     r"|discussion\s+and\s+analysis"
     r"|parent\s+company(?:.s)?\s+(?:income|statement|profit)"
-    r"|statements?\s+of\s+the\s+(?:parent\s+)?company"
+    # not `translation of financial statements of the Company`, a line of it (China Lilang)
+    r"|(?<!financial\s)statements?\s+of\s+the\s+(?:parent\s+)?company"
+    r"|^\s*\d{1,2}\.?\s+segment\s+information",
+    re.M,
 )
 
 
@@ -272,6 +279,8 @@ class Statement:
     unit: Unit | None
     #: (metric, value in the statement's unit, how many years before the report's)
     figures: list[tuple[str, float, int]] = field(default_factory=list)
+    #: Its revenue from contracts with customers, where that is one line of the revenue.
+    customers: list[tuple[str, float, int]] = field(default_factory=list)
 
 
 #: Concepts the anchors are given. The vocabulary's `concept` rows name the metric of each.
@@ -283,7 +292,11 @@ _LEAD = re.compile(
     r"|\(?\d{1,3}(?:,\d{3})+\)?)\s+"
 )
 #: `Revenue V(II)1, XV(II)1`: the notes a mainland company's line refers to.
-_NOTES = re.compile(r"(?:\s+[IVX]+(?:\([IVX\d]+\))+\d*,?)+$")
+#: The notes a line refers to, where they do not stand in a column of their own: `V(I)1, XV(I)1`,
+#: `5/6` (China Modern Dairy), `6&14` (CIMC Enric).
+_NOTES = re.compile(
+    r"(?:\s+[IVX]+(?:\([IVX\d]+\))+\d*,?)+$|\s+\d{1,2}(?:\([a-z]\))?(?:\s*[&/,]\s*\d{1,2}(?:\([a-z]\))?)+$"
+)
 _REVENUE = re.compile(
     r"^(?:total\s+|group\s+)?(?:net\s+)?(?:operating\s+)?(?:revenues?|turnover|sales)"
     r"(?:\s*/\s*(?:revenues?|turnover))?(?:\s+from\s+(?:contracts\s+with\s+customers|operations))?"
@@ -378,6 +391,14 @@ def _pair(grid: pt.Grid, row: pt.Row, *, company: bool = False) -> tuple[float, 
     return printed[0], printed[1]
 
 
+#: What the first line of a statement calls its revenue: `Gaming, hotel, catering, retail and
+#: related services revenues` (SJM), `Sales of milk produced` (China Modern Dairy), `Income from
+#: digital assets and blockchain platform business` (OSL), `Fee income` (Value Partners),
+#: `Revenue and income from principal activities` (Linklogis), `Revenue — Goods` (China Power).
+_OPENS = re.compile(
+    r"(?i)\b(?:revenues?|turnover)$|^fee\s+income$"
+    r"|^(?:sales|revenue|income)(?:\s+and\s+\w+)?\s+(?:of|from)\b|^revenue\s+[\u2013\u2014-]\s"
+)
 #: `CONSOLIDATED AND COMPANY INCOME STATEMENTS`: the group's columns, then the parent's.
 _WITH_THE_COMPANY = re.compile(r"(?i)consolidated\s+and\s+(?:the\s+)?company")
 #: A line of revenue that names only its own part of it.
@@ -392,11 +413,18 @@ def _opening_revenue(
     lines: list[tuple[str, tuple[float, float]]],
 ) -> tuple[float, float] | None:
     """The revenue of a statement that prints only its parts (Far East Horizon: interest income,
-    `Revenue from operating leases`, `Revenue from contracts with customers`, then its costs)."""
+    `Revenue from operating leases`, `Revenue from contracts with customers`, then its costs), or
+    adds one more below their total (MTR's property development)."""
     parts: list[tuple[str, tuple[float, float]]] = []
     for label, pair in lines:
-        if _AFTER_REVENUE.search(label) or min(pair) < 0:
+        if min(pair) < 0 or (_AFTER_REVENUE.search(label) and not _PART_OF_REVENUE.match(label)):
             break
+        so_far = [sum(p[n] for _, p in parts) - pair[n] for n in (0, 1)]
+        if not label and len(parts) > 1:
+            if max(map(abs, so_far)) <= len(parts) + 1:
+                continue  # their total so far
+            # A line between them was not read: the total is the revenue all the same.
+            return pair if pair[0] > max(p[0] for _, p in parts) else None
         if not label or (_REVENUE.match(label) and not _PART_OF_REVENUE.match(label)):
             return None  # the statement prints its total
         parts.append((label, pair))
@@ -449,10 +477,7 @@ def _statement_figures(
                 add(REVENUE, 4, pair)
             elif _REVENUE.match(label):
                 add(REVENUE, 3, pair)
-            elif _INSURANCE.match(label):
-                add(REVENUE, 1, pair)
-            elif row is first and re.search(r"(?i)\b(?:revenues?|turnover)$", label):
-                # `Gaming, hotel, catering, retail and related services revenues` (SJM) opens it.
+            elif _INSURANCE.match(label) or (row is first and _OPENS.search(label)):
                 add(REVENUE, 1, pair)
             if _TOTAL_INCOME.match(label):
                 add(TOTAL_INCOME, 1, pair)
@@ -477,14 +502,15 @@ _LINES = tuple(
     re.compile(p, re.I | re.M)
     for p in (
         r"^.{0,6}(?:gross\s+(?:profit|loss)|(?:profit|loss|result)[^\n]{0,30}(?:from\s+operations|before)"
-        r"|(?:total\s+)?operating\s+(?:profit|loss|expenses|costs?)|cost\s+of)",
+        r"|(?:total\s+)?operating\s+(?:profit|loss|expenses|costs?)|total\s+costs?|cost\s+of)",
         r"(?:income\s+tax|taxation|tax\s+(?:expense|charge|credit))",
         r"(?:per\s+share|attributable\s+to|(?:profit|loss|income)[^\n]{0,20}for\s+the\s+(?:year|period))",
     )
 )
 #: A line of the page printing two amounts: how the revenue line looks before the page is itemised.
 _REVENUE_LINE = re.compile(
-    r"(?im)^.{0,24}(?:revenues?|turnover|(?:net\s+)?sales|(?:operating|total)\s+income)\b[^\n]*$"
+    r"(?im)^.{0,24}(?:revenues?|turnover|(?:net\s+)?sales|(?:operating|total|fee)\s+income"
+    r"|income\s+from)\b[^\n]*$"
 )
 
 
@@ -508,7 +534,39 @@ def _statement_rank(text: str) -> int | None:
         if _NUMBERED_NOTE.search(head[: title.start()]):
             return None
         return int(title.start() > 300) if points else None
+    if _OWN_TITLE.search(head[:300]) and points:
+        return 3  # a company without subsidiaries (Beijing Capital International Airport)
     return {3: 2, 2: 3}.get(points)
+
+
+_AMOUNTS_IN = re.compile(r"(?i)\(?(?:all\s+)?amounts?[^\n()]{0,30}\s(?:in|as)\s[^\n)]{0,60}")
+
+
+def _unit_over(text: str) -> Unit | None:
+    """The unit the sentence over a report's statements gives them all, where it is a multiple."""
+    for m in _AMOUNTS_IN.finditer(text):
+        unit = unit_in(m.group())
+        if unit is not None and unit.scale > 1.0:
+            return unit
+    return None
+
+
+_CUSTOMERS = re.compile(r"(?i)^revenue\s+from\s+contracts?\s+with\s+customers$")
+
+
+def _customers(
+    grids: Iterable[pt.Grid], figures: list[tuple[str, float, int]], *, company: bool
+) -> list[tuple[str, float, int]]:
+    """`Revenue from contracts with customers` where it is one line of the revenue among others: a
+    list of what is sold may split that line alone (Far East Horizon, beside its interest)."""
+    revenue = {n: v for c, v, n in figures if c == REVENUE}
+    for grid in grids:
+        for row in grid.rows:
+            if row.cells and _CUSTOMERS.match(_NOTES.sub("", _stripped(_LEAD, row.label))):
+                pair = _pair(grid, row, company=company)
+                if pair and 0 < pair[0] < revenue.get(0, 0):
+                    return [(REVENUE, v, n) for n, v in enumerate(pair) if v]
+    return []
 
 
 def _of_one_kind(
@@ -575,13 +633,17 @@ def find_statement(report: Report) -> Statement | None:
                 # `RMB` over the columns, `(All amounts in thousands …)` over the statement (KE
                 # Holdings: read as full amounts, its splits were 1,000 times too small).
                 unit = unit_in(f"{printed}\n{report.texts[i][:900]}")
+            near = "\n".join(report.texts[max(0, i - 3) : i + 4])
             unit = (
                 unit
+                # `(All amounts in RMB'000 unless otherwise stated)` may head only the facing page,
+                # and the statement's own only name a currency (CIMC, per share in `RMB`).
+                or _unit_over(near)
                 or unit_in(report.texts[i])
-                or unit_in("\n".join(report.texts[max(0, i - 3) : i + 4]))
+                or unit_in(near)
                 or _unit_of_the_notes(report.texts[i + 1 :])
             )
-            return Statement(i, unit, figures)
+            return Statement(i, unit, figures, _customers(grids, figures, company=company))
     return None
 
 
@@ -1509,6 +1571,16 @@ def read(
             note.read = max(note.read, again.read)
             if len(again.printed) > len(note.printed):
                 note.printed = again.printed
+    # WHAT IS STILL MISSING MAY SPLIT ONE LINE OF THE REVENUE, its contracts with customers.
+    missing = [axis for axis in axes.values() if not _places_a_split(note, axis)]
+    if statement.customers and missing:
+        part = replace(statement, figures=statement.customers)
+        again = _read_blocks(blocks, vocabulary, part, unit, year_end, axis_prefix, axes)
+        found = {axis for axis in missing if _places_a_split(again, axis)}
+        note.facts = [f for f in note.facts if f.axis not in found] + [
+            f for f in again.facts if f.axis in found
+        ]
+        note.read = max(note.read, again.read)
     note.facts = _once(note.facts, axes)
     return Read(note, statement, year_end, pages, unit)
 

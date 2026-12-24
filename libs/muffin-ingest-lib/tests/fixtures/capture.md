@@ -396,6 +396,8 @@ itemised them) and `running` (the lines the whole report repeats, which a few pa
 | `china_lesso_fy2025.json` | the first row's name wrapped under the column names |
 | `hainan_meilan_fy2024.json` | the group's two years, then the company's, with two note numbers |
 | `melco_fy2025.json` | an operating income that is a profit |
+| `cimc_fy2012.json` | a unit stated only on the facing page |
+| `far_east_horizon_fy2025.json` | revenue printed as three lines, and a product list of one of them |
 
 `hkex/list_20260409.json` is the whole market's answer for 2026-04-09
 (`/search/titleSearchServlet.do`, `t1code=40000&t2code=40100`, `fromDate=toDate=20260409`,

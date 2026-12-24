@@ -784,8 +784,93 @@ def test_revenue_printed_only_in_parts_is_their_sum() -> None:
     for name in ("Total revenue", "Revenue", ""):
         total = (name, "14,152,171", "16,704,127")
         assert max(v for _, v, _ in revenue(leases, contracts, total, costs)) < 17e6
+    # A line below their total is one more of them (MTR's property development), and one may be
+    # called `other businesses`.
+    other = ("Revenue from other businesses", "1,990", "2,174")
+    rail = ("Revenue from transport operations", "19,490", "18,201")
+    homes = ("Revenue from property development", "60", "6,996")
+    so_far, whole = ("", "21,480", "20,375"), ("", "21,540", "27,371")
+    assert revenue(rail, other, so_far, homes, whole, costs) == [
+        ("Revenue", 21_540.0, 0), ("Revenue", 27_371.0, 1),
+    ]  # fmt: skip
+    # The total stands even where a line above it was not read.
+    assert revenue(rail, homes, so_far, costs)[0] == ("Revenue", 21_480.0, 0)
     # One kind alone is the whole.
     assert revenue(contracts, costs)[0] == ("Revenue", 7_747_860.0, 0)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Revenue 5/6",  # China Modern Dairy
+        "Revenue 6&14",  # CIMC Enric
+        "Revenue 4, 7(a)",
+        "Sales of milk produced",
+        "Income from digital assets and blockchain platform business",  # OSL
+        "Fee income",  # Value Partners
+        "Revenue and income from principal activities",  # Linklogis
+        "Revenue \u2014 Goods and services",  # China Power
+    ],
+)
+def test_the_first_line_of_a_statement_is_its_revenue_whatever_it_is_called(name: str) -> None:
+    costs = pt.Row("Income from associates", ["78", "9"])
+    grid = pt.Grid(["", ""], [pt.Row(name, ["4,956", "4,783"]), costs], [2025, 2024])
+    assert en_note._statement_figures([grid]) == [("Revenue", 4_956.0, 0), ("Revenue", 4_783.0, 1)]
+
+
+def test_a_page_is_judged_by_its_own_title() -> None:
+    title = "CONSOLIDATED STATEMENT OF PROFIT OR LOSS\n"
+    # A line of the statement names the parent's (China Lilang, China Meidong).
+    line = "Exchange differences on translation of financial\nstatements of the Company 20 (78)\n"
+    assert en_note._statement_rank(title + line + STATEMENT) == 0
+    assert en_note._statement_rank(title + "STATEMENTS OF THE COMPANY\n" + STATEMENT) is None
+    # `1 Segment Information` prints a revenue and an operating profit too (VTech).
+    assert en_note._statement_rank("1 Segment Information\n" + STATEMENT) is None
+    # A company without subsidiaries has a statement of its own, after any group's (Beijing Capital
+    # International Airport), and its second page is not where it starts.
+    airport = "Revenues\nAeronautical 5 4,088 5,309\nOther 5 6,721 5,953\n10,810 11,262\n" + (
+        "Operating expenses\nStaff costs 24 (703) (701)\nUtilities (613) (657)\n"
+    )
+    own = "STATEMENT OF COMPREHENSIVE INCOME"
+    assert en_note._statement_rank(f"{own}\n{airport}") == 3
+    assert en_note._statement_rank(f"{own} (CONTINUED)\n{airport}") is None
+    assert en_note._statement_rank(airport) is None
+    # Harbin Electric's first page prints costs and no profit.
+    form = CHINESE_FORM.replace("II. Total operating costs", "2. Total cost").replace(
+        "Operating costs", "operating cost"
+    )
+    assert en_note._statement_rank("CONSOLIDATION INCOME STATEMENTS\n" + form) == 0
+
+
+def test_the_unit_over_the_facing_page_holds_for_the_statement() -> None:
+    """CIMC's own page names a currency, for its earnings per share."""
+    over = (
+        "For the year ended 31 December 2012\n(All amounts in RMB\u2019000 unless otherwise stated)"
+    )
+    assert en_note._unit_over(over) == en_note.Unit("CNY", 1e3)
+    assert en_note._unit_over("(All amounts in RMB unless otherwise stated)") is None
+    assert en_note._unit_over("a loan of RMB\u2019000 5,000") is None
+    assert stated("cimc_fy2012") == (
+        en_note.Unit("CNY", 1e3),
+        [("Revenue", 54_334_057.0, 0), ("Revenue", 64_125_053.0, 1)],
+    )
+
+
+def test_what_is_sold_may_split_only_the_contracts_with_customers() -> None:
+    """Far East Horizon: 7.7 of its 36.0 bn, beside its interest and its leases. Its segments split
+    the whole, and are not to be held to a part."""
+    found = read("far_east_horizon_fy2025")
+    assert found.statement is not None
+    assert found.statement.figures[0] == ("Revenue", 35_959_537.0, 0)
+    assert found.statement.customers[0] == ("Revenue", 7_747_860.0, 0)
+    # Where that line is the whole revenue there is no part to split.
+    row = pt.Row("Revenue from contracts with customers", ["8", "7"])
+    grid = pt.Grid(["", ""], [row], [2025, 2024])
+    assert en_note._customers([grid], [("Revenue", 8.0, 0)], company=False) == []
+
+    sold = split(found, "products", "revenue", "2025-12-31")
+    assert sorted(sold.values()) == [8, 184, 219, 719, 868, 2_194, 3_557]
+    assert sum(split(found, "segments", "revenue", "2025-12-31").values()) == 35_785
 
 
 def test_a_year_without_a_29_february_ends_on_the_28th() -> None:
