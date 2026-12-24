@@ -361,6 +361,53 @@ def test_a_unit_stated_in_words_in_the_page_header_scales_the_table() -> None:
     assert mops_note.default_scale(lambda _: "均以美金仟元為單位", 1) is None
 
 
+def regions(*above: str, page: int = 41, first: int = 41) -> cn_note.NoteResult:
+    """A region table whose own lines state no unit, under `above`, in a report of thousands.
+    `first` is the page `above` is on."""
+
+    def at(y: float, *cells: tuple[str, float]) -> list[SimpleNamespace]:
+        return [SimpleNamespace(s=s, x=x, y=y, end=x + 10 * len(s)) for s, x in cells]
+
+    lead = [item for n, line in enumerate(above) for item in at(790 - 14 * n, (line, 85))]
+    table = [
+        *at(640, ("十四、部門資訊", 85)),
+        *at(626, ("(一)地區別資訊", 85)),
+        *at(612, ("來自外部客戶收入:", 98)),
+        *at(598, ("114年度", 387), ("113年度", 484)),
+        *at(584, ("台灣", 132), ("100", 400), ("90", 500)),
+        *at(570, ("美國", 132), ("50", 400), ("40", 500)),
+        *at(556, ("合計", 132), ("150", 400), ("130", 500)),
+    ]
+    if first == page:
+        pages = [(page, mops_note.lines(lead + table))]
+    else:
+        pages = [(first, mops_note.lines(lead)), (page, mops_note.lines(table))]
+    return mops_note.read_page_lines(pages, "-12-31", rules.vocabulary(), default_scale=THOUSANDS)
+
+
+def test_a_unit_per_share_does_not_scale_the_table_after_it() -> None:
+    # Longchen 2021, PChome 2018 and Wiwynn 2022: earnings per share, stated in dollars just above
+    # the segment note, left its figures 1,000 times too small.
+    want = {"台灣": 100, "美國": 50}
+    for line in ("基本每股盈餘(單位:元)", "稀釋每股盈餘(單位:新台幣元)110年度"):
+        assert split(regions(line), "地區別", "revenue", "2025-12-31") == want
+    # Before the statements' own unit, too: the default is not the per-share one.
+    assert mops_note.default_scale(lambda _: "基本每股盈餘(單位:元)$0.84單位:新台幣仟元", 1) == 1e3
+
+
+def test_a_unit_ends_with_the_section_that_states_it() -> None:
+    # Wiwynn 2020: receivables in US dollars on page 26, the segment note on page 40.
+    want = {"台灣": 100, "美國": 50}
+    foreign = ("(二)應收帳款", "單位:美金千元", "(三)其他應收款")
+    assert split(regions(*foreign), "地區別", "revenue", "2025-12-31") == want
+    assert split(regions(*foreign[:2], first=26), "地區別", "revenue", "2025-12-31") == want
+    # A page that opens mid-note states it under no heading: it ends where the pages do.
+    assert split(regions(foreign[1], first=26), "地區別", "revenue", "2025-12-31") == want
+    # Within its section it carries to every table.
+    millions = regions("單位:新台幣百萬元")
+    assert split(millions, "地區別", "revenue", "2025-12-31") == {"台灣": 100_000, "美國": 50_000}
+
+
 def test_a_report_whose_statements_state_no_unit_takes_the_unit_the_rest_of_it_states() -> None:
     # Delta's FY2017 report (125 pages) sets its statements' unit headings outside the text layer:
     # its first `單位` line is a schedule's on page 103, after the segment note on page 101.
