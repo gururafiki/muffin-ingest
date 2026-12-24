@@ -296,8 +296,9 @@ _NOT_STATEMENT = re.compile(
     re.M,
 )
 #: A page of the management's review, unless a statement is titled first: TVB prints the names of
-#: the report's sections, this one among them, under the title of its income statement.
-_REVIEW = re.compile(r"(?i)discussion\s+(?:and|&)\s+analysis")
+#: the report's sections, this one among them, under the title of its income statement. Not with an
+#: `&`, which is how MMG prints the section names OVER its title.
+_REVIEW = re.compile(r"(?i)discussion\s+and\s+analysis")
 
 
 @dataclass(slots=True)

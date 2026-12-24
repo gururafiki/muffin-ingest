@@ -1102,6 +1102,8 @@ def test_section_names_under_a_statement_s_title_do_not_make_it_a_review() -> No
     assert en_note._statement_rank(title + tabs + lines) == 0
     assert en_note._statement_rank(tabs + title + lines) is None
     assert en_note._statement_rank(tabs + lines) is None
+    mmg = "MANAGEMENT\nDISCUSSION & ANALYSIS\nDIRECTORS'\nREPORT\n"
+    assert en_note._statement_rank(mmg + title + lines) == 0
 
 
 def test_the_notes_a_first_line_refers_to_are_no_part_of_its_name() -> None:
