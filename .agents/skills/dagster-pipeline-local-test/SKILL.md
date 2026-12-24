@@ -368,3 +368,23 @@ containers with the branch's library on `PYTHONPATH`; their vocabularies differ,
   places is dropped. Ask the filing whether it states the figure flat before calling it a loss.
 - **Re-queue exactly the documents the gate lists**, plus every one read since the gate began, by
   accession in a one-shot. SEC's parser version stays: a bump makes 150,000 filings due.
+
+### A reader of PDFs, and two checks from outside the report
+
+`scripts/pdf_gate.py` reads every stored Hong Kong report with one copy of the library, and
+`scripts/pdf_gate_checks.py` compares two such readings, then each report's year end with the day it
+was published, and its revenue with Yahoo's and with the prior-year figure of the NEXT report. On this machine, 4,300 reports take about an hour with
+six processes; pull the files eight companies at a time.
+
+- **A split that adds up says nothing about the statement it is held to.** Dah Sing Financial,
+  Guangzhou R&F and Huabao were read 1,000 times too small and Far East Horizon against one of its
+  three revenue lines, and every split added up. The two outside checks found about 25 such companies
+  in two minutes (2026-12-24).
+- **A reference set chosen for the reader's misses holds few companies it reads well.** 452 reports
+  passed a change that broke CK Hutchison and Bank of East Asia. Read everything held with both
+  versions before shipping, and read each LOST and GONE line: most are corrections, and three rounds
+  of it found eight companies that two reference sets had passed (2026-12-24).
+- **A year end is checked against the publication date.** The shipped reader took the day a statement
+  was signed, or a later contract's, in 51 of 4,323 reports, and every figure in them was right.
+- **Run the checks while the reading goes on.** The first 200 reports had already shown all three
+  defects of that change.

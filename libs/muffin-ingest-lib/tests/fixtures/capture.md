@@ -385,6 +385,35 @@ itemised them) and `running` (the lines the whole report repeats, which a few pa
 | `china_comm_services_fy2025.json` | a revenue note on a page that never says segment |
 | `citic_fy2010.json` | an old layout: `Group total`, `Segment profit/(loss)`, note numbers beside the names |
 | `sunac_services_fy2025.json` | the same services `over time` and `at a point in time` |
+| `conch_venture_fy2024.json` | a subtotal inside a list, and a line outside the contracts with customers |
+| `greentown_service_fy2025.json` | a list that reaches the revenue in fewer lines than one that does not |
+| `cd_international_fy2025.json` | a list of revenues under a sentence that says `geographical` |
+| `ke_holdings_fy2025.json` | a bare currency over the columns, the older year first, segments stacked under their names |
+| `bohai_bank_fy2025.json` | a statement short enough for its footer to look like a note's title |
+| `hansoh_fy2024.json` | product lines that each end in `at a point in time` |
+| `shenzhen_international_fy2025.json` | renminbi set left of the line names, for reference |
+| `travelsky_fy2024.json` | the Chinese form: costs under a numeral, bank lines left empty, `Including:` lines |
+| `china_lesso_fy2025.json` | the first row's name wrapped under the column names |
+| `hainan_meilan_fy2024.json` | the group's two years, then the company's, with two note numbers |
+| `melco_fy2025.json` | an operating income that is a profit |
+| `cimc_fy2012.json` | a unit stated only on the facing page |
+| `far_east_horizon_fy2025.json` | revenue printed as three lines, and a product list of one of them |
+| `yongda_fy2022.json` | a list whose first part has a total of its own, near the revenue |
+| `rusal_fy2021.json` | a total printed over its regions |
+| `asiainfo_fy2025.json` | a line over its two parts, inside a list with its total below |
+| `tianli_fy2026.json` | a revenue note after a sentence about major customers |
+| `alibaba_health_fy2021.json` | the revenue by business, then by type of goods or services |
+| `microport_fy2019.json` | a list short of the revenue by one line of another list |
+| `xinyi_solar_fy2015.json` | one part of the revenue by place |
+| `xd_fy2019.json` | a list down a segment table with a subtotal part of the way |
+| `imax_china_fy2025.json` | columns `Recognised under IFRS 15` and `16` beside the segments' own table |
+| `guotai_junan_fy2025.json` | a segment table whose rows list the revenue by nature, one of them a loss |
+| `z_obee_fy2015.json` | `Group` over two years, above lists that stack in one table |
+| `clp_fy2017.json` | two statements side by side, a line of each in every row |
+| `rusal_fy2017.json` | parts of the revenue in columns beside the years' own |
+| `ck_hutchison_fy2025.json` | a US dollar column left of the names; a nameless row of three lines that are no revenue |
+| `east_asia_fy2025.json` | the end of a paragraph above a table's column names |
+| `shangri_la_fy2019.json` | groups with nameless sums, and a named subtotal of two of them |
 
 `hkex/list_20260409.json` is the whole market's answer for 2026-04-09
 (`/search/titleSearchServlet.do`, `t1code=40000&t2code=40100`, `fromDate=toDate=20260409`,

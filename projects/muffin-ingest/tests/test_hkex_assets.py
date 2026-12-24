@@ -128,7 +128,10 @@ def reader(monkeypatch: pytest.MonkeyPatch) -> None:
 
     def read(body: bytes, *, english: cn_child.English | None = None, **_: object) -> object:
         assert body == PDF
-        assert english == cn_child.English("hkex:", {"business": "hkex:segments"})
+        assert english is not None
+        assert (english.prefix, english.axes) == ("hkex:", {"business": "hkex:segments"})
+        # The day the exchange lists for the report, which its year end comes before.
+        assert english.published in {r["filing_date"] for r in FILING_ROWS.values()}
         return ANSWER["now"]
 
     monkeypatch.setattr(cn_child, "read", read)

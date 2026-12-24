@@ -30,7 +30,7 @@ import pickle
 import resource
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 from muffin_ingest.facets.cn_pdf import CnParseResult
 from muffin_ingest.facets.segment_note import Heading, Label, NoteVocabulary
@@ -45,10 +45,12 @@ _COMMAND = (sys.executable, "-P", "-m", "muffin_ingest.facets.cn_child")
 
 @dataclass(frozen=True)
 class English:
-    """How `en_note` names what it reads: the member namespace, and each kind's axis."""
+    """How `en_note` names what it reads: the member namespace, and each kind's axis. And the day
+    the report was published, which its year end comes before."""
 
     prefix: str
     axes: dict[str, str]
+    published: str | None = None
 
 
 @dataclass(frozen=True)
@@ -84,7 +86,7 @@ def read(
     if english is not None:
         if note is None:
             return Unreadable("an English report is read only with its note vocabulary")
-        extra += ["", json.dumps({"prefix": english.prefix, "axes": english.axes})]
+        extra += ["", json.dumps(asdict(english))]
     try:
         done = subprocess.run(
             [*_COMMAND, str(limit_mb), str(pages), *extra],
@@ -157,7 +159,11 @@ def _main(argv: list[str]) -> int:
             payload = (
                 "ok",
                 en_note.segment_facts_from_pdf(
-                    body, note, axis_prefix=english["prefix"], axes=english["axes"]
+                    body,
+                    note,
+                    axis_prefix=english["prefix"],
+                    axes=english["axes"],
+                    published=english["published"],
                 ),
             )
         elif mops_period is not None and note is not None:

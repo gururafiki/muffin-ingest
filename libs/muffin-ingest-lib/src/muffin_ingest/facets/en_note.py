@@ -28,6 +28,7 @@ import re
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field, replace
+from itertools import pairwise
 
 from muffin_ingest.facets import pdf_tables as pt
 from muffin_ingest.facets import segment_note as sn
@@ -46,9 +47,17 @@ _DATE = re.compile(
 )
 
 
+_AND_YEAR = re.compile(r"(?i)(?:,\s*(?:(?:and|&)\s+)?|\s+(?:and|&)\s+)((?:19|20)\d\d)\b")
+
+
 def english(text: str) -> str:
     """The text without its Chinese, spaces collapsed."""
     return re.sub(r"[ \t\u00a0\u3000]+", " ", pt.CJK.sub(" ", text)).strip()
+
+
+def _day(year: int, month: int, day: int) -> tuple[int, int, int]:
+    """That day, or the month's last: `29 February 2024 and 2025` (Topsports)."""
+    return year, month, min(day, calendar.monthrange(year, month)[1])
 
 
 def dates(text: str) -> list[tuple[int, int, int]]:
@@ -60,8 +69,40 @@ def dates(text: str) -> list[tuple[int, int, int]]:
             if m.group(1)
             else (m.group(5), m.group(4), m.group(6))
         )
-        out.append((int(year), _MONTHS[month.lower()], int(day)))
+        out.append(_day(int(year), _MONTHS[month.lower()], int(day)))
+        # `DECEMBER 31, 2024 AND 2025`: the same day of each (KE Holdings).
+        end = m.end()
+        while more := _AND_YEAR.match(text, end):
+            out.append(_day(int(more.group(1)), _MONTHS[month.lower()], int(day)))
+            end = more.end()
     return out
+
+
+#: `For the year ended 31 March 2016`, `Year ended 31 December HK$'000`: the day and the years after
+#: it, older first where the statement is (`31 December 2018 2019`).
+_ENDED = re.compile(
+    rf"(?i)\bend(?:ed|ing)\s+(?:on\s+)?(?:(\d{{1,2}})(?:st|nd|rd|th)?\s+({_MONTH})"
+    rf"|({_MONTH})\s+(\d{{1,2}})(?:st|nd|rd|th)?)\b"
+    r"((?:(?:\s*,\s*(?:and\s+)?|\s+(?:and\s+|&\s+)?)(?:19|20)\d\d\b)*)"
+)
+
+
+def _ended(text: str) -> tuple[list[tuple[int, int, int]], set[tuple[int, int]]]:
+    """The dates a period is said to have ended on, and the (month, day) of those whose year is
+    printed elsewhere."""
+    whole: list[tuple[int, int, int]] = []
+    bare: set[tuple[int, int]] = set()
+    for m in _ENDED.finditer(text):
+        month = _MONTHS[(m.group(2) or m.group(3)).lower()]
+        day = int(m.group(1) or m.group(4))
+        years = [int(y) for y in re.findall(r"\d{4}", m.group(5))]
+        if not years:
+            bare.add((month, day))
+        for k, year in enumerate(years):
+            if k and abs(year - years[k - 1]) != 1:
+                break
+            whole.append(_day(year, month, day))
+    return whole, bare
 
 
 # ── Units ──────────────────────────────────────────────────────────────────────────────────────
@@ -76,13 +117,16 @@ _CURRENCY = {
     "HONG KONG DOLLAR": "HKD", "UNITED STATES DOLLAR": "USD", "US DOLLAR": "USD",
 }  # fmt: skip
 _MONEY = "|".join(re.escape(c) for c in sorted(_CURRENCY, key=len, reverse=True))
-_THOUSAND = (
-    r"['\u2019\u2018`\u00b4]?\s*000s?\b|['\u2019\u2018`\u00b4]?\s*thousands?\b|\s+in\s+thousands?\b"
-)
-_MILLION = r"['\u2019\u2018`\u00b4]?\s*(?:millions?|mn|m|mil)\b\.?|\s+in\s+millions?\b"
+#: Dah Sing sets a modifier letter (`HK$\u02bc000`), and the prime is another apostrophe.
+_TICK = r"['\u2019\u2018`\u00b4\u02bc\u2032]?"
+_THOUSAND = rf"{_TICK}\s*000s?\b|{_TICK}\s*thousands?\b|\s+in\s+thousands?\b"
+_MILLION = rf"{_TICK}\s*(?:millions?|mn|m|mil)\b\.?|\s+in\s+millions?\b"
 #: `RMB'000`, `HK$ Million`, `US$m`, `(RMB in millions)`, `$M`; and a bare currency over
 #: a column of full amounts (`RMB`, `Unit: RMB`).
-_UNIT = re.compile(rf"(?i)(?<![A-Za-z$])({_MONEY})\s*(?:({_THOUSAND})|({_MILLION}))?(?![A-Za-z])")
+#: `RMB Yuan thousands` (Guangzhou R&F) says the currency twice.
+_UNIT = re.compile(
+    rf"(?i)(?<![A-Za-z$])({_MONEY})(?:\s+yuan\b)?\s*(?:({_THOUSAND})|({_MILLION}))?(?![A-Za-z])"
+)
 
 
 _SPELT = {
@@ -233,16 +277,28 @@ def _currency_of(report: Report) -> str | None:
 # ── The income statement ───────────────────────────────────────────────────────────────────────
 
 _TITLE = re.compile(
-    r"(?i)(?:consolidated|group|combined)\s+(?:(?:income|profit\s+(?:and|or|&)\s+loss)\s+"
+    r"(?i)(?:consolidat(?:ed|ion)|group|combined)\s+(?:(?:income|profit\s+(?:and|or|&)\s+loss)\s+"
     r"(?:statement|account)|statements?\s+of\s+(?:comprehensive\s+income|profit\s+(?:or|and|&)\s+loss"
     r"|profit|income|operations|earnings))"
+)
+_OWN_TITLE = re.compile(
+    r"(?im)^(?:income\s+statement|statement\s+of\s+(?:comprehensive\s+income|profit\s+(?:or|and)\s+loss))"
+    r"(?!.*continued)"
 )
 _NOT_STATEMENT = re.compile(
     r"(?i)(?:five|ten|four|three|5|10)[- ]?years?\s+(?:financial|summary|consolidated|group)"
     r"|summari[sz]ed\s+(?:consolidated\s+)?(?:statement|financial|income|profit)"
-    r"|financial\s+(?:summary|highlights)|notes\s+to\s+the|quarter|discussion\s+and\s+analysis"
-    r"|parent\s+company(?:.s)?\s+(?:income|statement|profit)|statements?\s+of\s+the\s+(?:parent\s+)?company"
+    r"|financial\s+(?:summary|highlights)|(?<!accompanying )notes\s+to\s+the|quarter"
+    r"|parent\s+company(?:.s)?\s+(?:income|statement|profit)"
+    # not `translation of financial statements of the Company`, a line of it (China Lilang)
+    r"|(?<!financial\s)statements?\s+of\s+the\s+(?:parent\s+)?company"
+    r"|^\s*\d{1,2}\.?\s+segment\s+information",
+    re.M,
 )
+#: A page of the management's review, unless a statement is titled first: TVB prints the names of
+#: the report's sections, this one among them, under the title of its income statement. Not with an
+#: `&`, which is how MMG prints the section names OVER its title.
+_REVIEW = re.compile(r"(?i)discussion\s+and\s+analysis")
 
 
 @dataclass(slots=True)
@@ -253,6 +309,8 @@ class Statement:
     unit: Unit | None
     #: (metric, value in the statement's unit, how many years before the report's)
     figures: list[tuple[str, float, int]] = field(default_factory=list)
+    #: Its revenue from contracts with customers, where that is one line of the revenue.
+    customers: list[tuple[str, float, int]] = field(default_factory=list)
 
 
 #: Concepts the anchors are given. The vocabulary's `concept` rows name the metric of each.
@@ -264,7 +322,11 @@ _LEAD = re.compile(
     r"|\(?\d{1,3}(?:,\d{3})+\)?)\s+"
 )
 #: `Revenue V(II)1, XV(II)1`: the notes a mainland company's line refers to.
-_NOTES = re.compile(r"(?:\s+[IVX]+(?:\([IVX\d]+\))+\d*,?)+$")
+#: The notes a line refers to, where they do not stand in a column of their own: `V(I)1, XV(I)1`,
+#: `5/6` (China Modern Dairy), `6&14` (CIMC Enric), `4(33), 16(5)` (Hainan Meilan Airport).
+_NOTES = re.compile(
+    r"(?:\s+[IVX]+(?:\([IVX\d]+\))+\d*,?)+$|\s+\d{1,2}(?:\((?:[a-z]|\d{1,2})\))?(?:\s*[&/,]\s*\d{1,2}(?:\((?:[a-z]|\d{1,2})\))?)+$"
+)
 _REVENUE = re.compile(
     r"^(?:total\s+|group\s+)?(?:net\s+)?(?:operating\s+)?(?:revenues?|turnover|sales)"
     r"(?:\s*/\s*(?:revenues?|turnover))?(?:\s+from\s+(?:contracts\s+with\s+customers|operations))?"
@@ -289,20 +351,39 @@ def _stripped(lead: re.Pattern[str], text: str) -> str:
     return text
 
 
+_GROUP_S = re.compile(r"(?i)\b(?:consolidated|group)\b")
+_COMPANY_S = re.compile(r"(?i)\b(?:company|parent)\b")
+
+
 def _reported(grid: pt.Grid) -> list[int]:
-    """The statement's columns in the group's own currency: Cathay prints US dollars beside its
-    Hong Kong dollars, for information only."""
+    """The statement's columns in the group's own currency, the one most of its lines are printed
+    in: Cathay prints US dollars beside its Hong Kong dollars, and Shenzhen International renminbi
+    left of its line names, for information only. The first printed, where two are as full."""
     units = [unit_in(n) for n in grid.names]
     used = [any(r.cells and r.cells[k] for r in grid.rows) for k in range(len(units))]
-    first = next((u.currency for u, n in zip(units, used, strict=True) if u and n), None)
-    return [k for k, u in enumerate(units) if used[k] and (u is None or u.currency == first)]
+    # The group's own columns beside the company's (Hainan Meilan's `Consolidated | Company`).
+    if any(_GROUP_S.search(n) for n in grid.names):
+        used = [u and not _COMPANY_S.search(n) for u, n in zip(used, grid.names, strict=True)]
+    lines = Counter(
+        c
+        for r in grid.rows
+        if r.cells
+        for c in dict.fromkeys(u.currency for u, x in zip(units, r.cells, strict=True) if u and x)
+    )
+    own = lines.most_common(1)[0][0] if lines else None
+    return [k for k, u in enumerate(units) if used[k] and (u is None or u.currency == own)]
 
 
-def _pair(grid: pt.Grid, row: pt.Row) -> tuple[float, float] | None:
+def _pair(grid: pt.Grid, row: pt.Row, *, company: bool = False) -> tuple[float, float] | None:
     """The row's figures for this year and the last. A statement of several columns a year (WH
-    Group's results before and after fair value) states the year's total in its last one."""
+    Group's results before and after fair value) states the year's total in its last one; one of the
+    group AND the `company` prints the group's two years first (Hainan Meilan)."""
     at = _reported(grid)
     # A dash is a year without the figure (a business bought or begun since).
+    # A `Note` column has no year where the two years' columns do.
+    dated = [k for k in at if grid.years[k] is not None]
+    if len({grid.years[k] for k in dated}) == 2 and all(row.cells[k] for k in dated):
+        at = dated  # not where the figures stand beside the years' columns (Rusal's)
     values = [
         0.0 if re.fullmatch(r"[-\u2013\u2014\u2212]", row.cells[k]) else pt.amount(row.cells[k])
         for k in at
@@ -320,17 +401,98 @@ def _pair(grid: pt.Grid, row: pt.Row) -> tuple[float, float] | None:
     printed = [v for v in values if v is not None]
     if len(printed) < 2:
         return None
+    # Its notes' numbers, one for the group's and one for the company's (`1 1 2,170,988,338`).
+    while (
+        len(printed) > 3
+        and printed[0] < 100
+        and printed[0] == int(printed[0])
+        and min(printed[-2:]) > 1e5
+    ):
+        printed = printed[1:]
     if (
         len(printed) == 3 and printed[0] < 100 <= min(printed[1:])
         and (printed[0] == int(printed[0]) or min(printed[1:]) > 1e5)
     ):  # fmt: skip
         printed = printed[1:]  # its note number (`5`; TravelSky's `17.4`)
+    if company and len(printed) == 4:
+        return printed[0], printed[1]
     if len(printed) % 2 == 0:
         return printed[len(printed) // 2 - 1], printed[-1]
     return printed[0], printed[1]
 
 
-def _statement_figures(grids: Iterable[pt.Grid]) -> list[tuple[str, float, int]]:
+#: What the first line of a statement calls its revenue: `Gaming, hotel, catering, retail and
+#: related services revenues` (SJM), `Sales of milk produced` (China Modern Dairy), `Income from
+#: digital assets and blockchain platform business` (OSL), `Fee income` (Value Partners),
+#: `Revenue and income from principal activities` (Linklogis), `Revenue — Goods` (China Power).
+_OPENS = re.compile(
+    r"(?i)\b(?:revenues?|turnover)$|^fee\s+income$"
+    r"|^(?:sales|revenue|income)(?:\s+and\s+\w+)?\s+(?:of|from)\b|^revenue\s+[\u2013\u2014-]\s"
+)
+#: `CONSOLIDATED AND COMPANY INCOME STATEMENTS`: the group's columns, then the parent's.
+_WITH_THE_COMPANY = re.compile(r"(?i)consolidated\s+and\s+(?:the\s+)?company")
+#: A line of revenue that names only its own part of it.
+_PART_OF_REVENUE = re.compile(r"(?i)^revenue\s+(?:from|on)\b")
+#: Where the lines a statement opens with stop being revenue.
+_AFTER_REVENUE = re.compile(
+    r"(?i)\b(?:costs?|expenses?|tax(?:es)?|surcharges?|other|gross|gains?|loss(?:es)?|profit|total)\b"
+)
+
+
+def _opening_revenue(
+    lines: list[tuple[str, tuple[float, float]]],
+) -> tuple[float, float] | None:
+    """The revenue of a statement that prints only its parts (Far East Horizon: interest income,
+    `Revenue from operating leases`, `Revenue from contracts with customers`, then its costs), or
+    adds one more below their total (MTR's property development)."""
+    parts: list[tuple[str, tuple[float, float]]] = []
+    for label, pair in lines:
+        if min(pair) < 0 or (_AFTER_REVENUE.search(label) and not _PART_OF_REVENUE.match(label)):
+            break
+        so_far = [sum(p[n] for _, p in parts) - pair[n] for n in (0, 1)]
+        if not label and len(parts) > 1 and any(_PART_OF_REVENUE.match(name) for name, _ in parts):
+            if max(map(abs, so_far)) <= len(parts) + 1:
+                continue  # their total so far
+            # A line between them was not read: the total is the revenue all the same.
+            return pair if pair[0] > max(p[0] for _, p in parts) else None
+        if not label or (_REVENUE.match(label) and not _PART_OF_REVENUE.match(label)):
+            return None  # the statement prints its total
+        parts.append((label, pair))
+    if not any(_PART_OF_REVENUE.match(label) for label, _ in parts):
+        return None
+    return sum(p[0] for _, p in parts), sum(p[1] for _, p in parts)
+
+
+#: `Revenue 2 92,073 79,434`: a name, its notes, and two years of it.
+_TWO_YEARS = re.compile(
+    r"^(?P<name>[A-Za-z][A-Za-z ,&()-]*?)(?:\s+\d{1,2}(?:\([a-z]\))?(?:\s*[&,/]\s*\d{1,2})*)?"
+    r"\s+(?P<now>\d[\d,]*(?:\.\d+)?)\s+(?P<before>\d[\d,]*(?:\.\d+)?)$"
+)
+
+
+def _figures_in_text(text: str) -> list[tuple[str, float, int]]:
+    """The revenue line of a page two statements share side by side (CLP FY2017, VTech): its rows
+    hold a line of each and no column is one statement's, and its TEXT runs down one at a time."""
+    years = [int(y) for y in re.findall(r"\b(?:19|20)\d\d\b", text[:400])]
+    pairs = [(a, b) for a, b in pairwise(years) if abs(a - b) == 1]
+    found: dict[str, tuple[float, float]] = {}
+    for line in text.splitlines():
+        m = _TWO_YEARS.match(line.strip())
+        if m is None:
+            continue
+        for concept, pattern in (
+            (REVENUE, _TOTAL_REVENUE), (REVENUE, _REVENUE), (TOTAL_INCOME, _TOTAL_INCOME),
+        ):  # fmt: skip
+            now, before = pt.amount(m["now"]), pt.amount(m["before"])
+            if pattern.match(m["name"]) and concept not in found and now and before:
+                found[concept] = (now, before) if not pairs or pairs[0][0] > pairs[0][1] else (
+                    before, now)  # fmt: skip
+    return [(c, v, n) for c, pair in found.items() for n, v in enumerate(pair)]
+
+
+def _statement_figures(
+    grids: Iterable[pt.Grid], *, company: bool = False
+) -> list[tuple[str, float, int]]:
     """Revenue and total income of both years. A `Total revenue` line wins over a `Revenue` one,
     which can head only part of it (AIA's premiums, then its investment return)."""
     found: dict[str, tuple[int, tuple[float, float]]] = {}
@@ -345,15 +507,19 @@ def _statement_figures(grids: Iterable[pt.Grid]) -> list[tuple[str, float, int]]
         parts: list[tuple[float, float]] | None = None
         first = next((r for r in grid.rows if r.cells), None)
         above = {r.label.lower() for r in grid.rows}
+        lines: list[tuple[str, tuple[float, float]]] = []
         for row in grid.rows:
-            # A name whose note numbers part it from its figures is left over the names' column.
-            named = row.label or (grid.stub if row is first else "")
+            # A name whose note numbers part it from its figures is left over the names' column, and
+            # the row may keep a second line of them, `(33)(5)` (Hainan Meilan Airport).
+            wordless = not re.search(r"[A-Za-z]", row.label)
+            named = grid.stub if row is first and wordless and grid.stub else row.label
             label = _NOTES.sub("", _stripped(_LEAD, english(named))).rstrip(": ")
-            pair = _pair(grid, row) if row.cells else None
+            pair = _pair(grid, row, company=company) if row.cells else None
             if pair is None:
                 if _REVENUE.match(label):
                     parts = []
                 continue
+            lines.append((label, pair))
             if parts is not None:
                 summed = [sum(p[n] for p in parts) for n in (0, 1)]
                 if len(parts) > 1 and all(
@@ -370,10 +536,7 @@ def _statement_figures(grids: Iterable[pt.Grid]) -> list[tuple[str, float, int]]
                 add(REVENUE, 4, pair)
             elif _REVENUE.match(label):
                 add(REVENUE, 3, pair)
-            elif _INSURANCE.match(label):
-                add(REVENUE, 1, pair)
-            elif row is first and re.search(r"(?i)\b(?:revenues?|turnover)$", label):
-                # `Gaming, hotel, catering, retail and related services revenues` (SJM) opens it.
+            elif _INSURANCE.match(label) or (row is first and _OPENS.search(label)):
                 add(REVENUE, 1, pair)
             if _TOTAL_INCOME.match(label):
                 add(TOTAL_INCOME, 1, pair)
@@ -383,6 +546,8 @@ def _statement_figures(grids: Iterable[pt.Grid]) -> list[tuple[str, float, int]]
                 and pt.adds_up([r for r in grid.rows[: grid.rows.index(row)] if r.cells], row)
             ):
                 add(TOTAL_INCOME, 1, pair)  # an asset manager's (China Cinda)
+        if (whole := _opening_revenue(lines)) is not None and found.get(REVENUE, (0,))[0] < 4:
+            found[REVENUE] = (4, whole)
     return [
         (concept, value, n)
         for concept, (_, pair) in found.items()
@@ -396,14 +561,15 @@ _LINES = tuple(
     re.compile(p, re.I | re.M)
     for p in (
         r"^.{0,6}(?:gross\s+(?:profit|loss)|(?:profit|loss|result)[^\n]{0,30}(?:from\s+operations|before)"
-        r"|operating\s+(?:profit|loss|expenses|costs?)|cost\s+of)",
+        r"|(?:total\s+)?operating\s+(?:profit|loss|expenses|costs?)|total\s+costs?|cost\s+of)",
         r"(?:income\s+tax|taxation|tax\s+(?:expense|charge|credit))",
         r"(?:per\s+share|attributable\s+to|(?:profit|loss|income)[^\n]{0,20}for\s+the\s+(?:year|period))",
     )
 )
 #: A line of the page printing two amounts: how the revenue line looks before the page is itemised.
 _REVENUE_LINE = re.compile(
-    r"(?im)^.{0,24}(?:revenues?|turnover|(?:net\s+)?sales|(?:operating|total)\s+income)\b[^\n]*$"
+    r"(?im)^.{0,24}(?:revenues?|turnover|(?:net\s+)?sales|(?:operating|total|fee)\s+income"
+    r"|income\s+from)\b[^\n]*$"
 )
 
 
@@ -422,12 +588,63 @@ def _statement_rank(text: str) -> int | None:
     if len(re.findall(r"(?m)\d[\d,.]*\)?%?\s+[(-]?\d[\d,.]*\)?%?\s*$", text)) < 5:
         return None  # fewer than five lines ending in two figures
     points = sum(1 for p in _LINES if p.search(text))
-    if title := _TITLE.search(head):
+    title = _TITLE.search(head)
+    if _REVIEW.search(head[: title.start()] if title else head):
+        return None
+    if title:
         # `16. PRINCIPAL SUBSIDIARIES …` over a subsidiary's summarised statement is a note.
         if _NUMBERED_NOTE.search(head[: title.start()]):
             return None
         return int(title.start() > 300) if points else None
+    if _OWN_TITLE.search(head[:300]) and points:
+        return 3  # a company without subsidiaries (Beijing Capital International Airport)
     return {3: 2, 2: 3}.get(points)
+
+
+_AMOUNTS_IN = re.compile(r"(?i)\(?(?:all\s+)?amounts?[^\n()]{0,30}\s(?:in|as)\s[^\n)]{0,60}")
+
+
+def _unit_over(text: str) -> Unit | None:
+    """The unit the sentence over a report's statements gives them all, where it is a multiple."""
+    for m in _AMOUNTS_IN.finditer(text):
+        unit = unit_in(m.group())
+        if unit is not None and unit.scale > 1.0:
+            return unit
+    return None
+
+
+_CUSTOMERS = re.compile(r"(?i)^revenue\s+from\s+contracts?\s+with\s+customers$")
+
+
+def _customers(
+    grids: Iterable[pt.Grid], figures: list[tuple[str, float, int]], *, company: bool
+) -> list[tuple[str, float, int]]:
+    """`Revenue from contracts with customers` where it is one line of the revenue among others: a
+    list of what is sold may split that line alone (Far East Horizon, beside its interest)."""
+    revenue = {n: v for c, v, n in figures if c == REVENUE}
+    for grid in grids:
+        for row in grid.rows:
+            if row.cells and _CUSTOMERS.match(_NOTES.sub("", _stripped(_LEAD, row.label))):
+                pair = _pair(grid, row, company=company)
+                if pair and 0 < pair[0] < revenue.get(0, 0):
+                    return [(REVENUE, v, n) for n, v in enumerate(pair) if v]
+    return []
+
+
+def _of_one_kind(
+    figures: list[tuple[str, float, int]], *, bank: bool, insurance: bool
+) -> list[tuple[str, float, int]]:
+    """The figures a split can add up to. A bank's is its total income, and the insurance revenue it
+    prints among its lines is no revenue of the group (BOC Hong Kong's 3,389 of 77,019). Anyone
+    else's is the revenue: `Operating income` under it is a profit (Melco International), and alone
+    it is a Chinese statement's revenue, translated so (Sinotrans)."""
+    kinds = {c for c, _, _ in figures}
+    if bank:
+        return [f for f in figures if not (insurance and kinds == {REVENUE, TOTAL_INCOME}
+                                           and f[0] == REVENUE)]  # fmt: skip
+    if REVENUE in kinds:
+        return [f for f in figures if f[0] == REVENUE]
+    return [(REVENUE, v, n) for _, v, n in figures]
 
 
 def _unit_of_the_notes(texts: Sequence[str]) -> Unit | None:
@@ -460,49 +677,99 @@ def find_statement(report: Report) -> Statement | None:
     ]
     for _, _, i in sorted(ranked)[:8]:
         grids = [b for b in report.blocks(i) if isinstance(b, pt.Grid)]
-        figures = _statement_figures(grids)
-        if (
-            figures
-            and not _BANK.search(report.texts[i])
-            and all(c == TOTAL_INCOME for c, _, _ in figures)
-        ):
-            # `Total operating income` is a Chinese statement's revenue, translated so (Sinotrans),
-            # except on a bank's.
-            figures = [(REVENUE, v, n) for _, v, n in figures]
+        company = _WITH_THE_COMPANY.search(report.texts[i][:900]) is not None
+        figures = _statement_figures(grids, company=company)
+        if not figures and _TITLE.search(report.texts[i][:900]):
+            figures = _figures_in_text(report.texts[i])
+        figures = _of_one_kind(
+            figures,
+            bank=_is_a_bank_s(report.texts[i]),
+            insurance=any(
+                _INSURANCE.match(_stripped(_LEAD, r.label)) for g in grids for r in g.rows
+            ),
+        )
         if figures:
             printed = " ".join(
                 n for g in grids for n in [*(g.names[k] for k in _reported(g)), g.stub, *g.groups]
             )
+            unit = unit_in(printed)
+            if unit is not None and unit.scale == 1.0:
+                # `RMB` over the columns, `(All amounts in thousands …)` over the statement (KE
+                # Holdings: read as full amounts, its splits were 1,000 times too small).
+                unit = unit_in(f"{printed}\n{report.texts[i][:900]}")
+            near = "\n".join(report.texts[max(0, i - 3) : i + 4])
             unit = (
-                unit_in(printed)
+                unit
+                # `(All amounts in RMB'000 unless otherwise stated)` may head only the facing page,
+                # and the statement's own only name a currency (CIMC, per share in `RMB`).
+                or _unit_over(near)
                 or unit_in(report.texts[i])
-                or unit_in("\n".join(report.texts[max(0, i - 3) : i + 4]))
+                or unit_in(near)
                 or _unit_of_the_notes(report.texts[i + 1 :])
             )
-            return Statement(i, unit, figures)
+            return Statement(i, unit, figures, _customers(grids, figures, company=company))
     return None
 
 
-#: A statement of a bank's or a broker's income, whose total is not a revenue.
-_BANK = re.compile(
-    r"(?i)interest\s+income[\s\S]*(?:fees?\s+and\s+commission|commission\s+and\s+fee)"
-)
+_INTEREST = re.compile(r"(?i)interest\s+income")
+_COMMISSION = re.compile(r"(?i)fees?\s+and\s+commission|commission\s+and\s+fee")
+
+
+def _is_a_bank_s(text: str) -> bool:
+    """A statement of a bank's or a broker's income, whose total is not a revenue: it prints
+    interest and commission, WITH FIGURES. The Chinese form lists both under every company's
+    operating income and leaves them empty (TravelSky)."""
+
+    def prints(line: re.Pattern[str], start: int) -> int | None:
+        for m in line.finditer(text, start):
+            if re.match(r"[^\n]{0,80}(?:\d|\n\s{0,4}\(?\d)", text[m.end() : m.end() + 90]):
+                return m.end()
+        return None
+
+    interest = prints(_INTEREST, 0)
+    return interest is not None and prints(_COMMISSION, interest) is not None
+
+
 _AUDITOR = re.compile(
     r"(?i)independent\s+auditor|report\s+of\s+the\s+auditors?|auditor.?s.?\s+report"
 )
 
 
-def fiscal_year_end(report: Report, statement: Statement | None) -> tuple[int, int, int] | None:
-    """The report's year end: the date its statement states, else the one it writes most."""
-    if statement is not None:
-        stated = dates(report.texts[statement.page])
-        if stated:
-            return max(stated)
+def fiscal_year_end(
+    report: Report, statement: Statement | None, published: tuple[int, int, int] | None = None
+) -> tuple[int, int, int] | None:
+    """The report's year end: the day its statement says the period ended, else, of the month ends
+    the report writes, the one it writes most. Before the day it was published, when that is known.
+
+    A STATEMENT PRINTS OTHER DATES. CK Infrastructure's says `for the year ended 31st December` over
+    `2025 2024` and is signed on `18th March, 2026`, and Link's names the day a distribution is
+    paid: read as the year end, they filed 2025 under 2026 and 31 March under 7 July."""
+
+    def past(d: tuple[int, int, int]) -> bool:
+        return published is None or d < published
+
     written: Counter[tuple[int, int, int]] = Counter(d for t in report.texts for d in dates(t))
-    if not written:
-        return None
-    most = written.most_common(1)[0][1]
-    return max(d for d, n in written.items() if n * 4 >= most)
+
+    def most_written(of: Callable[[tuple[int, int, int]], bool]) -> list[tuple[int, int, int]]:
+        counted = {d: n for d, n in written.items() if past(d) and of(d)}
+        most = max(counted.values(), default=0)
+        return [max(d for d, n in counted.items() if n * 4 >= most)] if counted else []
+
+    if statement is not None:
+        page = report.texts[statement.page]
+        whole, bare = _ended(page)
+        # Meitu's says `Year ended December 31,` over `2019 2018*`, and only its footnote a year.
+        ended = [d for d in whole if past(d)]
+        ended += most_written(lambda d: any(d == _day(d[0], *day) for day in bare))
+        ended = ended or [d for d in dates(page) if past(d) and _ends_a_month(d)]
+        if ended:
+            return max(ended)
+    found = most_written(_ends_a_month) or most_written(lambda _: True)
+    return found[0] if found else None
+
+
+def _ends_a_month(d: tuple[int, int, int]) -> bool:
+    return d == _day(d[0], d[1], 31)
 
 
 # ── The note's pages ───────────────────────────────────────────────────────────────────────────
@@ -632,8 +899,11 @@ def _without_shares(grid: pt.Grid) -> pt.Grid:
     )
 
 
-def note_blocks(report: Report, pages: Iterable[int], year: int) -> list[pt.Block]:
-    """The note's pages as paragraphs and grids, each grid one list of one kind of figure."""
+def note_blocks(
+    report: Report, pages: Iterable[int], year: int, *, totals_first: bool = False
+) -> list[pt.Block]:
+    """The note's pages as paragraphs and grids, each grid one list of one kind of figure. With
+    `totals_first`, a total may stand over its parts (`pt.totals_below`)."""
     out: list[pt.Block] = []
     for index in pages:
         for block in report.blocks(index):
@@ -644,6 +914,8 @@ def note_blocks(report: Report, pages: Iterable[int], year: int) -> list[pt.Bloc
                 part for g in pt.by_year(_without_shares(block)) for part in _years_down(g)
             ]:
                 grid.names = _without_period([_named(n) for n in grid.names])
+                if all(re.fullmatch(r"(?i)(?:the\s+)?group|consolidated|", n) for n in grid.names):
+                    grid.names = [""] * len(grid.names)  # `Group` over two years names no column
                 grid.rows = [pt.Row(_labelled(r.label), r.cells) for r in grid.rows]
                 # `4 OPERATING SEGMENT INFORMATION` over the table leaves the note's number above
                 # the labels, where it reads as a figure and the header as a row of them.
@@ -652,7 +924,7 @@ def note_blocks(report: Report, pages: Iterable[int], year: int) -> list[pt.Bloc
                 if any(grid.names):
                     out.append(grid)
                 else:
-                    out.extend(pt.by_section(grid))
+                    out.extend(pt.by_section(pt.totals_below(grid) if totals_first else grid))
     return [b for b in out if isinstance(b, str) or not _of_recognition(b)]
 
 
@@ -701,13 +973,16 @@ def _lists_within(
         if isinstance(block, str):
             heading = block
             continue
-        *members, total = block.rows
+        # A subtotal part of the way is no line of it (XD's `Subtotal` of its two kinds of game).
+        lines = [r for r in block.rows if sn.role_of(r.label, vocabulary) != "subtotal"]
+        if len(lines) < 3:
+            heading = ""
+            continue
+        *members, total = lines
         stated = pt.amount(total.cells[0]) or 0
         if (
-            len(members) > 1
-            and total.label == "Total"
+            total.label == "Total"
             and any(abs(stated - v) <= 0.005 * v for v in revenues)
-            and all((pt.amount(r.cells[0]) or 0) >= 0 for r in members)
             and all(sn.role_of(r.label, vocabulary) is None for r in members)
             and not _of_recognition(block)
         ):
@@ -722,6 +997,11 @@ def _total_column(grid: pt.Grid) -> int | None:
          if len(grid.names) == 1 or _TOTAL_NAME.match(grid.names[k])),
         None,
     )  # fmt: skip
+
+
+def _states(grid: pt.Grid, revenues: Collection[float]) -> bool:
+    """Whether the last row, the list's total, prints one of the company's revenues."""
+    return any(pt.amount(c) in revenues for c in grid.rows[-1].cells)
 
 
 def _read_as(
@@ -750,6 +1030,10 @@ def _read_as(
         if block == pt.ONE_LIST or (n and blocks[n - 1] == pt.ONE_LIST):
             if folded:
                 after.append(DOWN_THE_ROWS if isinstance(block, str) else block)
+                if isinstance(block, pt.Grid) and _states(block, revenues):
+                    # It reaches the company's revenue, and the lists of its own table only parts
+                    # of it (Conch Venture's contracts with customers, without finance income).
+                    out = [b for b in out if isinstance(b, str) or b.groups is not block.groups]
             continue
         if isinstance(block, str):
             over = [*over[-5:], block]
@@ -764,7 +1048,8 @@ def _read_as(
         if folded:
             block = _folded(block, vocabulary)
         figures = [r for r in block.rows if r.cells]
-        timing = [r for r in figures if _HOW.search(r.label)]
+        when = _only_when([r.label for r in figures])
+        timing = [r for r in figures if r.label in when]
         if len(timing) < 2 or len(timing) == len(figures):
             timing = []
         rows = [r for r in block.rows if not any(r is t for t in timing)]
@@ -791,7 +1076,43 @@ def _read_as(
         for heading, listed in lists:
             named = [] if re.search(r"(?i)segment|division", heading) else [heading]
             after.extend([DOWN_THE_ROWS, *filter(None, named), listed])
+    if folded:
+        for grid in _side_by_side(blocks, revenues, vocabulary):
+            after.extend([DOWN_THE_ROWS, "Segments", grid])
     return [*out, *after], changed
+
+
+def _side_by_side(
+    blocks: Sequence[pt.Block], revenues: Collection[float], vocabulary: sn.NoteVocabulary
+) -> list[pt.Grid]:
+    """A table that stacks its segments, each a heading over the same lines, as one table a year
+    with the segments across (KE Holdings: `Existing home transaction services` over its net
+    revenues, its costs and its contribution, five times). Only where the revenue lines come to
+    the company's own: a heading over a list of anything else has a revenue line too."""
+    tables: dict[int, list[tuple[str, pt.Grid]]] = {}
+    for heading, grid in pairwise(blocks):
+        if isinstance(heading, str) and isinstance(grid, pt.Grid) and not any(grid.names):
+            tables.setdefault(id(grid.groups), []).append((heading, grid))
+    out: list[pt.Grid] = []
+    for sections in tables.values():
+        lines: dict[str, list[tuple[str, pt.Row]]] = {}
+        for heading, grid in sections:
+            for row in grid.rows:
+                if sn.role_of(row.label, vocabulary) == "revenue":
+                    lines.setdefault(row.label, []).append((heading, row))
+        members = max(lines.values(), key=len, default=[])
+        if len({h for h, _ in members}) < max(2, len(members)):
+            continue
+        years = sections[0][1].years
+        for k, year in enumerate(years):
+            cells = [row.cells[k] for _, row in members]
+            total = sum(pt.amount(c) or 0.0 for c in cells)
+            if year and any(abs(total - r) <= len(cells) for r in revenues):
+                names = [h for h, _ in members]
+                out.append(
+                    pt.Grid(names, [pt.Row(members[0][1].label, cells)], [year] * len(cells))
+                )
+    return out
 
 
 def _in_the_statement_s_unit(grid: pt.Grid, over: Sequence[str], scale: float) -> pt.Grid:
@@ -837,6 +1158,12 @@ def _folded(grid: pt.Grid, vocabulary: sn.NoteVocabulary) -> pt.Grid:
             rows.append(row)
             since = len(rows)
             continue
+        if re.match(r"(?i)sub[- ]?total\b", row.label) and any(
+            pt.adds_up(rows[n:], row)
+            for n in range(len(rows) - 1)
+            if all(r.cells for r in rows[n:])
+        ):
+            continue  # of groups already folded (Shangri-La's hotels and their management)
         lines = rows[since:]
         if (
             not row.label and len(lines) > 1 and pt.adds_up(lines, row)
@@ -859,9 +1186,16 @@ def _folded(grid: pt.Grid, vocabulary: sn.NoteVocabulary) -> pt.Grid:
     return out
 
 
+#: `For the year ended 31 December 2019` over a table's rows says when, and names no group of them.
+_A_PERIOD = re.compile(
+    r"(?i)^(?:for\s+the\s+)?(?:financial\s+)?(?:years?|period)\s+ended\b|^as\s+at\b"
+)
+
+
 def _group_name(names: Sequence[str]) -> str:
     """The first name over a group, with its wrapped end: `Hotel properties`, over `The People's
     Republic of China`, names the group; `Change in fair value of` goes on in the next line."""
+    names = [n for n in names if not _A_PERIOD.match(n)]
     if not names:
         return ""
     out = names[0]
@@ -925,12 +1259,28 @@ def _as_printed(tables: Iterable[sn.NoteTable], changed: Sequence[pt.Grid]) -> l
     return out
 
 
+def _totals_of_a_part(blocks: Sequence[pt.Block]) -> set[str]:
+    """What the lists of one table come to where the table goes on to add them up: Yongda's cars
+    (61,438 m) and its after-sales services (10,095 m) are parts of one list of 71,532 m, and read
+    without it the cars came near enough to the revenue to stand for all of it."""
+    whole = [b for h, b in pairwise(blocks) if h == pt.ONE_LIST and isinstance(b, pt.Grid)]
+    tables = {id(b.groups) for b in whole}
+    return {
+        cell
+        for b in blocks
+        if isinstance(b, pt.Grid) and b.rows and id(b.groups) in tables
+        and b.rows[-1].label == "Total" and not any(b is w for w in whole)
+        for cell in b.rows[-1].cells
+    }  # fmt: skip
+
+
 def printed_totals(
     blocks: Sequence[pt.Block],
     vocabulary: sn.NoteVocabulary,
     statement: Statement,
     unit: Unit,
     year_end: tuple[int, int, int],
+    parts: Collection[str] = (),
 ) -> tuple[list[sn.Anchor], list[sn.Anchor]]:
     """The totals the note's own tables print, as anchors: (for every table, for one that reaches
     no figure of the statement).
@@ -973,7 +1323,8 @@ def printed_totals(
         metric = next((m for t in reversed(context[-3:]) if (m := _listed(t, vocabulary))), None)
         if metric and block.rows and block.rows[-1].label == "Total":
             for cell, own in zip(block.rows[-1].cells, block.years, strict=True):
-                add(metric, pt.amount(cell), own or year)
+                if cell not in parts:
+                    add(metric, pt.amount(cell), own or year)
     return every, last_resort
 
 
@@ -1033,18 +1384,57 @@ def _totals_down(grid: pt.Grid, vocabulary: sn.NoteVocabulary) -> dict[str, tupl
 SEGMENT_NOTE, REVENUE_NOTE = "Supplied: segment information", "Supplied: revenue by nature"
 
 
+def _printed_rows(rows: Sequence[Sequence[str]]) -> tuple[tuple[str, ...], ...]:
+    """What a table prints under its header, to know it again."""
+    return tuple(tuple(r) for r in rows[1:])
+
+
+#: The title of the note about revenue, a subject of its own: the segment note before it
+#: ends on `Information about major customers`, and read as a heading over this note's list, that
+#: skipped it (Tianli International).
+_REVENUE_TITLE = re.compile(
+    r"(?i)^\s*(?:note\s+)?\d{1,2}[.)]?\s+(?:total\s+|analysis\s+of\s+)?(?:revenues?|turnover|sales)\b"
+)
+
+
+#: A line that calls itself a business: `Pharmaceutical direct sales business` (Alibaba Health).
+_A_BUSINESS = re.compile(r"(?i)\b(?:business(?:es)?|segments?|divisions?)\W*$")
+
+
+def _names_businesses(grid: pt.Grid) -> bool:
+    lines = [r.label for r in grid.rows if r.cells and r.label != "Total"]
+    return 2 * sum(1 for line in lines if _A_BUSINESS.search(line)) > len(lines)
+
+
 def _headed(
-    blocks: Sequence[pt.Block], heading: str, vocabulary: sn.NoteVocabulary
+    blocks: Sequence[pt.Block],
+    heading: str,
+    vocabulary: sn.NoteVocabulary,
+    unnamed: Collection[tuple[tuple[str, ...], ...]] = (),
+    of_revenue: str = REVENUE_NOTE,
 ) -> Iterable[pt.Block]:
-    """A page's blocks, each table with no kind named over it under `heading`."""
+    """A page's blocks, each table with no kind named over it under `heading`, and each of
+    `unnamed`: the reader found none, though a sentence near the table names one in passing (C&D's
+    `no geographical information is presented`, over its list of revenues). A list of the revenue
+    note's own goes under `of_revenue`."""
     over: list[str] = []
     for block in blocks:
         if isinstance(block, str):
             over.append(block)
         else:
-            named = [*over[-8:], *block.groups, block.stub]
-            if over[-1:] != [pt.ONE_LIST] and sn.kind_of_headings(named, vocabulary) is None:
-                yield heading
+            titled = [n for n, t in enumerate(over) if len(t) <= 90 and _REVENUE_TITLE.match(t)]
+            under = over[titled[-1] + 1 :] if titled else over
+            # A list still here says more than when: Ocumension's three kinds of sale stand under
+            # `Timing of revenue recognition`, `At a point in time`.
+            timed = bool(over) and _HOW.search(over[-1]) is not None
+            named = [*under[-8:], *block.groups, block.stub]
+            if over[-1:] != [pt.ONE_LIST] and (
+                timed
+                or sn.kind_of_headings(named, vocabulary) is None
+                or _printed_rows(pt.to_rows(block)) in unnamed
+            ):
+                own = SEGMENT_NOTE if _names_businesses(block) else of_revenue
+                yield own if titled or timed else heading
             over = []
         yield block
 
@@ -1102,9 +1492,18 @@ _THIS = re.compile(r"(?i)\b(?:current\s+(?:year|period)|(?<!last )(?<!previous )
 _LAST = re.compile(r"(?i)\b(?:previous|prior|last|preceding)\s+(?:year|period)")
 
 
+#: `31/12/2019` alone over a column.
+_DATE_IN_FIGURES = re.compile(r"^\d{1,2}[/.-]\d{1,2}[/.-]((?:19|20)\d\d)$")
+
+
 def _years_in_words(grid: pt.Grid, year: int) -> None:
-    """`Amount for the year` beside `Amount of previous year` (Hisense) are years, not names."""
+    """`Amount for the year` beside `Amount of previous year` (Hisense) are years, not names, and so
+    are `31/12/2019` and `31/12/2018` (China Foods)."""
     if len(grid.names) != 2 or any(grid.years):
+        return
+    days = [_DATE_IN_FIGURES.match(n) for n in grid.names]
+    if all(days):
+        grid.names, grid.years = ["", ""], [int(d[1]) for d in days if d]
         return
     if (
         _LAST.search(grid.names[1])
@@ -1122,22 +1521,52 @@ _RECOGNITION = re.compile(
 )
 
 
+#: The group with and without a business it merged with, `The Group before acquired business` and
+#: `Acquired subsidiary`: how accounts were restated (Tong Ren Tang), not what earns the revenue.
+_MERGED = re.compile(r"(?i)\bbefore\s+(?:the\s+)?acquired\s+business")
+
+
 def _of_recognition(grid: pt.Grid) -> bool:
     members = [r.label for r in grid.rows if r.cells and r.label != "Total"]
+    if any(_MERGED.search(n) for n in [*members, *grid.names]):
+        return True
     if any(grid.names):
         return any(_HOW.search(n) for n in grid.names)
-    return any(_RECOGNITION.search(m) for m in members) or (
-        sum(1 for m in members if _BALANCE.search(m)) >= 2
+    others = [m for m in members if not _HOW.search(m)]
+    return (
+        bool(_only_when(members))
+        or any(_RECOGNITION.search(m) for m in others)
+        or (sum(1 for m in members if _BALANCE.search(m)) >= 2)
     )
 
 
-_HOW = re.compile(r"(?i)\b(?:point\s+in\s+time|over\s+time)\b|^customer\s+[a-z]\b")
+#: The words of a line that says only when: `Goods transferred at a point in time`.
+_WHEN = re.compile(
+    r"(?i)\b(?:revenues?|income|sales?|goods|services?|products?|contracts?|customers?"
+    r"|recogni[sz]\w+|transferred|rendered|provided|satisfied|timing|performance|obligations?"
+    r"|point\s+in\s+time|over\s+time|at|a|an|the|of|from|with|in|and|or|on|by|for|within|scope"
+    r"|hkfrs|ifrs|basis)\b|[^a-z]+"
+)
+#: `Recognised under IFRS 15` and `under IFRS 16` are IMAX China's columns beside its segments.
+_HOW = re.compile(
+    r"(?i)\b(?:point\s+in\s+time|over\s+time)\b|^customer\s+[a-z]\b"
+    r"|\b(?:HK)?(?:IFRS|IAS|FRS|AS)s?\s*\d+\b"
+)
 #: Lines of a balance sheet: a list of them is no split of a revenue, whatever it adds up to.
 _BALANCE = re.compile(
     r"(?i)^(?:inventories|property,\s+plant|right-of-use|goodwill|trade\s+(?:and\s+other\s+)?"
     r"(?:receivables|payables)|prepayments?|cash\s+and|bank\s+balances|investment\s+properties"
     r"|intangible|other\s+(?:receivables|intangible)|borrowings|deferred\s+tax)"
 )
+
+
+def _only_when(labels: Sequence[str]) -> list[str]:
+    """The lines that say when revenue is recognised, or none where they also say what is sold:
+    Hansoh ends each line of its products so (`Sales of goods \u2013 at a point in time`, then
+    `Collaboration revenue \u2013 at a point in time`)."""
+    when = [x for x in labels if _HOW.search(x)]
+    named = [x for x in when if not x.lower().startswith("customer ") and _WHEN.sub("", x.lower())]
+    return [] if named else when
 
 
 def _labelled(label: str) -> str:
@@ -1207,6 +1636,36 @@ def _places_a_split(note: sn.NoteRead, axis: str) -> bool:
     return any(f.axis == axis and f.partition_id and f.metric_code in _LEARNT for f in note.facts)
 
 
+def _lines(note: sn.NoteRead, axis: str, year: int, totals: Collection[float] | None = None) -> int:
+    """How many lines with a figure the axis's split of the report's own year has, or 0 where it has
+    none or (given `totals`) adds up to none of them. The year before is no answer: MicroPort's
+    2018 products read at once, and its 2019 ones only with the table's parts as one list."""
+    return sum(
+        totals is None or any(abs((f.reconciled_to or 0.0) - t) <= 5e-4 * t for t in totals)
+        for f in note.facts
+        if f.axis == axis
+        and f.partition_id
+        and f.metric_code in _LEARNT
+        and f.value
+        and str(f.period_ending)[:4] == str(year)
+    )
+
+
+def _take(note: sn.NoteRead, again: sn.NoteRead, axes: Collection[str]) -> None:
+    """`again`'s splits on `axes`, and the ones `note` has of a period `again` places none of."""
+    placed = {(f.axis, f.period_ending) for f in again.facts if f.partition_id}
+    kept = [
+        f
+        for f in note.facts
+        if f.axis not in axes or (f.partition_id and (f.axis, f.period_ending) not in placed)
+    ]
+    held = {(f.axis, f.period_ending) for f in kept}
+    note.facts = kept + [
+        f for f in again.facts if f.axis in axes and (f.axis, f.period_ending) not in held
+    ]
+    note.read = max(note.read, again.read)
+
+
 def _read_blocks(
     blocks: Sequence[pt.Block],
     vocabulary: sn.NoteVocabulary,
@@ -1218,11 +1677,14 @@ def _read_blocks(
     *,
     folded: bool = False,
     own_units: bool = False,
+    of_a_part: bool = False,
 ) -> sn.NoteRead:
-    """The note read once, its tables as printed or with their groups folded (`_folded`)."""
+    """The note read once, its tables as printed or with their groups folded (`_folded`), and with
+    `of_a_part` the total of a part of a list as good as another (`_totals_of_a_part`)."""
     latest = year_end[0]
+    revenues = {v for _, v, _ in statement.figures}
     read_as, changed = _read_as(
-        blocks, latest, {v for _, v, _ in statement.figures}, vocabulary,
+        blocks, latest, revenues, vocabulary,
         folded=folded, scale=unit.scale if own_units and unit is not None else None,
     )  # fmt: skip
     stated: list[sn.Anchor] = []
@@ -1230,7 +1692,8 @@ def _read_blocks(
     last_resort: list[sn.Anchor] = []
     if unit is not None:
         stated = [_anchor(c, v, unit, latest - back, year_end) for c, v, back in statement.figures]
-        every, last_resort = printed_totals(read_as, vocabulary, statement, unit, year_end)
+        parts = set() if of_a_part else _totals_of_a_part(blocks)
+        every, last_resort = printed_totals(read_as, vocabulary, statement, unit, year_end, parts)
     note = sn.read_note(
         pt.to_html(read_as),
         [*stated, *every],
@@ -1246,10 +1709,15 @@ def _read_blocks(
 
 
 def read(
-    report: Report, vocabulary: sn.NoteVocabulary, *, axis_prefix: str, axes: dict[str, str]
+    report: Report,
+    vocabulary: sn.NoteVocabulary,
+    *,
+    axis_prefix: str,
+    axes: dict[str, str],
+    published: tuple[int, int, int] | None = None,
 ) -> Read:
     statement = find_statement(report)
-    year_end = fiscal_year_end(report, statement)
+    year_end = fiscal_year_end(report, statement, published)
     pages = note_pages(report, statement)
     unit = statement.unit if statement is not None else None
     if statement is not None and unit is not None and unit.currency is None:
@@ -1261,30 +1729,63 @@ def read(
     note = _read_blocks(blocks, vocabulary, statement, unit, year_end, axis_prefix, axes)
     # A KIND OF SPLIT STILL MISSING IS LOOKED FOR AGAIN, less and less as the note prints it: with
     # its groups folded, then on every page that prints the revenue and in the unit each table
-    # states. What a reading placed is never read again, so an attempt can only add.
+    # states. A split a reading placed stands, unless it stops at a part of the revenue and a later
+    # one reaches the whole in as many lines (Sinopec Oilfield Service's before a disposal). So an
+    # attempt can only add.
     marked = False
+    scale = unit.scale if unit is not None else 1.0
+    revenue = {v * scale for _, v, _ in statement.figures}
+    unnamed = {_printed_rows(t.rows) for t in note.printed if t.outcome == "no_kind"}
     for folded, wider in ((True, False), (False, True), (True, True)):
-        unread = [axis for axis in axes.values() if not _places_a_split(note, axis)]
-        if not unread:
+        short = [axis for axis in axes.values() if not _lines(note, axis, year_end[0], revenue)]
+        if not short:
             break
         if wider and not marked:
             blocks, marked = [], True
+            # The revenue note's list is by nature, unless the note already gave one: Alibaba
+            # Health's four businesses stand beside `Type of goods or services`.
+            by_nature = REVENUE_NOTE if axes.get("product") in short else SEGMENT_NOTE
             for page in [*pages, *more]:
                 kind = SEGMENT_NOTE if page in pages else REVENUE_NOTE
-                blocks.extend(_headed(note_blocks(report, [page], year_end[0]), kind, vocabulary))
+                page_s = note_blocks(report, [page], year_end[0], totals_first=True)
+                blocks.extend(_headed(page_s, kind, vocabulary, unnamed, by_nature))
             pages = [*pages, *more]
         again = _read_blocks(
             blocks, vocabulary, statement, unit, year_end, axis_prefix, axes,
             folded=folded, own_units=wider,
         )  # fmt: skip
-        found = {axis for axis in unread if _places_a_split(again, axis)}
+        found = {
+            axis
+            for axis in short
+            if (
+                _places_a_split(again, axis)
+                if not _places_a_split(note, axis)
+                else _lines(again, axis, year_end[0]) > 0
+                if not (lines := _lines(note, axis, year_end[0]))
+                else _lines(again, axis, year_end[0], revenue) >= lines
+            )
+        }
         if found:
-            note.facts = [f for f in note.facts if f.axis not in found] + [
-                f for f in again.facts if f.axis in found
-            ]
-            note.read = max(note.read, again.read)
+            _take(note, again, found)
             if len(again.printed) > len(note.printed):
                 note.printed = again.printed
+    # WHAT IS STILL MISSING MAY SPLIT ONE LINE OF THE REVENUE, its contracts with customers, or one
+    # part of a list (Xinyi Solar's glass by place, 3,911 m of 4,750 m).
+    of_customers = replace(statement, figures=statement.customers) if statement.customers else None
+    for part in (of_customers, statement):
+        missing = [axis for axis in axes.values() if not _lines(note, axis, year_end[0])]
+        if part is None or not missing:
+            continue
+        again = _read_blocks(
+            blocks, vocabulary, part, unit, year_end, axis_prefix, axes, of_a_part=part is statement
+        )
+        found = {
+            axis
+            for axis in missing
+            if _lines(again, axis, year_end[0])
+            or (_places_a_split(again, axis) and not _places_a_split(note, axis))
+        }
+        _take(note, again, found)
     note.facts = _once(note.facts, axes)
     return Read(note, statement, year_end, pages, unit)
 
@@ -1303,15 +1804,34 @@ def open_report(document: object) -> Report:
     )
 
 
+def _iso(day: str | None) -> tuple[int, int, int] | None:
+    if day is None:
+        return None
+    year, month, of_month = (int(part) for part in day.split("-"))
+    return year, month, of_month
+
+
 def segment_facts_from_pdf(
-    body: bytes, vocabulary: sn.NoteVocabulary, *, axis_prefix: str, axes: dict[str, str]
+    body: bytes,
+    vocabulary: sn.NoteVocabulary,
+    *,
+    axis_prefix: str,
+    axes: dict[str, str],
+    published: str | None = None,
 ) -> CnParseResult:
-    """One annual report's segment note, as `cn_child` returns every report it reads."""
+    """One annual report's segment note, as `cn_child` returns every report it reads. `published` is
+    the day the exchange lists for it (`2026-04-16`)."""
     import pypdfium2 as pdfium
 
     document = pdfium.PdfDocument(body)
     try:
-        found = read(open_report(document), vocabulary, axis_prefix=axis_prefix, axes=axes)
+        found = read(
+            open_report(document),
+            vocabulary,
+            axis_prefix=axis_prefix,
+            axes=axes,
+            published=_iso(published),
+        )
     finally:
         document.close()
     ending = "{:04d}-{:02d}-{:02d}".format(*found.year_end) if found.year_end else None

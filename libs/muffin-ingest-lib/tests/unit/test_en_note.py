@@ -29,6 +29,8 @@ import pytest
 
 from muffin_ingest.facets import cn_child, en_note
 from muffin_ingest.facets import pdf_tables as pt
+from muffin_ingest.facets import segment_note as sn
+from muffin_ingest.facets.segments import SegmentFact
 
 from . import hkex_note_rules as rules
 
@@ -589,6 +591,727 @@ def test_a_page_discussing_the_statement_ranks_after_it() -> None:
     title = "Consolidated statement of profit or loss\n"
     discussed = "The review refers to the group of companies controlled by Prada. " * 6 + "\n"
     assert en_note._statement_rank(discussed + title + STATEMENT) == 1
+
+
+#: How a mainland company's statement opens: its costs under a numeral, its profit on the next page,
+#: and a bank's lines printed empty (TravelSky FY2025).
+CHINESE_FORM = """For the year ended December 31, 2025
+Items Notes Year 2025 Year 2024
+I. Total operating income 8,765,840,085.25 8,823,023,320.85
+Including: Operating income 5.43 8,765,840,085.25 8,823,023,320.85
+Interest income
+Earned premium
+Fees and commission income
+II. Total operating costs 6,333,077,981.40 6,453,463,540.66
+Including: Operating costs 5.43 4,306,843,626.08 4,309,889,220.28
+Taxes and surcharges 111,111,111.11 101,101,101.10
+"""
+
+
+def test_a_statement_whose_profit_is_on_the_next_page_is_the_group_s() -> None:
+    """The parent company's was read instead: its costs are named without `Total`, so it looked
+    like a statement and the group's did not, and TravelSky's revenue was 6.9 bn, not 8.8 bn."""
+    assert en_note._statement_rank("CONSOLIDATED STATEMENT OF PROFIT OR LOSS\n" + CHINESE_FORM) == 0
+
+
+def test_a_bank_s_statement_prints_figures_beside_its_lines() -> None:
+    assert not en_note._is_a_bank_s(CHINESE_FORM)
+    assert en_note._is_a_bank_s("Interest income 5 120 110\nFee and commission income 6 30 28\n")
+    # A line's figures can come on the next one.
+    assert en_note._is_a_bank_s("Interest income\n120 110\nCommission and fee income\n(30) (28)\n")
+    assert not en_note._is_a_bank_s("Interest income 5 120 110\nFee and commission income\nTax 3\n")
+
+
+def test_the_group_s_currency_is_the_one_most_lines_are_printed_in() -> None:
+    """Shenzhen International sets renminbi left of its line names, for reference: they are read
+    as part of the names, and one stray figure made renminbi the group's own."""
+    grid = pt.Grid(
+        ["RMB\u2019000", "NOTES", "HKD\u2019000", "HKD\u2019000"],
+        [pt.Row("15,000,125 Revenue", ["", "29", "16,345,347", "15,570,615"]),
+         pt.Row("3,154,195 Gross profit", ["", "", "3,437,066", "3,557,957"]),
+         pt.Row("", ["2,701,881", "", "2,944,188", "3,687,004"])],
+        [2025, None, 2025, 2024],
+    )  # fmt: skip
+    assert en_note._reported(grid) == [1, 2, 3]
+    assert en_note._statement_figures([grid]) == [
+        ("Revenue", 16_345_347.0, 0), ("Revenue", 15_570_615.0, 1),
+    ]  # fmt: skip
+    # As full as each other, the first printed is the group's (Cathay).
+    both = pt.Grid(["HK$M", "US$M"], [pt.Row("Revenue", ["78", "10"])], [2025, 2025])
+    assert en_note._reported(both) == [0]
+
+
+def test_a_year_may_be_written_year_2025() -> None:
+    header = line(100, ("Year", 200, 220), ("2025", 222, 242), ("FY", 280, 292), ("2024", 294, 314))
+    bounds = [180.0, 260.0, 330.0]
+    assert pt._years_over(header, bounds) == [2025, 2024]
+    named = line(
+        100, ("Year", 200, 220), ("Total", 222, 242), ("Year", 280, 292), ("2024", 294, 314)
+    )
+    assert pt._years_over(named, bounds) is None
+
+
+def test_a_label_wrapped_under_the_column_names_does_not_part_them_from_the_figures() -> None:
+    """China Lesso's first row is named over two lines, the first long enough for a sentence."""
+    long = [(w, 50 + 22 * n, 70 + 22 * n) for n, w in enumerate(
+        ("Sale", "of", "goods", "relating", "to", "building", "materials"))]  # fmt: skip
+    table = [
+        line(700, ("Southern", 260, 295), ("Outside", 330, 362)),
+        line(688, ("China", 270, 295), ("China", 338, 362)),
+        line(676, *long),
+        line(664, ("and", 50, 65), ("home", 68, 90), ("10,376", 265, 295), ("1,797", 338, 362)),
+        line(652, ("Logistics", 50, 90), ("31", 285, 295), ("7", 357, 362)),
+    ]
+    grids = [b for b in pt.page_blocks(table) if isinstance(b, pt.Grid)]
+    assert [g.names for g in grids] == [["Southern China", "Outside China"]]
+    assert grids[0].rows[-1].cells == ["31", "7"]
+
+
+def conch_venture() -> pt.Grid:
+    """Its products: a subtotal within the contracts with customers, and one line outside them."""
+    return pt.Grid(
+        ["", ""],
+        [pt.Row("By major products", []), pt.Row("Waste solutions", []),
+         pt.Row("Construction", ["975", "2,693"]), pt.Row("Operation", ["3,689", "3,239"]),
+         pt.Row("Subtotal", ["4,664", "5,932"]), pt.Row("Port logistics", ["182", "209"]),
+         pt.Row("Total revenue from contracts", ["4,846", "6,141"]),
+         pt.Row("Finance income", ["214", "224"]), pt.Row("Total revenue", ["5,060", "6,365"])],
+        [2025, 2024],
+    )  # fmt: skip
+
+
+def test_a_split_that_stops_short_gives_way_to_one_of_as_many_lines_that_does_not() -> None:
+    """Conch Venture's seven products come to its revenue, and the six before finance income do not.
+    Greentown Service's three services stop at its contracts with customers too, but the list that
+    reaches its revenue has two lines, one of them the three together."""
+    conch = split(read("conch_venture_fy2024"), "products", "revenue", "2024-12-31")
+    assert sorted(conch.values()) == [102, 182, 214, 290, 818, 975, 3_689]
+    assert split(read("greentown_service_fy2025"), "products", "revenue", "2025-12-31") == {
+        "Property services": 13_644, "Community living services": 2_715,
+        "Consulting services": 2_764,
+    }  # fmt: skip
+
+
+def test_a_list_under_a_sentence_that_names_another_kind_is_read() -> None:
+    assert split(read("cd_international_fy2025"), "segments", "revenue", "2025-12-31") == {
+        "Property development": 132_362, "Property management and other services": 4_427,
+    }  # fmt: skip
+
+
+def stated(name: str) -> tuple[en_note.Unit | None, list[tuple[str, float, int]]]:
+    statement = en_note.find_statement(report(name))
+    assert statement is not None
+    return statement.unit, statement.figures
+
+
+def test_a_multiple_stated_over_the_statement_holds_for_a_bare_currency() -> None:
+    """KE Holdings heads its columns `RMB` under `(All amounts in thousands ...)` and prints the
+    older year first, beside a `Note` column. Read as full amounts and as `DECEMBER 31, 2024`, its
+    2022 segments were stored as 2023's, 1,000 times too small."""
+    assert stated("ke_holdings_fy2025") == (
+        en_note.Unit("CNY", 1000.0), [("Revenue", 94_580_205.0, 0), ("Revenue", 93_457_498.0, 1)],
+    )  # fmt: skip
+    assert read("ke_holdings_fy2025").year_end == (2025, 12, 31)
+
+
+@pytest.mark.parametrize(
+    ("printed", "unit"),
+    [
+        ("HK$\u02bc000", ("HKD", 1e3)),  # a modifier letter (Dah Sing Financial)
+        ("RMB\u2032000", ("CNY", 1e3)),  # a prime
+        ("(All amounts in RMB Yuan thousands unless otherwise stated)", ("CNY", 1e3)),
+        ("(All amounts in RMB Yuan unless otherwise stated)", ("CNY", 1.0)),  # Hainan Meilan
+    ],
+)
+def test_a_multiple_is_read_however_it_is_set(printed: str, unit: tuple[str, float]) -> None:
+    """Guangzhou R&F and Dah Sing were read as full amounts: 1,000 times too small, every split
+    adding up."""
+    assert en_note.unit_in(printed) == en_note.Unit(*unit)
+
+
+def test_a_bank_s_insurance_and_a_company_s_operating_income_are_no_revenue() -> None:
+    insurance, income = ("Revenue", 3_389.0, 0), ("TotalIncome", 77_019.0, 0)
+    both = [insurance, income]
+    assert en_note._of_one_kind(both, bank=True, insurance=True) == [income]  # BOC Hong Kong
+    assert en_note._of_one_kind(both, bank=True, insurance=False) == both
+    # An insurer has no other revenue to add up to.
+    assert en_note._of_one_kind([insurance], bank=True, insurance=True) == [insurance]
+    # `OPERATING INCOME` under `NET REVENUES` is a profit (Melco International); alone, it is a
+    # Chinese statement's revenue.
+    assert en_note._of_one_kind(both, bank=False, insurance=False) == [insurance]
+    assert stated("melco_fy2025")[1] == [("Revenue", 40_240_892.0, 0), ("Revenue", 36_172_972.0, 1)]
+    assert en_note._of_one_kind([income], bank=False, insurance=False) == [("Revenue", 77_019.0, 0)]
+
+
+def test_a_statement_of_the_group_and_the_company_states_the_group_s_two_years_first() -> None:
+    """Hainan Meilan: `Consolidated | Consolidated | Company | Company`, after two note numbers."""
+    names = ["Consolidated", "Consolidated", "Company", "Company"]
+    cells = ["2,170,988,338", "2,085,679,527", "1,993,393,631", "1,935,036,408"]
+    row = pt.Row("Revenue", cells)
+    group = (2_170_988_338.0, 2_085_679_527.0)
+    years: list[int | None] = [2024, 2023, 2024, 2023]
+    assert en_note._pair(pt.Grid(names, [row], years), row) == group
+    # As it is printed, its column names stand above the page's own table.
+    bare = pt.Row("Revenue", ["1", "1", *cells])
+    grid = pt.Grid([""] * 6, [bare], [None] * 6)
+    assert en_note._pair(grid, bare, company=True) == group
+    assert stated("hainan_meilan_fy2024") == (
+        en_note.Unit("CNY", 1.0), [("Revenue", group[0], 0), ("Revenue", group[1], 1)],
+    )  # fmt: skip
+    # Two columns a year of one company state the year's total in its last one (WH Group).
+    assert en_note._pair(grid, bare) == (2_085_679_527.0, 1_935_036_408.0)
+
+
+def test_revenue_printed_only_in_parts_is_their_sum() -> None:
+    """Far East Horizon opens with three kinds of revenue and no total."""
+
+    def revenue(*rows: tuple[str, str, str]) -> list[tuple[str, float, int]]:
+        grid = pt.Grid(["", ""], [pt.Row(n, [a, b]) for n, a, b in rows], [2025, 2024])
+        return en_note._statement_figures([grid])
+
+    leases = ("Revenue from operating leases", "6,404,311", "6,350,698")
+    contracts = ("Revenue from contracts with customers", "7,747,860", "10,353,429")
+    interest = ("Interest income", "21,807,366", "21,182,108")
+    costs = ("Cost of sales", "(18,925,110)", "(20,734,304)")
+    assert revenue(interest, leases, contracts, costs) == [
+        ("Revenue", 35_959_537.0, 0), ("Revenue", 37_886_235.0, 1),
+    ]  # fmt: skip
+    # One kind that is not the customers' is still the statement's revenue.
+    assert revenue(leases, costs)[0] == ("Revenue", 6_404_311.0, 0)
+    # A total below them is the revenue, whatever they add up to.
+    less = ("Total revenue", "14,000,000", "16,000,000")
+    assert revenue(leases, contracts, less, costs)[0] == ("Revenue", 14_000_000.0, 0)
+    for name in ("Total revenue", "Revenue", ""):
+        total = (name, "14,152,171", "16,704,127")
+        assert max(v for _, v, _ in revenue(leases, contracts, total, costs)) < 17e6
+    # A line below their total is one more of them (MTR's property development), and one may be
+    # called `other businesses`.
+    other = ("Revenue from other businesses", "1,990", "2,174")
+    rail = ("Revenue from transport operations", "19,490", "18,201")
+    homes = ("Revenue from property development", "60", "6,996")
+    so_far, whole = ("", "21,480", "20,375"), ("", "21,540", "27,371")
+    assert revenue(rail, other, so_far, homes, whole, costs) == [
+        ("Revenue", 21_540.0, 0), ("Revenue", 27_371.0, 1),
+    ]  # fmt: skip
+    # The total stands even where a line above it was not read.
+    assert revenue(rail, homes, so_far, costs)[0] == ("Revenue", 21_480.0, 0)
+    # One kind alone is the whole.
+    assert revenue(contracts, costs)[0] == ("Revenue", 7_747_860.0, 0)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Revenue 5/6",  # China Modern Dairy
+        "Revenue 6&14",  # CIMC Enric
+        "Revenue 4, 7(a)",
+        "Sales of milk produced",
+        "Income from digital assets and blockchain platform business",  # OSL
+        "Fee income",  # Value Partners
+        "Revenue and income from principal activities",  # Linklogis
+        "Revenue \u2014 Goods and services",  # China Power
+    ],
+)
+def test_the_first_line_of_a_statement_is_its_revenue_whatever_it_is_called(name: str) -> None:
+    costs = pt.Row("Income from associates", ["78", "9"])
+    grid = pt.Grid(["", ""], [pt.Row(name, ["4,956", "4,783"]), costs], [2025, 2024])
+    assert en_note._statement_figures([grid]) == [("Revenue", 4_956.0, 0), ("Revenue", 4_783.0, 1)]
+
+
+def test_a_page_is_judged_by_its_own_title() -> None:
+    title = "CONSOLIDATED STATEMENT OF PROFIT OR LOSS\n"
+    # A line of the statement names the parent's (China Lilang, China Meidong).
+    line = "Exchange differences on translation of financial\nstatements of the Company 20 (78)\n"
+    assert en_note._statement_rank(title + line + STATEMENT) == 0
+    assert en_note._statement_rank(title + "STATEMENTS OF THE COMPANY\n" + STATEMENT) is None
+    # `1 Segment Information` prints a revenue and an operating profit too (VTech).
+    assert en_note._statement_rank("1 Segment Information\n" + STATEMENT) is None
+    # A company without subsidiaries has a statement of its own, after any group's (Beijing Capital
+    # International Airport), and its second page is not where it starts.
+    airport = "Revenues\nAeronautical 5 4,088 5,309\nOther 5 6,721 5,953\n10,810 11,262\n" + (
+        "Operating expenses\nStaff costs 24 (703) (701)\nUtilities (613) (657)\n"
+    )
+    own = "STATEMENT OF COMPREHENSIVE INCOME"
+    assert en_note._statement_rank(f"{own}\n{airport}") == 3
+    assert en_note._statement_rank(f"{own} (CONTINUED)\n{airport}") is None
+    assert en_note._statement_rank(airport) is None
+    # Harbin Electric's first page prints costs and no profit.
+    form = CHINESE_FORM.replace("II. Total operating costs", "2. Total cost").replace(
+        "Operating costs", "operating cost"
+    )
+    assert en_note._statement_rank("CONSOLIDATION INCOME STATEMENTS\n" + form) == 0
+
+
+def test_the_unit_over_the_facing_page_holds_for_the_statement() -> None:
+    """CIMC's own page names a currency, for its earnings per share."""
+    over = (
+        "For the year ended 31 December 2012\n(All amounts in RMB\u2019000 unless otherwise stated)"
+    )
+    assert en_note._unit_over(over) == en_note.Unit("CNY", 1e3)
+    assert en_note._unit_over("(All amounts in RMB unless otherwise stated)") is None
+    assert en_note._unit_over("a loan of RMB\u2019000 5,000") is None
+    assert stated("cimc_fy2012") == (
+        en_note.Unit("CNY", 1e3),
+        [("Revenue", 54_334_057.0, 0), ("Revenue", 64_125_053.0, 1)],
+    )
+
+
+def test_what_is_sold_may_split_only_the_contracts_with_customers() -> None:
+    """Far East Horizon: 7.7 of its 36.0 bn, beside its interest and its leases. Its segments split
+    the whole, and are not to be held to a part."""
+    found = read("far_east_horizon_fy2025")
+    assert found.statement is not None
+    assert found.statement.figures[0] == ("Revenue", 35_959_537.0, 0)
+    assert found.statement.customers[0] == ("Revenue", 7_747_860.0, 0)
+    # Where that line is the whole revenue there is no part to split.
+    row = pt.Row("Revenue from contracts with customers", ["8", "7"])
+    grid = pt.Grid(["", ""], [row], [2025, 2024])
+    assert en_note._customers([grid], [("Revenue", 8.0, 0)], company=False) == []
+
+    sold = split(found, "products", "revenue", "2025-12-31")
+    assert sorted(sold.values()) == [8, 184, 219, 719, 868, 2_194, 3_557]
+    assert sum(split(found, "segments", "revenue", "2025-12-31").values()) == 35_785
+
+
+def test_what_the_first_wide_read_found() -> None:
+    """Reports the rules above had made worse, found by reading every stored one twice."""
+    # CK Hutchison: `38,934` under its associates' and ventures' profits is no total of revenue.
+    assert stated("ck_hutchison_fy2025")[1][0] == ("Revenue", 280_036.0, 0)
+    # Bank of East Asia: `... with special risks associated with` ends the text over the table.
+    places = split(read("east_asia_fy2025"), "geography", "total_income", "2025-12-31")
+    assert places == {
+        "Hong Kong": 13_932, "Chinese Mainland": 4_906,
+        "Other Asian Countries and Regions": 730, "Others": 1_880,
+    }  # fmt: skip
+    # Shangri-La: a subtotal of two groups is none of the lines that add up to the total.
+    hotels = split(read("shangri_la_fy2019"), "segments", "revenue", "2018-12-31")
+    assert sorted(hotels.values()) == [1, 83, 128, 230, 2_207]
+
+
+def test_a_statement_no_column_holds_is_read_from_its_text() -> None:
+    """CLP FY2017 sets its profit or loss beside its other comprehensive income, and the reader took
+    the revenue of the Scheme of Control (39,259) from a later page."""
+    unit, figures = stated("clp_fy2017")
+    assert unit == en_note.Unit("HKD", 1e6)
+    assert figures == [("Revenue", 92_073.0, 0), ("Revenue", 79_434.0, 1)]
+    older_first = "2016 2017\nHK$M HK$M\nTurnover 2, 3 79,434 92,073\nRevenue growth 4 5\n"
+    assert en_note._figures_in_text(older_first) == figures
+    # Only the line itself: not a sentence, a share or a later total.
+    prose = "2017 2016\nRevenue grew by 12,639 79,434\nRevenue (%) 100.0 100.0 100.0\n"
+    assert en_note._figures_in_text(prose) == []
+
+
+def test_figures_beside_the_years_columns_are_still_the_years() -> None:
+    """Rusal sets the parts of its gross profit left of each year's column."""
+    assert stated("rusal_fy2017")[1] == [("Revenue", 9_969.0, 0), ("Revenue", 7_983.0, 1)]
+    revenue = pt.Row("REVENUE", ["9,969", "", "7,983", ""])
+    gross = pt.Row("GROSS PROFIT", ["", "2,786", "", "1,953"])
+    years: list[int | None] = [None, 2017, None, 2016]
+    grid = pt.Grid(["", "USD MILLION", "", "USD MILLION"], [revenue, gross], years)
+    assert en_note._pair(grid, revenue) == (9_969.0, 7_983.0)
+    assert en_note._pair(grid, gross) == (2_786.0, 1_953.0)
+
+
+def test_a_list_down_a_segment_table_may_hold_a_loss() -> None:
+    """Guotai Junan: `Other loss` (17,888) among the lines its five segments share. The list was not
+    known for one, so its lines were served as the segments and the segments not at all."""
+    note = read("guotai_junan_fy2025")
+    assert split(note, "segments", "revenue", "2025-12-31") == {
+        "Wealth Management": 1_854, "Institutional Investor Services": 1_866,
+        "Corporate Finance Services": 740, "Investment Management": 1_770, "Others": -18,
+    }  # fmt: skip
+    assert split(note, "products", "revenue", "2025-12-31") == {
+        "Commission and fee income": 1_527, "Interest income": 2_390,
+        "Net trading and investment income": 2_313, "Other loss": -18,
+    }  # fmt: skip
+
+
+def test_a_subtotal_is_no_line_of_the_list_it_stands_in() -> None:
+    """XD sets a `Subtotal` of its two kinds of game among the four lines of its revenue."""
+    assert split(read("xd_fy2019"), "products", "revenue", "2019-12-31") == {
+        "Online Games (free-to-play)": 2_320, "Premium Games (pay-to-play)": 56,
+        "Information service revenue": 459, "Others": 4,
+    }  # fmt: skip
+
+
+def test_a_table_of_one_total_holds_no_list() -> None:
+    """Yuexiu Property's assets by segment are one row, and it is a total."""
+    rows = [
+        ("As at 31 December 2025", []),
+        ("Total reportable segments\u2019 assets", ["310", "6", "316"]),
+        ("Total reportable segments\u2019 assets include:", []),
+    ]
+    table = grid(["Property development", "Property management", "Group"], rows)
+    assert en_note._lists_within(table, 2025, {316.0}, VOCABULARY.note) == []
+
+
+def test_the_standards_revenue_is_recognised_under_are_no_segments() -> None:
+    """IMAX China: `Recognised under IFRS 15` and `under IFRS 16` reach its revenue in two lines."""
+    assert split(read("imax_china_fy2025"), "segments", "revenue", "2025-12-31") == {
+        "Content Solutions": 34, "Technology Products and Services": 67, "All Other": 2,
+    }  # fmt: skip
+
+
+def test_a_part_s_total_is_not_the_group_s() -> None:
+    """Yongda totals its cars (61,438 m) before its after-sales services, 85% of its revenue and
+    near enough to be taken for it."""
+    note = read("yongda_fy2022")
+    assert split(note, "products", "revenue", "2022-12-31") == {
+        "Luxury and ultra-luxury brands": 50_388, "Mid-to-high-end brands": 6_808,
+        "Independent new energy brands": 871, "Sale of pre-owned vehicles distribution": 3_370,
+        "After-sales services": 10_095,
+    }  # fmt: skip
+    assert len(split(note, "products", "revenue", "2021-12-31")) == 5
+
+
+def test_the_group_over_two_years_names_no_column() -> None:
+    """Z-Obee: with a name over them its lists were read as one table of segments, and added up to
+    nothing."""
+    found = split(read("z_obee_fy2015"), "segments", "revenue", "2014-03-31")
+    assert sorted(found.values()) == [1, 130]
+
+
+def test_a_total_over_its_parts_totals_them() -> None:
+    """Rusal prints `Total revenue by primary regions 11,994` and then the regions; AsiaInfo prints
+    `Provision of services 6,073,668` over two kinds of it, in a list whose total stands below."""
+    assert split(read("rusal_fy2021"), "geography", "revenue", "2021-12-31") == {
+        "Europe": 4_401, "CIS": 3_903, "America": 1_087, "Asia": 2_461, "Other": 142,
+    }  # fmt: skip
+    assert split(read("asiainfo_fy2025"), "products", "revenue", "2025-12-31") == {
+        "Software development, operation and related services": 5_887,
+        "Other services": 186, "Sales of goods": 228,
+    }  # fmt: skip
+
+
+def _rows(*rows: tuple[str, list[str]]) -> pt.Grid:
+    return pt.Grid(["", ""], [pt.Row(label, cells) for label, cells in rows], [2025, 2024])
+
+
+def test_a_total_under_its_list_is_not_moved() -> None:
+    """Two lists of one revenue, each with its total below: the first list's total also adds up the
+    second list, and belongs to the first."""
+    two = _rows(
+        ("Goods", ["60", "50"]), ("Services", ["40", "30"]), ("Total", ["100", "80"]),
+        ("Asia", ["70", "45"]), ("Europe", ["30", "35"]), ("", ["100", "80"]),
+    )  # fmt: skip
+    assert pt.totals_below(two) is two
+    # In one year only it is a coincidence, and a line without figures ends the list.
+    one_year = _rows(("A", ["100", "90"]), ("B", ["60", "50"]), ("C", ["40", "30"]))
+    assert pt.totals_below(one_year) is one_year
+    parted = _rows(("A", ["100", "80"]), ("B", ["60", "50"]), ("By place", []), ("C", ["40", "30"]))
+    assert pt.totals_below(parted) is parted
+
+
+def test_a_total_over_a_list_heads_it() -> None:
+    listed = _rows(
+        ("Related parties", ["7", "5"]), ("Revenue by region", ["100", "80"]),
+        ("Asia", ["70", "45"]), ("Europe", ["30", "35"]),
+    )  # fmt: skip
+    assert [(r.label, r.cells) for r in pt.totals_below(listed).rows] == [
+        ("Related parties", ["7", "5"]), ("Revenue by region", []),
+        ("Asia", ["70", "45"]), ("Europe", ["30", "35"]), ("Total", ["100", "80"]),
+    ]  # fmt: skip
+
+
+def test_the_revenue_note_does_not_take_its_kind_from_the_note_before() -> None:
+    """Tianli's segment note ends on `Information about major customers`, a kind of table that is
+    skipped, and its next note is `5. REVENUE, OTHER INCOME AND GAINS`."""
+    assert split(read("tianli_fy2026"), "products", "revenue", "2026-08-31") == {
+        "Comprehensive educational services": 1_908, "Sale of products": 1_211,
+        "Comprehensive logistical services": 602, "Management and franchise fees": 114,
+    }  # fmt: skip
+
+
+def test_a_revenue_list_goes_to_the_split_still_missing() -> None:
+    """Alibaba Health lists its revenue by four businesses, then by type of goods or services."""
+    note = read("alibaba_health_fy2021")
+    assert split(note, "segments", "revenue", "2021-03-31") == {
+        "Pharmaceutical direct sales business": 13_216,
+        "Pharmaceutical e-commerce platform business": 1_965,
+        "Medical and healthcare services business": 284, "Digital infrastructure business": 53,
+    }  # fmt: skip
+    assert split(note, "products", "revenue", "2021-03-31") == {
+        "Sale of products": 12_536, "Provision of services": 2_983,
+    }  # fmt: skip
+
+
+def test_last_year_s_split_is_no_answer_for_this_year_s() -> None:
+    """MicroPort: 2018's three products read at once, and 2019's come short by the rental income
+    until the table's parts are read as one list."""
+    assert split(read("microport_fy2019"), "products", "revenue", "2019-12-31") == {
+        "Sales of medical devices": 780, "Revenue from post-sales services": 14,
+        "Gross rentals from investment properties": 0,
+    }  # fmt: skip
+
+
+def test_a_part_of_a_list_is_split_where_the_whole_is_not() -> None:
+    """Xinyi Solar places its glass (3,911 m of 4,750 m), and not its power or its services."""
+    note = read("xinyi_solar_fy2015")
+    assert split(note, "geography", "revenue", "2015-12-31") == {
+        "The PRC": 3_210, "Other countries": 701,
+    }  # fmt: skip
+    assert {round(f.reconciled_to / 1e6) for f in note.note.facts
+            if f.axis == "hkex:geography" and f.reconciled_to} == {3_911, 2_379}  # fmt: skip
+
+
+def test_a_later_reading_keeps_the_years_it_does_not_place() -> None:
+    first, again = note_of(("A", 60, 60, 1)), note_of(("B", 40, 40, 1), ("C", 5, 0, 0))
+    first.facts[0] = replace(first.facts[0], period_ending="2024-12-31")
+    en_note._take(first, again, {"hkex:products"})
+    assert [(f.member_code, f.period_ending) for f in first.facts] == [
+        ("hkex:A", "2024-12-31"), ("hkex:B", "2025-12-31"), ("hkex:C", "2025-12-31"),
+    ]  # fmt: skip
+
+
+def _supplied(*blocks: pt.Block) -> list[str]:
+    headed = en_note._headed(blocks, en_note.SEGMENT_NOTE, VOCABULARY.note)
+    return [b for b in headed if isinstance(b, str) and b.startswith("Supplied")]
+
+
+def test_a_list_under_when_revenue_is_recognised_says_what_earns_it() -> None:
+    """Ocumension's three kinds of sale stand under `At a point in time`."""
+    sales = _rows(("Sales of ophthalmic products", ["109", "44"]), ("Royalty", ["27", "11"]))
+    when = ["Timing of revenue recognition", "At a point in time"]
+    assert _supplied(*when, sales) == [en_note.REVENUE_NOTE]
+    assert _supplied("Information about major customers", sales) == []
+    assert _supplied("Information about major customers", "5. REVENUE", sales) == [
+        en_note.REVENUE_NOTE
+    ]
+    # Alibaba Health's lines name themselves businesses, beside its goods and services.
+    lines = ("Direct sales business", ["26", "23"]), ("E-commerce platform business", ["4", "3"])
+    assert _supplied("5. REVENUE", _rows(*lines, ("Others", ["1", "1"]))) == [en_note.SEGMENT_NOTE]
+
+
+def test_the_group_before_a_merger_is_no_line_of_business() -> None:
+    """Tong Ren Tang restates its revenue for a business it merged with."""
+    merged = ("The Group before acquired business", ["2,898", "2,430"])
+    assert en_note._of_recognition(_rows(merged, ("Acquired subsidiary", ["13", "9"])))
+    assert not en_note._of_recognition(_rows(("Tea", ["2,898", "2,430"]), ("Acquired", ["1", "1"])))
+    across = pt.Grid(
+        ["The Group before acquired business", "Acquired subsidiary"], [], [None, None]
+    )
+    assert en_note._of_recognition(across)
+
+
+def test_a_day_in_figures_over_a_column_is_its_year() -> None:
+    """China Foods heads its columns `31/12/2019` and `31/12/2018`."""
+    juices = pt.Grid(["31/12/2019", "31/12/2018"], [pt.Row("Juices", ["2", "3"])], [None, None])
+    en_note._years_in_words(juices, 2019)
+    assert (juices.names, juices.years) == (["", ""], [2019, 2018])
+
+
+def test_section_names_under_a_statement_s_title_do_not_make_it_a_review() -> None:
+    """TVB prints `Financials Overview Governance Management Discussion and Analysis` under the
+    title of its income statement."""
+    lines = (
+        "Revenue 5 2,898,622 2,724,200\nCost of sales (2,176,788) (1,876,968)\n"
+        "Gross profit 721,834 847,232\nOther revenues 5 14,183 223,399\n"
+        "Interest income 5 153,204 160,585\nIncome tax expense (9,340) (28,161)\n"
+    )
+    tabs = "Financials Overview Governance Management Discussion and Analysis\n"
+    title = "CONSOLIDATED INCOME STATEMENT\nFor the year ended 31 December 2021\n"
+    assert en_note._statement_rank(title + tabs + lines) == 0
+    assert en_note._statement_rank(tabs + title + lines) is None
+    assert en_note._statement_rank(tabs + lines) is None
+    mmg = "MANAGEMENT\nDISCUSSION & ANALYSIS\nDIRECTORS'\nREPORT\n"
+    assert en_note._statement_rank(mmg + title + lines) == 0
+
+
+def test_the_notes_a_first_line_refers_to_are_no_part_of_its_name() -> None:
+    """Hainan Meilan Airport: `1. Revenue 4(33), 16(5)`, and `(33)(5)` on the row itself."""
+    figures = ["2,085,679,527", "1,141,461,624"]
+    table = pt.Grid(["", ""], [pt.Row("(33)(5)", figures)], [2023, 2022])
+    table.stub = "1. Revenue 4(33), 16(5)"
+    assert en_note._statement_figures([table]) == [
+        ("Revenue", 2_085_679_527.0, 0), ("Revenue", 1_141_461_624.0, 1),
+    ]  # fmt: skip
+
+
+def _year_end(
+    page: str, elsewhere: str = "", published: tuple[int, int, int] | None = None
+) -> tuple[int, int, int] | None:
+    report = en_note.Report([page, elsewhere], lambda _: [])
+    statement = en_note.Statement(0, en_note.Unit("HKD", 1e3), [])
+    return en_note.fiscal_year_end(report, statement, published)
+
+
+def test_the_year_end_is_the_day_the_period_ended() -> None:
+    """Every page here also prints a day that is no year end, which is what was filed."""
+    link = "For the year ended 31 March 2016\n2016\nFinal distribution paid on 7 July 2016"
+    assert _year_end(link) == (2016, 3, 31)
+    # CK Infrastructure: the year is over the columns, and the page is signed in March.
+    page = "18th March, 2026\nfor the year ended 31st December\nHK$ million Notes 2025 2024"
+    notes = "at 31st December, 2025 " * 5 + "at 31st December, 2024 " * 2 + "31st March, 2026"
+    assert _year_end(page, notes) == (2025, 12, 31)
+    # Meitu: the only year said to have ended is a footnote's.
+    meitu = "Year ended December 31,\nNote 2019 2018*\n* for the year ended December 31, 2018"
+    assert _year_end(meitu, "December 31, 2019 " * 8 + "December 31, 2018 ") == (2019, 12, 31)
+    # GBA Holdings: the older year first.
+    assert _year_end("For the year ended 31 March 2020 2021") == (2021, 3, 31)
+    assert _year_end("the eight months ended 31 August 2018") == (2018, 8, 31)
+    # A year that does not follow the one before it is something else.
+    assert _year_end("for the year ended 31 December 2025 2042 shares") == (2025, 12, 31)
+
+
+def test_the_year_end_comes_before_the_report() -> None:
+    """First Pacific's 2020 report writes 31 December 2022, when its supply agreements end, as
+    often as its own year end, and was filed under 2022."""
+    text = "31 December 2020 " * 4 + "31 December 2022 " * 3
+    assert _year_end("", text, published=(2021, 4, 28)) == (2020, 12, 31)
+    page = "for the year ended 31 December 2020 and the year ending 31 December 2021"
+    assert _year_end(page, published=(2021, 4, 28)) == (2020, 12, 31)
+    # A statement that names no period's end: its own month end, before the report's.
+    assert _year_end("31 December 2024 31 December 2023", "30 June 2024 " * 9) == (2024, 12, 31)
+    # Nothing on the statement: the month end the report writes most, not the day it was signed.
+    text = "31 December 2024 " * 3 + "13 March 2025 " * 9
+    assert _year_end("", text) == (2024, 12, 31)
+    assert _year_end("", "signed on 13 March 2025") == (2025, 3, 13)
+    assert _year_end("", "") is None
+
+
+def test_a_period_over_a_table_s_rows_names_no_group() -> None:
+    """China Overseas Grand Oceans: a product called `For the year ended 31 December 2019`."""
+    assert en_note._group_name(["For the year ended 31 December 2019"]) == ""
+    assert en_note._group_name(["As at 31 December 2019", "Hotel properties"]) == "Hotel properties"
+
+
+def test_a_year_without_a_29_february_ends_on_the_28th() -> None:
+    """Topsports: `FOR THE YEAR ENDED 28 FEBRUARY 2025 AND 29 FEBRUARY 2024`, and once the other
+    way round, which is a day no database stores."""
+    assert en_note.dates("29 February 2024 and 2025") == [(2024, 2, 29), (2025, 2, 28)]
+
+
+def test_every_year_of_a_date_is_read() -> None:
+    assert en_note.dates("DECEMBER 31, 2023, 2024 AND 2025") == [
+        (2023, 12, 31), (2024, 12, 31), (2025, 12, 31),
+    ]  # fmt: skip
+    # A number after a date is no year of it.
+    assert en_note.dates("at 31 December 2025 2042 shares") == [(2025, 12, 31)]
+
+
+def test_segments_stacked_under_their_names_are_read_side_by_side() -> None:
+    assert split(read("ke_holdings_fy2025"), "segments", "revenue", "2025-12-31") == {
+        "Existing home transaction services": 25_020, "New home transaction services": 30_597,
+        "Home renovation and furnishing": 15_426, "Home rental services": 21_900,
+        "Emerging and other services": 1_636,
+    }  # fmt: skip
+    # Only where they come to the company's own revenue.
+    groups: list[str] = []
+    parts = [pt.Grid(["", ""], [pt.Row("Net revenues", [v, v])], [2025, 2024], groups=groups)
+             for v in ("60", "40")]  # fmt: skip
+    page: list[pt.Block] = ["Homes", parts[0], "Rentals", parts[1]]
+    assert len(en_note._side_by_side(page, {100.0}, VOCABULARY.note)) == 2
+    assert en_note._side_by_side(page, {150.0}, VOCABULARY.note) == []
+    assert en_note._side_by_side(page[:2], {60.0}, VOCABULARY.note) == []  # one heading, no split
+
+
+def test_a_statement_s_footer_does_not_make_it_a_note() -> None:
+    """`The accompanying notes to the financial statements form part of ...`, on a bank's short
+    page (Bohai Bank)."""
+    page = "Consolidated income statement\n" + STATEMENT
+    assert (
+        en_note._statement_rank(page + "The accompanying notes to the financial statements\n") == 0
+    )
+    assert en_note._statement_rank(page + "Notes to the financial statements\n") is None
+    assert stated("bohai_bank_fy2025")[1] == [
+        ("TotalIncome", 25_969_603.0, 0), ("TotalIncome", 25_481_589.0, 1),
+    ]  # fmt: skip
+
+
+def test_lines_that_end_in_when_they_are_recognised_still_name_what_is_sold() -> None:
+    assert split(read("hansoh_fy2024"), "segments", "revenue", "2024-12-31") == {
+        "Sales of goods \u2013 at a point in time": 10_688,
+        "Collaboration revenue \u2013 at a point in time": 1_573,
+    }  # fmt: skip
+    assert en_note._only_when(["Goods transferred at a point in time", "Services over time"]) == [
+        "Goods transferred at a point in time", "Services over time",
+    ]  # fmt: skip
+    assert en_note._only_when(["Customer A", "Customer B", "Freight"]) == [
+        "Customer A",
+        "Customer B",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("name", "axis", "year", "expected"),
+    [
+        ("shenzhen_international_fy2025", "segments", 2025, [0, 160, 370, 1_661, 4_059, 10_095]),
+        ("travelsky_fy2024", "products", 2024, [465, 591, 624, 937, 1_888, 4_319]),
+        ("china_lesso_fy2025", "geography", 2025, [2_336, 10_926, 11_054]),
+    ],
+)
+def test_a_split_no_reading_found_before(
+    name: str, axis: str, year: int, expected: list[int]
+) -> None:
+    assert sorted(split(read(name), axis, "revenue", f"{year}-12-31").values()) == expected
+
+
+def test_a_list_goes_on_under_its_subtotal() -> None:
+    blocks = pt.by_section(conch_venture())
+    lists = [[r.label for r in b.rows] for b in blocks if isinstance(b, pt.Grid)]
+    contracts = ["Construction", "Operation", "Subtotal", "Port logistics", "Total"]
+    assert contracts in lists
+    assert lists[-1] == ["Construction", "Operation", "Port logistics", "Finance income", "Total"]
+
+
+def test_the_list_that_reaches_the_revenue_stands_for_its_parts() -> None:
+    """Read first, the contracts with customers take the split and leave finance income out."""
+    blocks = pt.by_section(conch_venture())
+    whole = blocks[blocks.index(pt.ONE_LIST) + 1]
+    grids = [
+        b for b in en_note._read_as(blocks, 2025, {5_060.0}, VOCABULARY.note, folded=True)[0]
+        if isinstance(b, pt.Grid)
+    ]  # fmt: skip
+    assert grids == [whole]
+    # Where it adds up to something else, its parts are read as they are printed.
+    others = en_note._read_as(blocks, 2025, {9_999.0}, VOCABULARY.note, folded=True)[0]
+    assert len([b for b in others if isinstance(b, pt.Grid)]) > 1
+
+
+def note_of(*facts: tuple[str, float, float, int]) -> sn.NoteRead:
+    """(member, value, the total its split adds up to, the partition), of the year 2025."""
+    return sn.NoteRead(
+        facts=[
+            SegmentFact("hkex:products", f"hkex:{m}", "revenue", "annual", "2025-01-01",
+                        "2025-12-31", v, "CNY", None, None, t, p)
+            for m, v, t, p in facts
+        ]
+    )  # fmt: skip
+
+
+def test_the_lines_of_a_split_are_counted_where_it_reaches_the_revenue() -> None:
+    part = note_of(("A", 60, 90, 1), ("B", 30, 90, 1), ("C", 0, 90, 1), ("D", 10, 0, 0))
+    assert en_note._lines(part, "hkex:products", 2025) == 2
+    assert en_note._lines(part, "hkex:products", 2025, {100.0}) == 0
+    assert en_note._lines(part, "hkex:products", 2025, {90.0}) == 2
+    assert en_note._lines(part, "hkex:segments", 2025) == 0
+    assert en_note._lines(part, "hkex:products", 2026) == 0
+
+
+def test_a_table_the_reader_found_no_kind_for_is_given_one() -> None:
+    """C&D's list of revenues comes after `no geographical information is presented`."""
+    grid = pt.Grid(["", ""], [pt.Row("Property development", ["132", "138"])], [2025, 2024])
+    page: list[pt.Block] = ["substantially located inside the PRC, no geographical", grid]
+    unnamed = {en_note._printed_rows(pt.to_rows(grid))}
+    headed = list(en_note._headed(page, "Supplied", VOCABULARY.note, unnamed))
+    assert headed == [page[0], "Supplied", grid]
+    assert list(en_note._headed(page, "Supplied", VOCABULARY.note)) == page
+
+
+def test_what_a_line_includes_is_a_list_of_its_own() -> None:
+    """TravelSky lists parts of `Other income` after it: counted again, nothing added up."""
+    grid = pt.Grid(
+        ["", ""],
+        [pt.Row("Aviation services", ["70", "66"]), pt.Row("Other income", ["30", "28"]),
+         pt.Row("Including: Payment business", ["12", "11"]), pt.Row("Leasing", ["9", "8"]),
+         pt.Row("Total", ["100", "94"])],
+        [2025, 2024],
+    )  # fmt: skip
+    lists = [b for b in pt.by_section(grid) if isinstance(b, pt.Grid)]
+    assert [[r.label for r in b.rows] for b in lists] == [
+        ["Aviation services", "Other income", "Total"],
+        ["Including: Payment business", "Leasing"],
+    ]
 
 
 def test_text_that_comes_last_word_first_is_turned_round() -> None:

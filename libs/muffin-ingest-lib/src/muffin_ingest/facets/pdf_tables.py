@@ -490,7 +490,12 @@ def _header_top(
     j = i - 1
     while j >= floor and i - j <= MAX_HEADER_LINES:
         line = lines[j]
-        if lines[j].y - lines[j + 1].y > 6.5 * line.size or _prose(line, width):
+        # A label that wraps before its figures is no sentence while it keeps to its own side
+        # (China Lesso's `Sale of goods relating to building materials / and home improvement`).
+        # Above the columns' names there is no such label, only the text before the table (Bank of
+        # East Asia: `with special risks associated with` named two of its places).
+        sentence = _prose(line, width) and (line.x1 > first or top < i)
+        if lines[j].y - lines[j + 1].y > 6.5 * line.size or sentence:
             break
         phrases = line.phrases
         over = [
@@ -670,9 +675,13 @@ def _name_columns(
     grid.stub = " ".join(stub)
 
 
+_YEAR_WORD = re.compile(r"(?i)^(?:year|fy)$")
+
+
 def _years_over(line: Line, bounds: Sequence[float]) -> list[int | None] | None:
     """The line's year for each column, when the line prints nothing else over the columns."""
-    over = [w for w in line.words if (w.x0 + w.x1) / 2 >= bounds[0]]
+    # `Year 2025`, `FY 2024`: the word says nothing the number does not (a mainland company's).
+    over = [w for w in line.words if (w.x0 + w.x1) / 2 >= bounds[0] and not _YEAR_WORD.match(w.s)]
     if len(over) < 2 or not all(YEAR.match(w.s) for w in over):
         return None
     out: list[int | None] = [None] * (len(bounds) - 1)
@@ -784,6 +793,69 @@ def by_year(grid: Grid) -> list[Grid]:
 ONE_LIST = "Of the lists above, one list"
 
 
+@dataclass(slots=True)
+class _Line:
+    """A row of figures, and the rows printed under it that it is the total of."""
+
+    row: Row
+    parts: list[_Line] = field(default_factory=list)
+
+    def leaves(self) -> list[Row]:
+        return [r for p in self.parts for r in p.leaves()] if self.parts else [self.row]
+
+
+def _sums_to(rows: Sequence[Row], total: Row) -> bool:
+    """Every figure of `total` is its column's sum, to one unit of rounding."""
+    stated = [amount(c) for c in total.cells]
+    sums = [sum(amount(r.cells[k]) or 0.0 for r in rows) for k in range(len(stated))]
+    return any(stated) and all(
+        abs((v or 0.0) - summed) <= 1 for v, summed in zip(stated, sums, strict=True)
+    )
+
+
+def _run_that_sums(rows: Sequence[Row], total: Row) -> int:
+    """How many of the first `rows`, two at least, add up to `total`; 0 where none do."""
+    for n, row in enumerate(rows, 1):
+        if not row.cells or not row.label:
+            return 0
+        if n > 1 and _sums_to(rows[:n], total):
+            return n
+    return 0
+
+
+def totals_below(grid: Grid) -> Grid:
+    """A list of rows by years with each total under its parts, where it is printed over them.
+
+    Rusal prints `Total revenue by primary regions 11,994` and then the five regions. AsiaInfo
+    prints `Provision of services 6,073,668` over the two kinds of service it is, inside a list
+    whose own total stands below: there the parts take the line's place. A total that adds up what
+    is ABOVE it is left alone, since the next list may come to the same revenue."""
+    lines: list[_Line] = []
+    for n in reversed(range(len(grid.rows))):
+        row = grid.rows[n]
+        line = _Line(row)
+        if row.cells and row.label and not _run_that_sums(grid.rows[:n][::-1], row):
+            under = _run_that_sums([other.row for other in lines], row)
+            line.parts, lines = lines[:under], lines[under:]
+        lines.insert(0, line)
+    if not any(line.parts for line in lines):
+        return grid
+    #: The lines of a list that ends in a total of its own.
+    listed: set[int] = set()
+    for n, line in enumerate(lines):
+        if line.row.cells and (not line.row.label or _TOTAL.match(line.row.label)):
+            listed.update(
+                range(n - _run_that_sums([other.row for other in lines[:n][::-1]], line.row), n)
+            )
+    rows: list[Row] = []
+    for n, line in enumerate(lines):
+        if not line.parts or n in listed:
+            rows.extend(line.leaves())
+        else:
+            rows += [Row(line.row.label, []), *line.leaves(), Row("Total", line.row.cells)]
+    return Grid(grid.names, rows, grid.years, grid.stub, grid.groups)
+
+
 def by_section(grid: Grid) -> list[Block]:
     """A grid of rows by years, cut where one list ends and another begins: at a row of figures with
     no name that adds up the rows above it, and at a row with a name and no figures.
@@ -808,15 +880,32 @@ def by_section(grid: Grid) -> list[Block]:
         current = sections[-1][1]
         if not row.label or _TOTAL.match(row.label):
             total = Row("Total", row.cells)
-            if len(current) > 1 and adds_up(current, row):
+            lines_above = [r for r in current if not _SUBTOTAL.match(r.label)]
+            if _SUBTOTAL.match(row.label) and len(lines_above) > 1:
+                current.append(row)  # the list goes on under it (Conch Venture's)
+                continue
+            if len(lines_above) > 1 and adds_up(lines_above, row):
                 current.append(total)
                 sections.append(("", []))
+                continue
+            # WHAT ONE LINE INCLUDES, listed under it (TravelSky's `Including: Payment business
+            # income` after `Other income`), is counted in that line: a list of its own.
+            inside = next((n for n, r in enumerate(current) if _INCLUDING.match(r.label)), 0)
+            if inside > 1 and adds_up(current[:inside], row):
+                heading, rows = sections[-1]
+                sections[-1] = (heading, [*rows[:inside], total])
+                sections.extend([("", rows[inside:]), ("", [])])
                 continue
             # A LIST UNDER SEVERAL HEADINGS with one total: its rows are one list. So are the lines
             # of lists each already totalled, under a grand total (Beijing Capital Airport's
             # aeronautical and non-aeronautical revenue), read after them.
             every = [r for _, rows in sections for r in rows]
-            lines = [(h, r) for h, rows in sections for r in rows if r.label != "Total"]
+            lines = [
+                (h, r)
+                for h, rows in sections
+                for r in rows
+                if r.label != "Total" and not _SUBTOTAL.match(r.label)
+            ]
             if len({r.label for _, r in lines}) < len(lines) and all(
                 _TIMING.search(h) for h, _ in lines
             ):
@@ -858,6 +947,8 @@ def by_section(grid: Grid) -> list[Block]:
     return out
 
 
+_SUBTOTAL = re.compile(r"(?i)^sub[- ]?total\b")
+_INCLUDING = re.compile(r"(?i)^(?:including|incl\.|of which)\b")
 _TIMING = re.compile(r"(?i)\bover\s+time\b|\bpoint\s+(?:in|of)\s+time\b")
 
 
