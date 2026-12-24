@@ -11,6 +11,7 @@ Then `pdf_gate_checks.py`.
 import json
 import os
 import pathlib
+import re
 import signal
 import sys
 from concurrent.futures import ProcessPoolExecutor
@@ -28,7 +29,9 @@ AXES = [
     ("product", "hkex:products"),
     ("geography", "hkex:geography"),
 ]
-RULES = [tuple(r) for r in json.loads(pathlib.Path(os.environ["GATE_RULES"]).read_text())]
+RULES = [
+    tuple(r) for r in json.loads(pathlib.Path(os.environ["GATE_RULES"]).read_text())
+]
 VOCABULARY = esef.build_vocabulary(RULES, AXES, 1)
 
 
@@ -42,8 +45,15 @@ def one(job: tuple[str, int]) -> dict:
     signal.alarm(120)
     try:
         report = en_note.open_report(pdfium.PdfDocument(row["body"]))
+        # HKEXnews names a file by the day it was published: `2026040901231`, `ltn20160624487`.
+        day = re.search(r"(20\d\d)(\d\d)(\d\d)", row["accession"])
+        published = (int(day[1]), int(day[2]), int(day[3])) if day else None
         read = en_note.read(
-            report, VOCABULARY.note, axis_prefix="hkex:", axes=dict(VOCABULARY.axes)
+            report,
+            VOCABULARY.note,
+            axis_prefix="hkex:",
+            axes=dict(VOCABULARY.axes),
+            published=published,
         )
         out |= {
             "year_end": read.year_end,
@@ -71,11 +81,16 @@ if __name__ == "__main__":
         held = pq.ParquetFile(name)
         for g in range(held.num_row_groups):
             if (
-                held.read_row_group(g, columns=["accession"]).to_pylist()[0]["accession"]
+                held.read_row_group(g, columns=["accession"]).to_pylist()[0][
+                    "accession"
+                ]
                 not in have
             ):
                 jobs.append((name, g))
-    with ProcessPoolExecutor(int(os.environ.get("W", "4"))) as pool, target.open("a") as out:
+    with (
+        ProcessPoolExecutor(int(os.environ.get("W", "4"))) as pool,
+        target.open("a") as out,
+    ):
         for record in pool.map(one, jobs):
             out.write(json.dumps(record, ensure_ascii=False) + "\n")
             out.flush()
