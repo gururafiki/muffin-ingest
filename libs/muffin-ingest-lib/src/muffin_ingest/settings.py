@@ -93,6 +93,8 @@ CACHE_LOCATIONS: dict[str, str] = {
     "nse-archives": "nsearchives.nseindia.com",
     # Taiwan's MOPS document service: report lists and annual-report PDFs (Phase 6c step 8b).
     "mops": "doc.twse.com.tw",
+    # Hong Kong's HKEXnews: the market's report lists and annual-report PDFs (Phase 6c step 10).
+    "hkex": "www1.hkexnews.hk",
     "cninfo": "www.cninfo.com.cn",
     "cninfo-static": "static.cninfo.com.cn",
     "wikidata": "query.wikidata.org",

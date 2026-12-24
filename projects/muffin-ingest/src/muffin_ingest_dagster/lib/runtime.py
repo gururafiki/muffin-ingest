@@ -80,6 +80,10 @@ EDINET_RUN: dict[str, str] = {MAX_RUNTIME_SECONDS_TAG: "1800"}
 #: that budget.
 MOPS_RUN: dict[str, str] = {MAX_RUNTIME_SECONDS_TAG: "1800"}
 
+#: ONE HKEX RUN: ten filers' annual reports due, ~6 MB each three seconds apart, bounded by its own
+#: 15-minute and 300 MB budgets, then read at ~2 s each. Thirty minutes is twice that budget.
+HKEX_RUN: dict[str, str] = {MAX_RUNTIME_SECONDS_TAG: "1800"}
+
 #: ONE ESEF RUN: five filers' lists and the annual reports due, one request every eight seconds,
 #: bounded by its own 15-minute budget. Thirty minutes is twice that budget.
 XBRL_ORG_RUN: dict[str, str] = {MAX_RUNTIME_SECONDS_TAG: "1800"}

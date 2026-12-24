@@ -44,6 +44,14 @@ _COMMAND = (sys.executable, "-P", "-m", "muffin_ingest.facets.cn_child")
 
 
 @dataclass(frozen=True)
+class English:
+    """How `en_note` names what it reads: the member namespace, and each kind's axis."""
+
+    prefix: str
+    axes: dict[str, str]
+
+
+@dataclass(frozen=True)
 class Unreadable:
     """The report could not be read: the child raised, died, ran out of memory or of time."""
 
@@ -58,11 +66,13 @@ def read(
     scan_pages: int | None = None,
     note: NoteVocabulary | None = None,
     mops_period: str | None = None,
+    english: English | None = None,
 ) -> CnParseResult | Unreadable:
     """One report, read in its own child. Never raises for the report's sake.
 
     With `mops_period` (a fiscal year end, `2025-12-31`), the report is a Taiwanese MOPS one, read
-    by `mops_note` with `note` as its vocabulary; otherwise a CNINFO one, read by `cn_pdf`."""
+    by `mops_note` with `note` as its vocabulary. With `english`, it is an English annual report,
+    read by `en_note`. Otherwise a CNINFO one, read by `cn_pdf`."""
     from muffin_ingest.facets import cn_pdf
 
     pages = cn_pdf.SCAN_PAGES if scan_pages is None else scan_pages
@@ -71,6 +81,10 @@ def read(
         if note is None:
             return Unreadable("a MOPS report is read only with its note vocabulary")
         extra += [mops_period]
+    if english is not None:
+        if note is None:
+            return Unreadable("an English report is read only with its note vocabulary")
+        extra += ["", json.dumps({"prefix": english.prefix, "axes": english.axes})]
     try:
         done = subprocess.run(
             [*_COMMAND, str(limit_mb), str(pages), *extra],
@@ -98,7 +112,9 @@ def note_to_json(note: NoteVocabulary) -> str:
     return json.dumps(
         {"headings": [[h.pattern, h.kind] for h in note.headings],
          "labels": [[lb.pattern, lb.role] for lb in note.labels],
-         "members": [[m.pattern, m.kind] for m in note.members]},
+         "members": [[m.pattern, m.kind] for m in note.members],
+         "concepts": [list(c) for c in note.concepts],
+         "spaced": note.spaced, "concept_decides": note.concept_decides},
         ensure_ascii=False,
     )  # fmt: skip
 
@@ -109,6 +125,9 @@ def note_from_json(text: str) -> NoteVocabulary:
         headings=tuple(Heading(p, k) for p, k in data["headings"]),
         labels=tuple(Label(p, r) for p, r in data["labels"]),
         members=tuple(Heading(p, k) for p, k in data.get("members", [])),
+        concepts=tuple((m, p) for m, p in data.get("concepts", [])),
+        spaced=bool(data.get("spaced")),
+        concept_decides=bool(data.get("concept_decides")),
     )
 
 
@@ -116,7 +135,8 @@ def _main(argv: list[str]) -> int:
     """The child: limit itself, read the PDF from stdin, answer on stdout."""
     limit_mb, scan_pages = int(argv[1]), int(argv[2])
     note = note_from_json(argv[3]) if len(argv) > 3 else None
-    mops_period = argv[4] if len(argv) > 4 else None
+    mops_period = argv[4] if len(argv) > 4 and argv[4] else None
+    english = json.loads(argv[5]) if len(argv) > 5 else None
     limit = limit_mb * 1024 * 1024
     try:
         resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
@@ -131,7 +151,16 @@ def _main(argv: list[str]) -> int:
     body = sys.stdin.buffer.read()
     payload: tuple[str, object]
     try:
-        if mops_period is not None and note is not None:
+        if english is not None and note is not None:
+            from muffin_ingest.facets import en_note
+
+            payload = (
+                "ok",
+                en_note.segment_facts_from_pdf(
+                    body, note, axis_prefix=english["prefix"], axes=english["axes"]
+                ),
+            )
+        elif mops_period is not None and note is not None:
             from muffin_ingest.facets import mops_note
 
             payload = ("ok", mops_note.segment_facts_from_pdf(body, note, mops_period))
