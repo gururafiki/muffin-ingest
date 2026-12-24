@@ -709,3 +709,46 @@ def test_a_grouped_write_never_holds_more_than_one_group_as_arrow(
     assert {r["accession"]: r["body"] for r in seen if r["document"] == "instance"} == {
         "a1": b"one", "a2": b"two", "a3": b"three"}  # fmt: skip
     assert len(replaced) == 4
+
+
+@pytest.mark.parametrize("stored", [False, True], ids=["first write", "over a stored file"])
+@pytest.mark.parametrize(
+    "metadata",
+    [{}, {"row_group_rows": 1}, {"merge_on": DOCS}, {"merge_on": DOCS, "row_group_rows": 1}],
+    ids=["replacing", "replacing by group", "merging", "merging by group"],
+)
+def test_a_write_cut_off_leaves_what_was_stored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, metadata: dict[str, Any], stored: bool
+) -> None:
+    """A run killed while writing left two filers' files without a footer (2026-12-24), and every
+    run that covered them failed on `Parquet magic bytes not found`, the one meant to collect them
+    again included. Until the whole file is written, the final name holds what it held before."""
+    import pyarrow.parquet as pq
+
+    old = [_doc("a1", "instance", b"old")]
+    if stored:
+        assert visiting_seam(tmp_path, [old], metadata=metadata)[0][0].success
+    before = _file(tmp_path).read_bytes() if stored else None
+    during: list[bytes | None] = []
+    real = pq.ParquetWriter.write_table
+
+    def cut_off(self: Any, *args: Any, **kwargs: Any) -> None:
+        real(self, *args, **kwargs)
+        during.append(_file(tmp_path).read_bytes() if _file(tmp_path).exists() else None)
+        raise MemoryError("killed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pq.ParquetWriter, "write_table", cut_off)
+        results, _ = visiting_seam(tmp_path, [[_doc("a2", "instance", b"new")]], metadata=metadata)
+    assert not results[0].success
+    assert during == [before]
+    assert (_file(tmp_path).read_bytes() if _file(tmp_path).exists() else None) == before
+    assert [f.name for f in _file(tmp_path).parent.iterdir()] == ([_file(tmp_path).name] * stored)
+    # And the partition is collected by the next run, whatever the kill left beside it.
+    _file(tmp_path).with_name(_file(tmp_path).name + ".writing").write_bytes(b"PAR1 cut off")
+    results, seen = visiting_seam(tmp_path, [[_doc("a2", "instance", b"new")]], metadata=metadata)
+    assert results[0].success
+    assert {r["accession"] for r in seen} == {"a2"} | (
+        {"a1"} if stored and "merge_on" in metadata else set()
+    )
+    assert len(list(_file(tmp_path).parent.iterdir())) == 1
