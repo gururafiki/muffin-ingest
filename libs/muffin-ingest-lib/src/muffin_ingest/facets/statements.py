@@ -177,13 +177,13 @@ def normalise(
 
     A CURRENCY IS THE DOCUMENT'S, NOT THE PERIOD'S. When a company changes its reporting currency
     Yahoo restates every earlier period in the new one and leaves the old label on it: Rentokil's
-    2022 revenue is 4,495 m, its GBP 3,714 m in dollars, labelled GBP; Turkish Airlines' is 16,648 m,
-    its TRY 311 bn in dollars, labelled TRY. Read as labelled, 59 companies had a year in the wrong
-    currency (measured 2026-12-24). So a document's figures are in the currency of its newest period
-    (`_stated_in`). Two documents can still differ, from before and after the change: then the most
-    common code wins and the row is counted under `mixed_currency`. Yahoo's own spellings
-    are mapped (`price_chart.YAHOO_REPORTING_CURRENCY`) and a code `known_currencies` lacks is
-    withheld, so a row can never carry a code the metrics cannot reference.
+    2022 revenue is 4,495 m, its GBP 3,714 m in dollars, labelled GBP; Turkish Airlines' is
+    16,648 m, its TRY 311 bn in dollars, labelled TRY. Read as labelled, 83 companies had a period
+    in the wrong currency (measured 2026-12-24). So a document's figures are in the currency of its
+    newest period (`_stated_in`). Two documents can still differ, from before and after the change:
+    then the most common code wins and the row is counted under `mixed_currency`. Yahoo's own
+    spellings are mapped (`price_chart.YAHOO_REPORTING_CURRENCY`) and a code `known_currencies`
+    lacks is withheld, so a row can never carry a code the metrics cannot reference.
     """
     stats = {
         "documents": 0,
