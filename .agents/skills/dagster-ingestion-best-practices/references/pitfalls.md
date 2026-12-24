@@ -498,6 +498,21 @@ answer so nothing due is left unasked (muffin-ingest#197). Age only an answer: a
 page or a walk cut short is asked again at any age. And a grid a drain filled all at once comes due
 all at once a floor later: read the stored ages before predicting the daily cost.
 
+## Reading a table of figures
+
+- **The first figure filed for a line is a column, not the line's value.** The SEC reader took the
+  first in document order for years, and Aon, Abbott and 3M file their eliminations first: 3M's US
+  sales were stored as 47 m of 3,404 m. Choose the column whose lines add up to its own total.
+- **"Adds up" is weak evidence among many lines.** With fourteen figures, some part of them comes
+  within half a percent of almost any total, and within a hundredth of a percent of many. An exact
+  statement comes before a near one, then the split that accounts for more lines, and a near one
+  never replaces a split that is already there (Intel lost its foundry to one).
+- **A new answer for one metric must not move the others.** Splits are shared across an axis, so a
+  revenue split newly found pulled assets, goodwill and capital expenditure off the complete ones
+  they had. Let the others keep theirs and follow the new one only where they have none.
+- **Two concepts for one line are two figures.** Revenue from contracts beside total revenue shares
+  one key, and the second was dropped. Keep it under its concept.
+
 ## Dependencies
 
 - **Two kinds of openbb extension:** a *provider* supplies data (`openbb-yfinance`), a *router* supplies

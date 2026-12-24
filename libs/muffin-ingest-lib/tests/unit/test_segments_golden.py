@@ -54,13 +54,35 @@ def test_a_real_instance_parses_to_the_rows_the_edge_produced(filing: dict[str, 
     # EVERY FIGURE IS KEPT since 2026-12-06, and the figures the edge dropped come after the rows it
     # produced: the edge's rows are a prefix, unchanged, and every row after them is unplaced.
     edge = facts[: len(expected["rows"])]
-    assert [list(astuple(f))[: len(expected["columns"])] for f in edge] == expected["rows"]
+    rows = [corrected(filing["label"], row) for row in expected["rows"]]
+    assert [list(astuple(f))[: len(expected["columns"])] for f in edge] == rows
     assert all(f.qualifiers == "" for f in edge)
     assert len(edge) == filing["rows"] > 0
     assert sum(1 for f in facts if f.partition_id > 0) == filing["placed"] > 0
     kept = facts[len(edge) :]
     assert all(f.partition_id == 0 and f.reconciled_to is None for f in kept)
     assert len(kept) == KEPT[filing["label"]], "the figures kept beside the edge's rows moved"
+
+
+#: What Chevron states for its operations outside the US, by (metric, year). The edge read their
+#: Upstream and Downstream cells against the last figure filed for them, 10 m of 2025's 9,065 m of
+#: depreciation; both cells together state the first (2026-12-24). The edge's file stays as it was.
+OUTSIDE_THE_US: dict[tuple[str, str], float] = {
+    ("depreciation", "2023-12-31"): 8_416e6,
+    ("depreciation", "2024-12-31"): 8_301e6,
+    ("depreciation", "2025-12-31"): 9_065e6,
+    ("capital_expenditure", "2023-12-31"): 4_382e6,
+    ("capital_expenditure", "2024-12-31"): 4_678e6,
+    ("capital_expenditure", "2025-12-31"): 58_648e6,
+}
+
+
+def corrected(label: str, row: list[Any]) -> list[Any]:
+    """The edge's row, with the total its cell is now read against."""
+    metric, end, parent = row[2], row[5], row[9]
+    if label != "cvx_10k_2025" or parent != "us-gaap:NonUsMember":
+        return row
+    return [*row[:10], OUTSIDE_THE_US.get((metric, end), row[10]), *row[11:]]
 
 
 #: The figures each instance states that the edge dropped (2026-12-06): a moved count is a change
@@ -70,8 +92,9 @@ KEPT: dict[str, int] = {
     "aapl_10q_2026q3": 2,
     # Goodwill by acquisition (Wiz 22.7 bn), revenue reclassified from cash-flow hedges.
     "googl_10q_2026q3": 6,
-    # Chevron USA's revenue (a legal entity), Tengiz's (an equity investee), eliminations.
-    "cvx_10k_2025": 67,
+    # Chevron USA's revenue (a legal entity), Tengiz's (an equity investee), eliminations; and since
+    # 2026-12-24 the segments' sales after those to each other, 15 figures under `Revenues`.
+    "cvx_10k_2025": 82,
     # Corporate and eliminations, intersegment columns beside the segment ones.
     "scco_10k_2018": 58,
     # Intersegment eliminations, a joint venture.

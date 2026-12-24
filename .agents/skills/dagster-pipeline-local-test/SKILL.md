@@ -339,3 +339,32 @@ ssh muffin 'python3 /tmp/claude-gate/nordic/note_gate_classify.py /tmp/claude-ga
   reports); label before tag served E02643's trading volume over `RevenueIFRS`; and Europe's label
   rule also reads totals, so the label could not decide there at all. **A rule right for one
   regulator's vocabulary is gated per lane, because the vocabularies differ.**
+
+### The XBRL segment parser
+
+`facets/segments.py` reads SEC, Korean and Indian instances. Raw holds SEC's whole history since
+December 2026, so a change is gated over all of it, on this machine:
+
+```bash
+cd .agents/skills/dagster-pipeline-local-test/scripts
+ssh muffin 'docker exec -i $(docker ps -qf name=muffin_muffin-ingest) python - sec' \
+  < xbrl_vocabulary.py > /tmp/vocabulary.json            # add proposed fallback concepts to "proposed"
+git show origin/main:libs/muffin-ingest-lib/src/muffin_ingest/facets/segments.py > /tmp/old.py
+nohup ./xbrl_gate.sh ../../../../libs/muffin-ingest-lib /tmp/old.py /tmp/vocabulary.json /tmp/gate1 &
+python3 xbrl_gate_read.py /tmp/gate1                      # while it runs, and after
+```
+
+It takes about 45 minutes, against more than three hours beside production's runs on the node.
+`dart` and `nse` hold little enough (22,199 and 7,812 documents) to gate on the node in two
+containers with the branch's library on `PYTHONPATH`; their vocabularies differ, so gate them too.
+
+- **Read the list of splits that lost a line, not the counts.** On 2026-12-24 the first gate said
+  "gained 394, lost 1", and its list held four defects: GE's products as a chance mix of lines and
+  a subtotal, IBM's and PepsiCo's the same, Intel without its foundry, and Churchill Downs' capital
+  expenditure cut by a revenue split it had begun to follow. Five rounds emptied the list.
+- **Try each round on the companies the last one changed** (a few hundred files, five minutes)
+  before the whole archive again.
+- **"Value lost" can be our own sum.** A cross-tab is summed both ways, and a sum that no longer
+  places is dropped. Ask the filing whether it states the figure flat before calling it a loss.
+- **Re-queue exactly the documents the gate lists**, plus every one read since the gate began, by
+  accession in a one-shot. SEC's parser version stays: a bump makes 150,000 filings due.

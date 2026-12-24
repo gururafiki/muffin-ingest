@@ -162,9 +162,15 @@ def sec_segment(
                         if body is None:
                             stats["not_held"] += 1
                             continue
-                        facts = segments.segment_facts(
-                            segments.text_of(body), vocabulary, sic.get(int(key))
+                        text = segments.text_of(body)
+                        industry = sic.get(int(key))
+                        facts, built = sec_segments.with_bank_total_income(
+                            text,
+                            vocabulary,
+                            industry,
+                            segments.segment_facts(text, vocabulary, industry),
                         )
+                        stats["bank_total_income"] += built
                     with conn.cursor() as cur:
                         written = segment_tables.file_filing(
                             cur,
@@ -204,6 +210,7 @@ def sec_segment(
                 "filings",
                 *SEGMENT_OUTCOMES,
                 "no_segments",
+                "bank_total_income",
                 "rows",
                 "changed",
                 "kept_by_newer",
