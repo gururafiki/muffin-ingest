@@ -2221,6 +2221,16 @@ def role_of(label: str, vocabulary: NoteVocabulary) -> str | None:
     return _role(label, vocabulary)
 
 
+def kind_of_headings(texts: Sequence[str], vocabulary: NoteVocabulary) -> str | None:
+    """The kind of table the last heading among `texts` names, as the reader judges it."""
+    return _kind([clean(t) for t in texts], vocabulary)
+
+
+def kind_of_member(name: str, vocabulary: NoteVocabulary) -> str | None:
+    """The kind a member's name implies (a place is geography), as the reader judges it."""
+    return _kind_of_member(name, vocabulary)
+
+
 def _member_kind(table: Table, vocabulary: NoteVocabulary) -> str | None:
     """The kind most of a table's member names imply, or None. Members are the header cells, or
     the row labels, that the vocabulary gives no role (a metric, a total, an elimination)."""

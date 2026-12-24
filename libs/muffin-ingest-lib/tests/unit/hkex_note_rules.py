@@ -1,9 +1,10 @@
 """HKEXnews's `market.segment_note_rule` rows (Hong Kong's segment note), as muffin-deployment seeds
 them.
 
-KEEP IN STEP WITH THE MIGRATION that seeds them (muffin-deployment,
-`…_hong_kong_s_segment_note_is_read_by_rule.sql`): the lane reads the table, and these tests read
-this copy. Each row is (rule, pattern, role, priority); within a rule the highest priority is tried
+KEEP IN STEP WITH THE MIGRATIONS that seed them (muffin-deployment,
+`…_hong_kong_s_segment_note_is_read_by_rule.sql`, then
+`…_hong_kong_s_grouped_tables_are_read.sql`): the lane reads the table, and these tests read this
+copy. Each row is (rule, pattern, role, priority); within a rule the highest priority is tried
 first, and a label takes the first pattern it matches.
 """
 
@@ -71,7 +72,7 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
         "heading",
         r"(?i)by (?:major )?(?:product|service|categor|nature|type)|major products?"
         r"|products? (?:and|or) services?|disaggregat|categories of revenue"
-        r"|service lines?|types? of (?:goods|customers?|services?|contracts?|products?)",
+        r"|service lines?|types? of (?:goods|revenue|customers?|services?|contracts?|products?)",
         "product",
         20,
     ),
@@ -97,9 +98,16 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
     (
         "label",
         r"(?i)\b(?:inter|intra)-?\s?(?:segment|group|company|division)\b(?!.*eliminat)"
-        r"|between segments|other segments|to other segments",
+        r"|between segments|\b(?:to|from|with|by) (?:the )?other segments\b",
         "skip",
         110,
+    ),
+    (
+        "label",
+        r"(?i)^(?:primary|main|principal|core) (?:business(?:es)?|operations?"
+        r"|operating activities)$",
+        "skip",
+        115,
     ),
     (
         "label",
@@ -148,10 +156,11 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
     ),
     (
         "label",
-        r"(?i)^(?:(?:reportable |adjusted )?segment (?:results?|profits?|loss"
+        r"(?i)^(?:results?|(?:reportable |adjusted )?segment (?:results?|profits?|loss"
         r"|operating profit)(?:\s*/\s*\(?loss(?:es)?\)?|\s*\(?/?\(?loss(?:es)?\)?\)?)?"
         r"|(?:adjusted )?operating (?:profit|loss|results?)(?:\s*/?\s*\(loss(?:es)?\))?"
-        r"|(?:profit|loss)(?:\s*/?\s*\(loss(?:es)?\))? from operations?)$",
+        r"|(?:profit|loss)(?:\s*/?\s*\(loss(?:es)?\))? from operations?"
+        r"(?: before (?:changes?|fair value|revaluation)\b.*)?)$",
         "operating_income",
         50,
     ),

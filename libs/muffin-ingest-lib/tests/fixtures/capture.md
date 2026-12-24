@@ -377,6 +377,14 @@ itemised them) and `running` (the lines the whole report repeats, which a few pa
 | `chow_tai_fook_fy2026.json` | a March year end; a note number beside the figures |
 | `pacific_basin_fy2025.json` | one segment; notes in two text columns |
 | `byd_electronic_fy2020.json` | geography only |
+| `sun_hung_kai_fy2026.json` | groups down the rows (Hong Kong, Mainland), folded into their segments |
+| `hang_lung_fy2025.json` | a two-year segment table whose groups are places, and geography from the same rows |
+| `hk_china_gas_fy2025.json` | a column called `Other segments` |
+| `shangri_la_fy2025.json` | a note in millions under a statement in thousands |
+| `wynn_macau_fy2025.json` | the same lines under two headings with one total |
+| `china_comm_services_fy2025.json` | a revenue note on a page that never says segment |
+| `citic_fy2010.json` | an old layout: `Group total`, `Segment profit/(loss)`, note numbers beside the names |
+| `sunac_services_fy2025.json` | the same services `over time` and `at a point in time` |
 
 `hkex/list_20260409.json` is the whole market's answer for 2026-04-09
 (`/search/titleSearchServlet.do`, `t1code=40000&t2code=40100`, `fromDate=toDate=20260409`,
