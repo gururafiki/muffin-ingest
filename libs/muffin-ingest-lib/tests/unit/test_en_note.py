@@ -912,6 +912,20 @@ def test_figures_beside_the_years_columns_are_still_the_years() -> None:
     assert en_note._pair(grid, gross) == (2_786.0, 1_953.0)
 
 
+def test_a_list_down_a_segment_table_may_hold_a_loss() -> None:
+    """Guotai Junan: `Other loss` (17,888) among the lines its five segments share. The list was not
+    known for one, so its lines were served as the segments and the segments not at all."""
+    note = read("guotai_junan_fy2025")
+    assert split(note, "segments", "revenue", "2025-12-31") == {
+        "Wealth Management": 1_854, "Institutional Investor Services": 1_866,
+        "Corporate Finance Services": 740, "Investment Management": 1_770, "Others": -18,
+    }  # fmt: skip
+    assert split(note, "products", "revenue", "2025-12-31") == {
+        "Commission and fee income": 1_527, "Interest income": 2_390,
+        "Net trading and investment income": 2_313, "Other loss": -18,
+    }  # fmt: skip
+
+
 def test_the_group_over_two_years_names_no_column() -> None:
     """Z-Obee: with a name over them its lists were read as one table of segments, and added up to
     nothing."""

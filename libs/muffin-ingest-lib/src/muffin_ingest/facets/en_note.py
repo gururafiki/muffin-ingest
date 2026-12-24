@@ -968,7 +968,6 @@ def _lists_within(
             len(members) > 1
             and total.label == "Total"
             and any(abs(stated - v) <= 0.005 * v for v in revenues)
-            and all((pt.amount(r.cells[0]) or 0) >= 0 for r in members)
             and all(sn.role_of(r.label, vocabulary) is None for r in members)
             and not _of_recognition(block)
         ):
