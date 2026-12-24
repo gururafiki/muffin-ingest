@@ -1333,7 +1333,7 @@ _NEARLY_THE_COMPANY = 0.9
 #: A column stands for the company when the total it states is at least this much of it: Oscar
 #: Health's revenue from contracts is 29 m of 11,701 m, and its split is not the company's.
 _MOST_OF_THE_COMPANY = 0.5
-#: A fallback's split of less than this is a part of the company's revenue (`_is_a_small_part`).
+#: A fallback's split of less than this is a part of the company's revenue (`_splits_the_company`).
 _A_PART_OF_THE_COMPANY = 0.25
 
 
@@ -2018,7 +2018,7 @@ def segment_facts(
         vocabulary.geography,
         extra_facts,
     )
-    if not places_a_split(widened) or _is_a_small_part(widened, xml, concepts):
+    if not _splits_the_company(widened, xml, concepts):
         return facts
     return beside(facts, widened)
 
@@ -2042,14 +2042,20 @@ def _bucket(f: SegmentFact) -> tuple[str, str | None, str | None, str, str, str]
     return (f.axis, f.parent_axis, f.parent_member, f.metric_code, f.period_type, f.period_ending)
 
 
-def _is_a_small_part(
+def _splits_the_company(
     widened: Sequence[SegmentFact], xml: str, concepts: Sequence[ConceptSpec]
 ) -> bool:
-    """Whether every revenue split the fallback placed states less than a quarter of the revenue the
-    filing states for the company: First Citizens' rail lease income by segment is 11% of the bank.
-    Not half: a bank's net revenue is what is left of its revenue after interest, 38% of Nomura's
-    for FY2024. The company's revenue is the largest it states, as in
-    `segment_facts_from`. A filing that states no revenue has nothing to be measured by."""
+    """Whether one of the splits the fallback placed is a split of the company: two lines or more
+    that state something, and together a quarter or more of the revenue the filing states for it.
+
+    ONE LINE IS NOT A SPLIT: Kimco's lease income is one line, `RealEstateRentalOperations`, and a
+    page would show it as 100% of itself. FIRST CITIZENS' RAIL LEASE INCOME by segment is 11% of the
+    bank. Not half: a bank's net revenue is what is left of its revenue after interest, 38% of
+    Nomura's for FY2024. The lines are summed, since a split another metric placed can hold one line
+    of 23 m against a total of 4,923 m (Aegon's insurance revenue by region).
+
+    The company's revenue is the largest it states, as in `segment_facts_from`. A filing that states
+    no revenue has nothing to be measured by."""
     contexts = parse_contexts(xml)
     company: dict[tuple[str, str], float] = {}
     for f in parse_facts(xml, [c for c in concepts if c.metric_code == "revenue"]):
@@ -2058,17 +2064,19 @@ def _is_a_small_part(
             continue
         period = (ctx.start, ctx.end)
         company[period] = max(f.value, company.get(period, f.value))
-    splits = [
-        f
-        for f in widened
-        if f.partition_id > 0 and not f.parent_member and f.metric_code in _ADDS_UP
-    ]
-    return all(
-        f.metric_code == "revenue"
-        and f.reconciled_to is not None
-        and (stated := company.get((f.period_start, f.period_ending))) is not None
-        and f.reconciled_to < stated * _A_PART_OF_THE_COMPANY
-        for f in splits
+    lines: dict[tuple[str, int, str, str | None, str], list[float]] = {}
+    for row in widened:
+        if row.partition_id > 0 and not row.parent_member and row.metric_code in _ADDS_UP:
+            key = (row.axis, row.partition_id, row.metric_code, row.period_start, row.period_ending)
+            lines.setdefault(key, []).extend([row.value] if row.value else [])
+    return any(
+        len(values) >= 2
+        and (
+            metric != "revenue"
+            or (stated := company.get((start or "", end))) is None
+            or sum(values) >= stated * _A_PART_OF_THE_COMPANY
+        )
+        for (_, _, metric, start, end), values in lines.items()
     )
 
 

@@ -914,6 +914,31 @@ def test_a_fallback_split_that_states_a_small_part_of_the_company_is_refused() -
     }
     assert placed(4157, nomura) == nomura
     assert placed(9541, {"country:US": 960, "country:CA": 90}) == {}
+    # Kimco FY2026 Q3 (0001193125-26-437341): one line, and one that states nothing, are no split.
+    assert placed(546, {"country:US": 540}) == {}
+    assert placed(546, {"country:US": 540, "country:CA": 0}) == {}
+
+
+def test_a_fallback_split_is_measured_by_its_lines_not_by_the_total_it_was_given() -> None:
+    # Aegon FY2024 (0001193125-25-037543, EUR m): premiums add up over its regions, and its
+    # insurance revenue, which has two of them, was placed against the whole of 4,923 m.
+    premiums = {"x:AmericasMember": 60, "x:CentralMember": 25, "x:EasternMember": 15}
+    fallback = ConceptSpec("revenue", "InsuranceRevenue", 55)
+    held = ConceptSpec("premiums", "Premiums", 100)
+    vocabulary = Vocabulary(tuple(WITH_GEO), (*CONCEPTS, held), (), 21, (fallback,))
+    document = instance(
+        [
+            year("Premiums", 100),
+            *(year("Premiums", v, {GEO: m}) for m, v in premiums.items()),
+            year(REV, 4923),
+            year("InsuranceRevenue", 4923),
+            year("InsuranceRevenue", 23, {GEO: "x:CentralMember"}),
+            year("InsuranceRevenue", 8, {GEO: "x:EasternMember"}),
+        ]
+    )
+    out = segment_facts(document, vocabulary)
+    assert split([f for f in out if f.metric_code == "revenue"], GEO) == {}
+    assert split([f for f in out if f.metric_code == "premiums"], GEO) == premiums
 
 
 def test_a_metric_whose_split_misses_a_figure_takes_the_company_s_column() -> None:
