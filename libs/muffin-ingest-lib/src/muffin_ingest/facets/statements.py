@@ -27,6 +27,7 @@ import itertools
 import json
 import math
 import re
+from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -174,11 +175,15 @@ def normalise(
     A ROW CARRIES EVERY LINE THE STATEMENT HAS FOR ANY PERIOD, null where no document has a value,
     which is the shape openbb's table produced and the stored rows have.
 
-    A CURRENCY IS WHAT THE PERIOD'S VALUES SAY. They agree in every document measured; when they do
-    not, the most common code wins and the row is counted under `mixed_currency`, because one
-    currency column cannot hold two and a guess would be worse than a count. Yahoo's own spellings
-    are mapped (`price_chart.YAHOO_REPORTING_CURRENCY`) and a code `known_currencies` lacks is
-    withheld, so a row can never carry a code the metrics cannot reference.
+    A CURRENCY IS THE DOCUMENT'S, NOT THE PERIOD'S. When a company changes its reporting currency
+    Yahoo restates every earlier period in the new one and leaves the old label on it: Rentokil's
+    2022 revenue is 4,495 m, its GBP 3,714 m in dollars, labelled GBP; Turkish Airlines' is
+    16,648 m, its TRY 311 bn in dollars, labelled TRY. Read as labelled, 83 companies had a period
+    in the wrong currency (measured 2026-12-24). So a document's figures are in the currency of its
+    newest period (`_stated_in`). Two documents can still differ, from before and after the change:
+    then the most common code wins and the row is counted under `mixed_currency`. Yahoo's own
+    spellings are mapped (`price_chart.YAHOO_REPORTING_CURRENCY`) and a code `known_currencies`
+    lacks is withheld, so a row can never carry a code the metrics cannot reference.
     """
     stats = {
         "documents": 0,
@@ -192,6 +197,7 @@ def normalise(
         "statements": 0,
         "half_years": 0,
         "mixed_currency": 0,
+        "relabelled_points": 0,
         "no_currency": 0,
         "currency_mapped": 0,
         "currency_withheld": 0,
@@ -233,6 +239,7 @@ def normalise(
                 stats["empty_documents"] += 1
                 continue
             fetched = _fetched_at(document)
+            stated_in = _stated_in(series.points)
             for point in series.points:
                 stats["points"] += 1
                 value = point.value
@@ -247,7 +254,8 @@ def normalise(
                     # A point with no value is no evidence against one an older document carried.
                     continue
                 key = (frequency, point.statement, point.as_of)
-                values.setdefault(key, {})[line] = (value, point.currency)
+                stats["relabelled_points"] += int(point.currency not in (None, stated_in))
+                values.setdefault(key, {})[line] = (value, stated_in)
                 stamped[key] = fetched
 
         if not values:
@@ -279,6 +287,17 @@ def normalise(
             )
             stats["statements"] += 1
     return Normalised(rows=out, stats=stats, unknown_keys=unknown)
+
+
+def _stated_in(points: Sequence[yahoo_timeseries.Point]) -> str | None:
+    """The currency a document's figures are in: the label most of its newest labelled period's
+    figures carry."""
+    labelled = [p for p in points if p.currency and p.value is not None]
+    if not labelled:
+        return None
+    newest = max(p.as_of for p in labelled)
+    codes = Counter(str(p.currency) for p in labelled if p.as_of == newest)
+    return min(codes, key=lambda code: (-codes[code], code))
 
 
 def _currency_of(

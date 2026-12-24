@@ -265,6 +265,59 @@ def test_yahoo_s_retired_lira_code_is_read_as_the_lira() -> None:
     assert out.stats["currency_withheld"] == 0
 
 
+def merged(*bodies: bytes) -> bytes:
+    """Several synthetic bodies as one document: each line's points in one list."""
+    lines: dict[str, dict[str, Any]] = {}
+    for body in bodies:
+        for result in json.loads(body)["timeseries"]["result"]:
+            name = result["meta"]["type"][0]
+            lines.setdefault(name, {"meta": result["meta"], name: []})[name] += result[name]
+    return json.dumps({"timeseries": {"result": list(lines.values()), "error": None}}).encode()
+
+
+def test_a_document_is_in_the_currency_of_its_newest_period() -> None:
+    """Rentokil reported in pounds to 2022 and in dollars since. Yahoo restates 2022 in dollars
+    (4,495 m for its GBP 3,714 m) and leaves `GBP` on it."""
+    body = merged(
+        synthetic("annual", {"TotalRevenue": [("2022-12-31", 4495.0)]}, currency="GBP"),
+        synthetic(
+            "annual",
+            {"TotalRevenue": [("2023-12-31", 6385.0)], "NetIncome": [("2023-12-31", 450.0)]},
+            currency="USD",
+        ),
+        # One line of the newest period under another label does not name the document's.
+        synthetic("annual", {"EBIT": [("2023-12-31", 700.0)]}, currency="GBP"),
+    )
+    out = statements.normalise([stored("X", "annual", body=body)])
+    assert {r["period_ending"]: r["currency"] for r in out.rows} == {
+        "2022-12-31": "USD",
+        "2023-12-31": "USD",
+    }
+    assert out.stats["relabelled_points"] == 2
+    assert out.stats["mixed_currency"] == 0
+
+
+def test_a_period_only_an_older_document_carries_keeps_that_document_s_currency() -> None:
+    """Fetched while the company still reported in pounds, its figures ARE pounds."""
+    before = stored(
+        "X",
+        "annual",
+        body=synthetic("annual", {"TotalRevenue": [("2021-12-31", 3000.0)]}, currency="GBP"),
+        fetched="2026-01-01T00:00:00+00:00",
+    )
+    after = stored(
+        "X",
+        "annual",
+        body=synthetic("annual", {"TotalRevenue": [("2022-12-31", 4495.0)]}, currency="USD"),
+        fetched="2026-06-01T00:00:00+00:00",
+    )
+    out = statements.normalise([before, after])
+    assert {r["period_ending"]: r["currency"] for r in out.rows} == {
+        "2021-12-31": "GBP",
+        "2022-12-31": "USD",
+    }
+
+
 def test_a_currency_the_metrics_cannot_reference_is_withheld() -> None:
     """A plain code `market.currency` does not hold is withheld and counted, never written: the
     derivation copies it into `security_metric`, whose currency is a foreign key."""
