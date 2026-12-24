@@ -388,6 +388,12 @@ itemised them) and `running` (the lines the whole report repeats, which a few pa
 | `conch_venture_fy2024.json` | a subtotal inside a list, and a line outside the contracts with customers |
 | `greentown_service_fy2025.json` | a list that reaches the revenue in fewer lines than one that does not |
 | `cd_international_fy2025.json` | a list of revenues under a sentence that says `geographical` |
+| `ke_holdings_fy2025.json` | a bare currency over the columns, the older year first, segments stacked under their names |
+| `bohai_bank_fy2025.json` | a statement short enough for its footer to look like a note's title |
+| `hansoh_fy2024.json` | product lines that each end in `at a point in time` |
+| `shenzhen_international_fy2025.json` | renminbi set left of the line names, for reference |
+| `travelsky_fy2024.json` | the Chinese form: costs under a numeral, bank lines left empty, `Including:` lines |
+| `china_lesso_fy2025.json` | the first row's name wrapped under the column names |
 
 `hkex/list_20260409.json` is the whole market's answer for 2026-04-09
 (`/search/titleSearchServlet.do`, `t1code=40000&t2code=40100`, `fromDate=toDate=20260409`,

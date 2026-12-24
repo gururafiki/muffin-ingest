@@ -698,6 +698,87 @@ def test_a_list_under_a_sentence_that_names_another_kind_is_read() -> None:
     }  # fmt: skip
 
 
+def stated(name: str) -> tuple[en_note.Unit | None, list[tuple[str, float, int]]]:
+    statement = en_note.find_statement(report(name))
+    assert statement is not None
+    return statement.unit, statement.figures
+
+
+def test_a_multiple_stated_over_the_statement_holds_for_a_bare_currency() -> None:
+    """KE Holdings heads its columns `RMB` under `(All amounts in thousands ...)` and prints the
+    older year first, beside a `Note` column. Read as full amounts and as `DECEMBER 31, 2024`, its
+    2022 segments were stored as 2023's, 1,000 times too small."""
+    assert stated("ke_holdings_fy2025") == (
+        en_note.Unit("CNY", 1000.0), [("Revenue", 94_580_205.0, 0), ("Revenue", 93_457_498.0, 1)],
+    )  # fmt: skip
+    assert read("ke_holdings_fy2025").year_end == (2025, 12, 31)
+
+
+def test_every_year_of_a_date_is_read() -> None:
+    assert en_note.dates("DECEMBER 31, 2023, 2024 AND 2025") == [
+        (2023, 12, 31), (2024, 12, 31), (2025, 12, 31),
+    ]  # fmt: skip
+    # A number after a date is no year of it.
+    assert en_note.dates("at 31 December 2025 2042 shares") == [(2025, 12, 31)]
+
+
+def test_segments_stacked_under_their_names_are_read_side_by_side() -> None:
+    assert split(read("ke_holdings_fy2025"), "segments", "revenue", "2025-12-31") == {
+        "Existing home transaction services": 25_020, "New home transaction services": 30_597,
+        "Home renovation and furnishing": 15_426, "Home rental services": 21_900,
+        "Emerging and other services": 1_636,
+    }  # fmt: skip
+    # Only where they come to the company's own revenue.
+    groups: list[str] = []
+    parts = [pt.Grid(["", ""], [pt.Row("Net revenues", [v, v])], [2025, 2024], groups=groups)
+             for v in ("60", "40")]  # fmt: skip
+    page: list[pt.Block] = ["Homes", parts[0], "Rentals", parts[1]]
+    assert len(en_note._side_by_side(page, {100.0}, VOCABULARY.note)) == 2
+    assert en_note._side_by_side(page, {150.0}, VOCABULARY.note) == []
+    assert en_note._side_by_side(page[:2], {60.0}, VOCABULARY.note) == []  # one heading, no split
+
+
+def test_a_statement_s_footer_does_not_make_it_a_note() -> None:
+    """`The accompanying notes to the financial statements form part of ...`, on a bank's short
+    page (Bohai Bank)."""
+    page = "Consolidated income statement\n" + STATEMENT
+    assert (
+        en_note._statement_rank(page + "The accompanying notes to the financial statements\n") == 0
+    )
+    assert en_note._statement_rank(page + "Notes to the financial statements\n") is None
+    assert stated("bohai_bank_fy2025")[1] == [
+        ("TotalIncome", 25_969_603.0, 0), ("TotalIncome", 25_481_589.0, 1),
+    ]  # fmt: skip
+
+
+def test_lines_that_end_in_when_they_are_recognised_still_name_what_is_sold() -> None:
+    assert split(read("hansoh_fy2024"), "segments", "revenue", "2024-12-31") == {
+        "Sales of goods \u2013 at a point in time": 10_688,
+        "Collaboration revenue \u2013 at a point in time": 1_573,
+    }  # fmt: skip
+    assert en_note._only_when(["Goods transferred at a point in time", "Services over time"]) == [
+        "Goods transferred at a point in time", "Services over time",
+    ]  # fmt: skip
+    assert en_note._only_when(["Customer A", "Customer B", "Freight"]) == [
+        "Customer A",
+        "Customer B",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("name", "axis", "year", "expected"),
+    [
+        ("shenzhen_international_fy2025", "segments", 2025, [0, 160, 370, 1_661, 4_059, 10_095]),
+        ("travelsky_fy2024", "products", 2024, [465, 591, 624, 937, 1_888, 4_319]),
+        ("china_lesso_fy2025", "geography", 2025, [2_336, 10_926, 11_054]),
+    ],
+)
+def test_a_split_no_reading_found_before(
+    name: str, axis: str, year: int, expected: list[int]
+) -> None:
+    assert sorted(split(read(name), axis, "revenue", f"{year}-12-31").values()) == expected
+
+
 def test_a_list_goes_on_under_its_subtotal() -> None:
     blocks = pt.by_section(conch_venture())
     lists = [[r.label for r in b.rows] for b in blocks if isinstance(b, pt.Grid)]
