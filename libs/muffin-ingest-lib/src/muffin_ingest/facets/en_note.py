@@ -1401,10 +1401,12 @@ def _headed(
     heading: str,
     vocabulary: sn.NoteVocabulary,
     unnamed: Collection[tuple[tuple[str, ...], ...]] = (),
+    of_revenue: str = REVENUE_NOTE,
 ) -> Iterable[pt.Block]:
     """A page's blocks, each table with no kind named over it under `heading`, and each of
     `unnamed`: the reader found none, though a sentence near the table names one in passing (C&D's
-    `no geographical information is presented`, over its list of revenues)."""
+    `no geographical information is presented`, over its list of revenues). A list of the revenue
+    note's own goes under `of_revenue`."""
     over: list[str] = []
     for block in blocks:
         if isinstance(block, str):
@@ -1421,7 +1423,7 @@ def _headed(
                 or sn.kind_of_headings(named, vocabulary) is None
                 or _printed_rows(pt.to_rows(block)) in unnamed
             ):
-                yield REVENUE_NOTE if titled or timed else heading
+                yield of_revenue if titled or timed else heading
             over = []
         yield block
 
@@ -1705,10 +1707,13 @@ def read(
             break
         if wider and not marked:
             blocks, marked = [], True
+            # The revenue note's list is by nature, unless the note already gave one: Alibaba
+            # Health's four businesses stand beside `Type of goods or services`.
+            by_nature = REVENUE_NOTE if axes.get("product") in short else SEGMENT_NOTE
             for page in [*pages, *more]:
                 kind = SEGMENT_NOTE if page in pages else REVENUE_NOTE
                 page_s = note_blocks(report, [page], year_end[0], totals_first=True)
-                blocks.extend(_headed(page_s, kind, vocabulary, unnamed))
+                blocks.extend(_headed(page_s, kind, vocabulary, unnamed, by_nature))
             pages = [*pages, *more]
         again = _read_blocks(
             blocks, vocabulary, statement, unit, year_end, axis_prefix, axes,

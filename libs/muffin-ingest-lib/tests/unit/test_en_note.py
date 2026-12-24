@@ -1022,6 +1022,19 @@ def test_the_revenue_note_does_not_take_its_kind_from_the_note_before() -> None:
     }  # fmt: skip
 
 
+def test_a_revenue_list_goes_to_the_split_still_missing() -> None:
+    """Alibaba Health lists its revenue by four businesses, then by type of goods or services."""
+    note = read("alibaba_health_fy2021")
+    assert split(note, "segments", "revenue", "2021-03-31") == {
+        "Pharmaceutical direct sales business": 13_216,
+        "Pharmaceutical e-commerce platform business": 1_965,
+        "Medical and healthcare services business": 284, "Digital infrastructure business": 53,
+    }  # fmt: skip
+    assert split(note, "products", "revenue", "2021-03-31") == {
+        "Sale of products": 12_536, "Provision of services": 2_983,
+    }  # fmt: skip
+
+
 def _supplied(*blocks: pt.Block) -> list[str]:
     headed = en_note._headed(blocks, en_note.SEGMENT_NOTE, VOCABULARY.note)
     return [b for b in headed if isinstance(b, str) and b.startswith("Supplied")]
