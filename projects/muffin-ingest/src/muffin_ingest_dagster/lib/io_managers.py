@@ -19,7 +19,9 @@ path costs one wheel.
 from __future__ import annotations
 
 import contextvars
+import os
 from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager, suppress
 from typing import TYPE_CHECKING, Any
 
 import dagster as dg
@@ -44,6 +46,26 @@ Rows = Sequence[Mapping[str, Any]]
 def _local(path: UPath) -> str:
     """A path pyarrow opens: the block volume is a local filesystem."""
     return str(path.path) if hasattr(path, "path") else str(path)
+
+
+@contextmanager
+def _moved_into_place(local: str) -> Iterator[str]:
+    """A name beside `local` to write to, which takes its place once the whole file is written.
+
+    A RUN CAN BE KILLED AT ANY BYTE, and a Parquet file without its footer is unreadable: every
+    later read of the partition raises `Parquet magic bytes not found`, and so does the run meant
+    to collect it again. Merges have written this way since 2026-11-14. A first write went straight
+    to its final name, and on 2026-12-24 two filers' files were left cut off by a memory kill and
+    failed every run that covered them. What a kill leaves now is the stored file, or none, beside
+    a `.writing` file the partition's next write replaces."""
+    temporary = f"{local}.writing"
+    try:
+        yield temporary
+    except BaseException:
+        with suppress(FileNotFoundError):
+            os.remove(temporary)
+        raise
+    os.replace(temporary, local)
 
 
 def _table_of(rows: Rows) -> Any:
@@ -368,19 +390,24 @@ class ParquetIOManager(dg.UPathIOManager):
             #
             # A glob spanning empty and populated partitions therefore needs `union_by_name=true`,
             # which is the honest cost of recording the distinction at all.
-            pq.write_table(
-                pa.table({"collected_nothing": pa.array([], type=pa.bool_())}),
-                _local(path),
-                compression=compression,
-            )
+            with _moved_into_place(_local(path)) as local:
+                pq.write_table(
+                    pa.table({"collected_nothing": pa.array([], type=pa.bool_())}),
+                    local,
+                    compression=compression,
+                )
             return
 
         if group_rows is not None:
             schema = _schema_of(rows, group_rows)
-            with pq.ParquetWriter(_local(path), schema, compression=compression) as writer:
+            with (
+                _moved_into_place(_local(path)) as local,
+                pq.ParquetWriter(local, schema, compression=compression) as writer,
+            ):
                 _write_grouped(writer, rows, schema, group_rows)
             return
-        pq.write_table(_table_of(rows), _local(path), compression=compression)
+        with _moved_into_place(_local(path)) as local:
+            pq.write_table(_table_of(rows), local, compression=compression)
 
     @staticmethod
     def _merge_keys(
@@ -430,8 +457,6 @@ class ParquetIOManager(dg.UPathIOManager):
         read while the new one is written, and a write that dies half-way must leave the stored
         history readable.
         """
-        import os
-
         import pyarrow as pa
         import pyarrow.parquet as pq
 
@@ -460,20 +485,26 @@ class ParquetIOManager(dg.UPathIOManager):
                 return
             if rows:
                 schema = _schema_of(rows, group_rows)
-                with pq.ParquetWriter(local, schema, compression=compression) as writer:
+                with (
+                    _moved_into_place(local) as beside,
+                    pq.ParquetWriter(beside, schema, compression=compression) as writer,
+                ):
                     _write_grouped(writer, rows, schema, group_rows)
             else:
-                pq.write_table(
-                    pa.table({"collected_nothing": pa.array([], type=pa.bool_())}),
-                    local,
-                    compression=compression,
-                )
+                with _moved_into_place(local) as beside:
+                    pq.write_table(
+                        pa.table({"collected_nothing": pa.array([], type=pa.bool_())}),
+                        beside,
+                        compression=compression,
+                    )
             return
 
         schema = pa.unify_schemas([stored.schema_arrow, _schema_of(rows, group_rows)])
         schema = pa.schema(sorted(schema, key=lambda field: field.name))
-        temporary = f"{local}.merging"
-        with pq.ParquetWriter(temporary, schema, compression=compression) as writer:
+        with (
+            _moved_into_place(local) as beside,
+            pq.ParquetWriter(beside, schema, compression=compression) as writer,
+        ):
             for group in range(stored.num_row_groups):
                 table = stored.read_row_group(group)
                 if any(column not in table.column_names for column in merge_on):
@@ -490,7 +521,6 @@ class ParquetIOManager(dg.UPathIOManager):
                 if kept.num_rows:
                     writer.write_table(_conformed(kept, schema), row_group_size=group_rows)
             _write_grouped(writer, rows, schema, group_rows)
-        os.replace(temporary, local)
         self._record({**tally, "rows_total": tally["rows_kept"] + len(rows)})
 
     def _merge_with_stored(
@@ -659,8 +689,6 @@ class ParquetIOManager(dg.UPathIOManager):
         part-way leaves the stored file whole. The caller must hold whatever stops the asset writing
         the same partition meanwhile (its pool).
         """
-        import os
-
         import pyarrow as pa
         import pyarrow.compute as pc
         import pyarrow.parquet as pq
