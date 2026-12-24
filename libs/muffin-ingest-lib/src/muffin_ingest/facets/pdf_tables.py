@@ -325,12 +325,23 @@ def _text(words: Sequence[Word]) -> str:
     return " ".join(w.s for w in words)
 
 
+_NOTE_WORD = re.compile(r"(?i)^\(?notes?\.?$")
+
+
+def _before_note(label: Sequence[Word]) -> Sequence[Word]:
+    at = next((n for n, w in enumerate(label) if n and _NOTE_WORD.match(w.s)), None)
+    return label if at is None else label[:at]
+
+
 def _figures_from(line: Line) -> int | None:
     """Where the line's closing run of figures starts, or None when it is no line of a table: a
     sentence can end in a number, so one figure alone has to stand apart from what precedes it."""
     k = len(line.words)
     while k > 0 and is_figure(line.words[k - 1].s):
         k -= 1
+    # `(Note 8)` closes a label: its number is no figure (Budweiser APAC's non-underlying items).
+    while 0 < k < len(line.words) and _NOTE_WORD.match(line.words[k - 1].s):
+        k += 1
     # A NOTE NUMBER (`5`, `4(a)`) before the figures belongs to the label; the caller drops it.
     figures = line.words[k:]
     if not figures or all(YEAR.match(w.s) for w in figures):
@@ -439,6 +450,10 @@ def _table_end(
     j, last = i, i
     while j < len(lines):
         if starts[j] is not None:
+            # `Annual Report 211` at the foot of the page is no row of the table far above it.
+            far = lines[last].y - lines[j].y > 8 * lines[j].size
+            if far and all(k is None for k in starts[j + 1 :]):
+                break
             last = j
             j += 1
             continue
@@ -515,7 +530,10 @@ def _grid(header: Sequence[Line], data: Sequence[tuple[Line, int | None]]) -> Gr
     else:
         note_right = None
     lefts = [min(w.x0 for w in c) for c in columns]
-    label_right = max((ln.words[k - 1].x1 for ln, k in data if k), default=lefts[0] - 3 * size)
+    # A label's own end, before a `(Note 32)` closing it: that reaches under the first name.
+    label_right = max(
+        (_before_note(ln.words[:k])[-1].x1 for ln, k in data if k), default=lefts[0] - 3 * size
+    )
     bounds = _boundaries(header, rights, lefts, min(label_right, lefts[0] - 1), size)
     rows = _rows(data, rights, note_right, lefts[0], len(columns), size)
     grid = Grid([""] * len(columns), rows, [None] * len(columns))
@@ -661,6 +679,17 @@ def _years_over(line: Line, bounds: Sequence[float]) -> list[int | None] | None:
     for w in over:
         k = max(k for k in range(len(out)) if (w.x0 + w.x1) / 2 >= bounds[k])
         out[k] = int(w.s[:4])
+    # ONE YEAR OVER SEVERAL COLUMNS (Hang Lung's `2025` over leasing, hotels, sales and total): set
+    # in the middle of its group, it is every column's. Over the first of them (`2025`, `Change`)
+    # it is that one's alone.
+    each, uneven = divmod(len(out), len(over))
+    if each > 1 and not uneven:
+        spans = [(bounds[n * each], bounds[(n + 1) * each]) for n in range(len(over))]
+        if all(
+            abs((w.x0 + w.x1) / 2 - (lo + hi) / 2) < 0.2 * (hi - lo)
+            for w, (lo, hi) in zip(over, spans, strict=True)
+        ):
+            return [int(over[k // each].s[:4]) for k in range(len(out))]
     return out
 
 
@@ -750,6 +779,11 @@ def by_year(grid: Grid) -> list[Grid]:
     return out
 
 
+#: Heads the lines of lists each totalled on its own, put together under their grand total: no
+#: table of the page, so a reader takes it only where the lists themselves give nothing.
+ONE_LIST = "Of the lists above, one list"
+
+
 def by_section(grid: Grid) -> list[Block]:
     """A grid of rows by years, cut where one list ends and another begins: at a row of figures with
     no name that adds up the rows above it, and at a row with a name and no figures.
@@ -759,6 +793,7 @@ def by_section(grid: Grid) -> list[Block]:
     out: list[Block] = []
     #: The lists read since the last total: (heading, rows).
     sections: list[tuple[str, list[Row]]] = [("", [])]
+    whole: list[Row] = []
 
     def emit(heading: str, rows: Sequence[Row]) -> None:
         if heading:
@@ -773,13 +808,32 @@ def by_section(grid: Grid) -> list[Block]:
         current = sections[-1][1]
         if not row.label or _TOTAL.match(row.label):
             total = Row("Total", row.cells)
-            if len(current) > 1 and _sums(current, row):
+            if len(current) > 1 and adds_up(current, row):
                 current.append(total)
                 sections.append(("", []))
                 continue
-            # A LIST UNDER SEVERAL HEADINGS with one total: its rows are one list.
+            # A LIST UNDER SEVERAL HEADINGS with one total: its rows are one list. So are the lines
+            # of lists each already totalled, under a grand total (Beijing Capital Airport's
+            # aeronautical and non-aeronautical revenue), read after them.
             every = [r for _, rows in sections for r in rows]
-            if len(every) > 1 and _sums(every, row):
+            lines = [(h, r) for h, rows in sections for r in rows if r.label != "Total"]
+            if len({r.label for _, r in lines}) < len(lines) and all(
+                _TIMING.search(h) for h, _ in lines
+            ):
+                # The same service `over time` and `at a point in time` (Sunac Services) is one.
+                lines = [("", r) for r in _merged([r for _, r in lines])]
+            if len({r.label for _, r in lines}) < len(lines):
+                # `Casino`, `Rooms` ... under `Wynn Palace:` and again under `Wynn Macau:`.
+                lines = [
+                    (h, Row(f"{h.rstrip(': ')} \u2013 {r.label}" if h else r.label, r.cells))
+                    for h, r in lines
+                ]
+            listed = [r for _, r in lines]
+            if 1 < len(listed) < len(every) and adds_up(listed, row):
+                whole = [*listed, total]
+                continue
+            every = listed if len(listed) == len(every) else every
+            if len(every) > 1 and adds_up(every, row):
                 # The heading nearest the first row: `31 December 2025`, then `Types of goods`.
                 first = next(n for n, (_, rows) in enumerate(sections) if rows)
                 emit(
@@ -790,14 +844,32 @@ def by_section(grid: Grid) -> list[Block]:
         current.append(row)
     for heading, rows in sections:
         emit(heading, rows)
+    if whole:
+        emit(ONE_LIST, whole)
     return out
+
+
+_TIMING = re.compile(r"(?i)\bover\s+time\b|\bpoint\s+(?:in|of)\s+time\b")
+
+
+def _merged(rows: Sequence[Row]) -> list[Row]:
+    """The rows with those of one name added up."""
+    out: dict[str, Row] = {}
+    for row in rows:
+        held = out.get(row.label)
+        cells = [
+            f"{(amount(a) or 0) + (amount(b) or 0):,.2f}".removesuffix(".00")
+            for a, b in zip(held.cells, row.cells, strict=True)
+        ] if held else row.cells  # fmt: skip
+        out[row.label] = Row(row.label, list(cells))
+    return list(out.values())
 
 
 #: A row whose name says it adds up the ones above it.
 _TOTAL = re.compile(r"(?i)^(?:(?:sub-?)?total|consolidated|group)\b")
 
 
-def _sums(rows: Sequence[Row], total: Row) -> bool:
+def adds_up(rows: Sequence[Row], total: Row) -> bool:
     checked = 0
     for k, cell in enumerate(total.cells):
         stated = amount(cell)

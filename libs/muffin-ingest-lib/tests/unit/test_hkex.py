@@ -59,6 +59,7 @@ def test_a_day_with_no_report_is_an_empty_list() -> None:
         ("Annual Report 2025/26", "PDF", True),
         ("SUPPLEMENTAL INFORMATION TO THE 2024 ANNUAL REPORT", "PDF", False),
         ("Clarification on the Annual Report 2024", "PDF", False),
+        ("2024 Separate Financial Statements", "PDF", False),  # Prada's parent company alone
         ("Annual Report 2007", "MULTI-FILES", False),
     ],
 )

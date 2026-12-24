@@ -39,6 +39,8 @@ MEMBER_PREFIX = "hkex:"
 #: Titles filed in the annual-report category that are not one: they restate a page or two.
 _NOT_A_REPORT = re.compile(
     r"(?i)supplement|clarif|summary\s+(?:financial\s+)?report|errat|corrigend"
+    # Prada files its parent company's own accounts beside the group's annual report.
+    r"|\bseparate\s+(?:annual|financial)"
 )
 _STAMP = re.compile(r"/(\d{4})/(\d{2})(\d{2})/([^/]+)\.pdf$", re.I)
 
