@@ -1274,7 +1274,7 @@
       },
       "code_version": null,
       "deps": {
-        "hkex_filing": "IdentityPartitionMapping"
+        "hkex_filing": "AllPartitionMapping"
       },
       "execution_type": "MATERIALIZATION",
       "freshness_policy": {

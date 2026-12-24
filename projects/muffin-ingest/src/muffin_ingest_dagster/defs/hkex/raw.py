@@ -105,7 +105,8 @@ REPORT_OUTCOMES = (
 
 @dg.asset(
     partitions_def=hkex_filers,
-    deps=[HKEX_FILING],
+    # EVERY YEAR'S LIST FEEDS EVERY FILER (as EDINET's days do), so the dependency is on them all.
+    deps=[dg.AssetDep(HKEX_FILING, partition_mapping=dg.AllPartitionMapping())],
     backfill_policy=dg.BackfillPolicy.multi_run(HKEX_FILERS_PER_RUN),
     pool="hkex",
     io_manager_key="parquet_io",
