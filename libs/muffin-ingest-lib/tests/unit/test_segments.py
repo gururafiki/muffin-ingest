@@ -1342,6 +1342,55 @@ def test_the_tolerance_is_half_a_percent_inclusive_with_a_floor_of_one() -> None
     assert set(assign_partitions([("A", 6.0), ("B", 5.5)], 10).values()) == {0}
 
 
+def split(members: list[tuple[str, float]], total: float, number: int = 1) -> set[str]:
+    return {code for code, n in assign_partitions(members, total).items() if n == number}
+
+
+def test_a_split_that_adds_up_exactly_wins_over_one_that_comes_close() -> None:
+    """HP FY2018: the US (20,602) is a country of the Americas, and near enough to EMEA to stand in
+    for it. SpaceX Q3 2025: `Product` (430) for `Advertising` (454)."""
+    hp = [("Americas", 25_644.0), ("US", 20_602.0), ("EMEA", 20_470.0), ("APJ", 12_358.0)]
+    assert split([(c, v * 1e6) for c, v in hp], 58_472e6) == {"Americas", "EMEA", "APJ"}
+    spacex = [
+        ("Product", 430.0), ("Launch", 1_000.0), ("Development", 666.0), ("Consumer", 1_986.0),
+        ("Enterprise", 1_111.0), ("Advertising", 454.0), ("Solutions", 359.0), ("Service", 5_146.0),
+    ]  # fmt: skip
+    millions = [(c, v * 1e6) for c, v in spacex]
+    assert split(millions, 5_576e6) == {
+        "Launch", "Development", "Consumer", "Enterprise", "Advertising", "Solutions",
+    }  # fmt: skip
+    assert split(millions, 5_576e6, 2) == {"Product", "Service"}
+
+
+def test_a_line_too_many_is_left_out_of_a_split_that_adds_up_without_it() -> None:
+    """Smithfield: the segments, and `Intersegment sales` (21) within half a percent of them."""
+    lines = [("Packaged", 2_100e6), ("Fresh", 1_700e6), ("Hogs", 538e6), ("Intersegment", 21e6)]
+    assert split(lines, 4_338e6) == {"Packaged", "Fresh", "Hogs"}
+
+
+def test_a_line_that_rounding_explains_stays() -> None:
+    """Three lines in tenths of a million that miss their total by 0.1: the third IS 0.1."""
+    lines = [("A", 120.5e6), ("B", 81.4e6), ("Other", 0.1e6)]
+    assert split(lines, 201.9e6) == {"A", "B", "Other"}
+    # The same figures stated to the unit are not rounded, so the line is not one of them.
+    exact = [("A", 120_500_001.0), ("B", 81_400_001.0), ("Other", 100_000.0)]
+    assert split(exact, 201_900_002.0) == {"A", "B"}
+
+
+def test_a_near_split_of_more_lines_is_not_given_up_for_another_split() -> None:
+    """Alphabet comes near its revenue in five lines, a hedging gain apart; two others that add up
+    to it exactly are another split, numbered after."""
+    lines = [("Search", 224e6), ("YouTube", 40e6), ("Cloud", 58e6), ("Subscriptions", 48e6),
+             ("Network", 31.3e6), ("Domestic", 190e6), ("Foreign", 210e6)]  # fmt: skip
+    assert split(lines, 400e6) == {"Search", "YouTube", "Cloud", "Subscriptions", "Network"}
+    assert split(lines, 400e6, 2) == {"Domestic", "Foreign"}
+    # Nor for one line that is the whole: one line is no split.
+    assert split([("Company", 1_000e6), ("Other", 3e6)], 1_000e6) == {"Company", "Other"}
+    # And more lines than the search takes on stay as they were.
+    many = [(f"M{n}", 100e6) for n in range(20)]
+    assert len(split(many, 2_004e6)) == 20
+
+
 def test_among_equal_splits_the_first_in_document_order_is_partition_one() -> None:
     # {A,B}, {B,C}, {A,D} and {C,D} all sum to 100; the edge's mask order finds {A,B} first.
     out = assign_partitions([("A", 60.0), ("B", 40.0), ("C", 60.0), ("D", 40.0)], 100)

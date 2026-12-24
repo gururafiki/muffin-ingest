@@ -424,7 +424,8 @@ def assign_partitions(
     # The common case by far: one clean split and no subtotals.
     tol = _tolerance(total, fraction)
     sum_all = _add_up(value for _, value in members)
-    if abs(sum_all - total) <= tol:
+    near = tol if len(members) > MAX_MEMBERS else min(tol, TOLERANCE_FLOOR)
+    if abs(sum_all - total) <= near:
         for code, _ in members:
             out[code] = 1
         return out
@@ -459,10 +460,28 @@ def _is_generated(member_code: str) -> bool:
     return _GENERATED.search(member_code) is not None
 
 
+def _rounded_to(members: Sequence[tuple[str, float]], total: float) -> float:
+    """The power of ten every figure is stated to: 1e6 for a table in millions, 1 otherwise."""
+    unit = 1
+    figures = [abs(v) for v in (total, *(v for _, v in members)) if v]
+    while figures and all(v % (unit * 10) == 0 for v in figures):
+        unit *= 10
+    return float(unit)
+
+
 def _max_subset_summing_to(
     members: Sequence[tuple[str, float]], target: float, fraction: float = TOLERANCE_FRACTION
 ) -> list[int] | None:
     """Indices of the largest subset summing to `target`, or None. Bounded by `MAX_MEMBERS`.
+
+    WHERE A SET ADDS UP EXACTLY, ONE THAT ONLY COMES CLOSE GIVES WAY TO IT. Half a percent of a
+    large total is a whole line of it, so the largest set within the tolerance can hold the wrong
+    one of two lines (HP's FY2018 regions took the US's 20,602 for EMEA's 20,470; SpaceX's products
+    took `Product`, 430, for `Advertising`, 454) or one too many (Smithfield's intersegment sales).
+    An exact set of FEWER lines, not all of them in the largest one, is another split of the total
+    (`Product` and `Service`) and never takes its place. And a line is dropped only where rounding
+    cannot explain the difference: three lines in tenths of a million may miss their total by 0.1,
+    and the third may be 0.1.
 
     The edge enumerated every mask from 1 upwards and kept the first with the most members, then the
     fewest generated codes. The sums are built per mask in one pass, `sums[m] = sums[m without its
@@ -480,8 +499,18 @@ def _max_subset_summing_to(
     qualifying = [mask for mask in range(1, 1 << n) if not abs(sums[mask] - target) > tol]
     if not qualifying:
         return None
-    # More members wins; among equals the split a human can read wins; among those, the first found.
-    best = min(qualifying, key=lambda mask: (-mask.bit_count(), generated[mask], mask))
+    exact = {mask for mask in qualifying if abs(sums[mask] - target) <= TOLERANCE_FLOOR}
+
+    # More members wins, then an exact sum; among equals the split a human can read wins; among
+    # those, the first found.
+    def rank(mask: int) -> tuple[int, bool, int, int]:
+        return -mask.bit_count(), mask not in exact, generated[mask], mask
+
+    best = min(qualifying, key=rank)
+    apart = abs(sums[best] - target)
+    if best not in exact and apart > best.bit_count() / 2 * _rounded_to(members, target):
+        within = [mask for mask in exact if mask & best == mask and mask.bit_count() > 1]
+        best = min(within, key=rank, default=best)
     return [i for i in range(n) if best >> i & 1]
 
 
