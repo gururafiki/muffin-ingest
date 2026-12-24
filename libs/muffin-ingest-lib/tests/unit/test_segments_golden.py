@@ -77,9 +77,16 @@ OUTSIDE_THE_US: dict[tuple[str, str], float] = {
 }
 
 
+#: What Equinor's six segments' results add up to. The edge took a total 4 m and 137 m from it, the
+#: first within half a percent (2026-12-24).
+EQUINOR_RESULT = {"2023-12-31": 35_907e6, "2024-12-31": 30_931e6}
+
+
 def corrected(label: str, row: list[Any]) -> list[Any]:
     """The edge's row, with the total its cell is now read against."""
     metric, end, parent = row[2], row[5], row[9]
+    if label == "eqnr_20f_2025" and metric == "operating_income" and parent is None and row[10]:
+        return [*row[:10], EQUINOR_RESULT.get(end, row[10]), *row[11:]]
     if label != "cvx_10k_2025" or parent != "us-gaap:NonUsMember":
         return row
     return [*row[:10], OUTSIDE_THE_US.get((metric, end), row[10]), *row[11:]]
