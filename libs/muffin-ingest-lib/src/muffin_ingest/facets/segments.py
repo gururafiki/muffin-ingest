@@ -1095,6 +1095,12 @@ def segment_facts_from(
                     shared = exact
                 elif served < total * _MOST_OF_THE_COMPANY and _placed_figures(cands, itself) >= 2:
                     shared = itself
+            # ANOTHER METRIC FOLLOWS REVENUE'S COLUMN WHERE THAT NAMES MORE OF ITS FIGURES: CNH's
+            # goodwill is split under older segment names, and its cost of sales shares one of them.
+            elif company_map is not None and (
+                _placed_figures(cands, company_map) > _placed_figures(cands, shared)
+            ):
+                shared = company_map
             split_of[bucket_key] = own_map.get(bucket_key, shared)
 
         def mapped(c: _Candidate, split_of: dict[str, dict[str, int]] = split_of) -> int:
@@ -1327,6 +1333,8 @@ _NEARLY_THE_COMPANY = 0.9
 #: A column stands for the company when the total it states is at least this much of it: Oscar
 #: Health's revenue from contracts is 29 m of 11,701 m, and its split is not the company's.
 _MOST_OF_THE_COMPANY = 0.5
+#: A fallback's split of less than this is a part of the company's revenue (`_is_a_small_part`).
+_A_PART_OF_THE_COMPANY = 0.25
 
 
 def _company_columns(
@@ -2012,8 +2020,16 @@ def segment_facts(
     )
     if not places_a_split(widened) or _is_a_small_part(widened, xml, concepts):
         return facts
-    # THE FALLBACK GIVES REVENUE ITS SPLIT AND MOVES NO OTHER METRIC: Universal Corporation's
-    # long-lived assets are complete in four countries, and followed its revenue's into two.
+    return beside(facts, widened)
+
+
+def beside(facts: Sequence[SegmentFact], widened: Sequence[SegmentFact]) -> list[SegmentFact]:
+    """`widened`, a second reading made to give a filing its split, with every split another metric
+    had in `facts` left as it was.
+
+    Universal Corporation's long-lived assets are complete in four countries, and followed the
+    fallback's revenue into two; Capital One's goodwill is complete in three segments, and followed
+    its computed income into one."""
     split = {_bucket(f) for f in facts if f.partition_id > 0 and f.metric_code not in _ADDS_UP}
     return [
         *(f for f in widened if _bucket(f) not in split),
@@ -2029,9 +2045,10 @@ def _bucket(f: SegmentFact) -> tuple[str, str | None, str | None, str, str, str]
 def _is_a_small_part(
     widened: Sequence[SegmentFact], xml: str, concepts: Sequence[ConceptSpec]
 ) -> bool:
-    """Whether every revenue split the fallback placed states less than half of the revenue the
-    filing states for the company (`_MOST_OF_THE_COMPANY`): First Citizens' rail lease income by
-    segment is 11% of the bank. The company's revenue is the largest it states, as in
+    """Whether every revenue split the fallback placed states less than a quarter of the revenue the
+    filing states for the company: First Citizens' rail lease income by segment is 11% of the bank.
+    Not half: a bank's net revenue is what is left of its revenue after interest, 38% of Nomura's
+    for FY2024. The company's revenue is the largest it states, as in
     `segment_facts_from`. A filing that states no revenue has nothing to be measured by."""
     contexts = parse_contexts(xml)
     company: dict[tuple[str, str], float] = {}
@@ -2050,7 +2067,7 @@ def _is_a_small_part(
         f.metric_code == "revenue"
         and f.reconciled_to is not None
         and (stated := company.get((f.period_start, f.period_ending))) is not None
-        and f.reconciled_to < stated * _MOST_OF_THE_COMPANY
+        and f.reconciled_to < stated * _A_PART_OF_THE_COMPANY
         for f in splits
     )
 

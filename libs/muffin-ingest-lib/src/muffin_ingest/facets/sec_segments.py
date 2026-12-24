@@ -195,7 +195,9 @@ def with_bank_total_income(
     widened = segments.rebuilt_that_adds_up(
         segments.segment_facts(text, vocabulary, sic, extra_facts=built)
     )
-    return (widened, True) if segments.places_a_split(widened) else (list(facts), False)
+    if not segments.places_a_split(widened):
+        return list(facts), False
+    return segments.beside(facts, widened), True
 
 
 def filings(conn: Any, ciks: Sequence[int], named: Sequence[str] = ()) -> dict[int, list[Filing]]:

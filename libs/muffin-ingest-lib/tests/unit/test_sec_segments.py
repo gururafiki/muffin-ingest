@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from muffin_ingest.facets import sec_segments, segments
-from muffin_ingest.facets.segments import SegmentFact, Vocabulary
+from muffin_ingest.facets.segments import ConceptSpec, SegmentFact, Vocabulary
 from muffin_ingest.providers.documents import Document
 from muffin_ingest.providers.sec_edgar import InstanceFetch, SecAnswer
 
@@ -359,9 +359,15 @@ OPS_COLUMN = {"srt:ConsolidationItemsAxis": "us-gaap:OperatingSegmentsMember"}
 BANK = 6021
 
 
-def _bank(lines: dict[str, tuple[float, float]], nii: float, noninterest: float) -> str:
+def _bank(
+    lines: dict[str, tuple[float, float]],
+    nii: float,
+    noninterest: float,
+    also: Sequence[dict[str, Any]] = (),
+) -> str:
     return instance(
         [
+            *also,
             fact(NII, nii, **YEAR),
             fact(NONINTEREST, noninterest, **YEAR),
             # The external column states only one of the two halves, so nothing is built from it.
@@ -390,6 +396,34 @@ def test_a_us_bank_s_segments_are_its_net_interest_and_noninterest_income() -> N
     assert built and placed == {m: a + b for m, (a, b) in TRUIST.items()}
     assert {(f.metric_code, f.reconciled_to, f.computed) for f in facts if f.partition_id == 1} == {
         ("total_income", 20319, True)
+    }
+
+
+def test_a_bank_s_computed_income_leaves_the_splits_it_had() -> None:
+    # Capital One Q3 2011 (0001193125-11-300062): goodwill is complete in three segments, and only
+    # one of them is a line of its income, which has more lines.
+    end = YEAR["end"]
+    goodwill = {"cof:CardMember": 4692, "cof:ConsumerMember": 4583, "cof:CommercialMember": 4318}
+    lines: dict[str, tuple[float, float]] = {
+        "cof:CardMember": (8000, 2600),
+        "cof:ConsumerBankingMember": (4200, 720),
+        "cof:CommercialBankingMember": (1300, 280),
+        "cof:OtherMember": (-200, -66),
+        "cof:ReconciliationMember": (10, 5),
+    }
+    held = [
+        fact("Goodwill", 13593, instant=end),
+        *(fact("Goodwill", v, {BIZ: m}, instant=end) for m, v in goodwill.items()),
+    ]
+    xml = _bank(lines, 13310, 3539, held)
+    concepts = (*CONCEPTS, ConceptSpec("goodwill", "Goodwill", 100))
+    vocabulary = Vocabulary(tuple(AXES), concepts, (), 20)
+    base = segments.segment_facts(xml, vocabulary, BANK)
+    facts, built = sec_segments.with_bank_total_income(xml, vocabulary, BANK, base)
+    placed = {(f.metric_code, f.member_code): f.value for f in facts if f.partition_id == 1}
+    assert built and placed == {
+        **{("total_income", m): a + b for m, (a, b) in lines.items()},
+        **{("goodwill", m): v for m, v in goodwill.items()},
     }
 
 

@@ -892,6 +892,60 @@ def test_the_fallback_gives_revenue_its_split_and_moves_no_other_metric() -> Non
     assert split([f for f in out if f.metric_code == "total_assets"], GEO) == held
 
 
+def test_a_fallback_split_that_states_a_small_part_of_the_company_is_refused() -> None:
+    # Nomura FY2024 (0001193125-26-277134, JPY bn): its regions add up to its revenue net of
+    # interest, 38% of its revenue. First Citizens' rail lease income by segment is 11% of the bank.
+    net = "RevenuesNetOfInterestExpense"
+    vocabulary = Vocabulary(
+        tuple(WITH_GEO), tuple(CONCEPTS), (), 21, (ConceptSpec("revenue", net, 57),)
+    )
+
+    def placed(company: float, regions: dict[str, float]) -> dict[str, float]:
+        rows = [year(net, v, {GEO: m}) for m, v in regions.items()]
+        # The segments' own total, before eliminations, is not the company's revenue.
+        rows.append(year(REV, company * 3, {CI: OPS}))
+        document = instance([year(REV, company), year(net, sum(regions.values())), *rows])
+        return split(segment_facts(document, vocabulary), GEO)
+
+    nomura: dict[str, float] = {
+        "srt:AmericasMember": 453,
+        "srt:EuropeMember": 269,
+        "country:JP": 840,
+    }
+    assert placed(4157, nomura) == nomura
+    assert placed(9541, {"country:US": 960, "country:CA": 90}) == {}
+
+
+def test_a_metric_whose_split_misses_a_figure_takes_the_company_s_column() -> None:
+    # CNH FY2023 (0001628280-25-009007): goodwill is complete under older segment names, and cost
+    # of sales shares only one of them with it. Revenue is newly read, under the names cost uses.
+    older = {
+        "x:AgriculturalEquipment": 3426,
+        "x:ConstructionEquipment": 47,
+        "x:FinancialMember": 141,
+    }
+    lines = {"x:AgricultureMember": 18148, "x:ConstructionMember": 3932, "x:FinancialMember": 2607}
+    cost = {"x:AgricultureMember": 13521, "x:ConstructionMember": 3317, "x:FinancialMember": 0}
+    document = instance(
+        [
+            fact("Goodwill", 3614, instant=YEAR["end"]),
+            *(fact("Goodwill", v, {BIZ: m}, instant=YEAR["end"]) for m, v in older.items()),
+            year(REV, -3, {CI: ELIM}),
+            year(REV, 24687),
+            *(year(REV, v, {CI: OPS, BIZ: m}) for m, v in lines.items()),
+            *(year("CostOfRevenue", v, {BIZ: m}) for m, v in cost.items()),
+        ]
+    )
+    concepts = [
+        *CONCEPTS,
+        ConceptSpec("goodwill", "Goodwill", 100),
+        ConceptSpec("cost_of_revenue", "CostOfRevenue", 100),
+    ]
+    out = segment_facts_from(document, AXES, concepts)
+    for metric, expected in (("goodwill", older), ("revenue", lines), ("cost_of_revenue", cost)):
+        assert split([f for f in out if f.metric_code == metric], BIZ) == expected, metric
+
+
 def test_a_second_concept_s_figure_for_one_line_is_kept_beside_the_first() -> None:
     # Tanger FY2025 (0001628280-26-012252): its one segment's total revenue and its lease income.
     # Revenue has one row a line, so the figure filed second was dropped.
