@@ -87,9 +87,48 @@ def test_the_statement_states_the_revenue_of_both_years_in_its_unit(
     name: str, unit: tuple[str, float], revenue: tuple[float, float]
 ) -> None:
     statement = en_note.find_statement(report(name))
-    assert statement is not None
+    assert statement is not None and statement.unit is not None
     assert (statement.unit.currency, statement.unit.scale) == unit
     assert statement.figures == [("Revenue", revenue[0], 0), ("Revenue", revenue[1], 1)]
+
+
+@pytest.mark.parametrize(
+    ("printed", "unit"),
+    [
+        # Xinyi Glass FY2007-FY2019 says it once over the statement, in words. Read as full
+        # amounts, its split still added up: 16 million for 16 billion (2026-12-24).
+        (
+            "(All amounts in Hong Kong dollar thousands unless otherwise stated)\nNote 2019 2018",
+            ("HKD", 1e3),
+        ),
+        ("All amounts in US dollar millions unless otherwise stated", ("USD", 1e6)),
+        ("(All amounts in Renminbi thousands unless otherwise stated)", ("CNY", 1e3)),
+        ("(Expressed in thousands of Hong Kong dollars)", ("HKD", 1e3)),
+        ("HK$\u2019000 HK$\u2019000", ("HKD", 1e3)),
+        ("(Expressed in Hong Kong dollars)", ("HKD", 1.0)),
+    ],
+)
+def test_a_unit_is_read_in_words_too(printed: str, unit: tuple[str, float]) -> None:
+    assert en_note.unit_in(printed) == en_note.Unit(*unit)
+
+
+def test_a_statement_that_states_no_unit_takes_the_one_most_of_its_notes_state() -> None:
+    notes = ["Revenue RMB HK$'000 HK$'000", "Assets HK$'000", "Outlook RMB million", "RMB", "RMB"]
+    assert en_note._unit_of_the_notes(notes) == en_note.Unit("HKD", 1e3)
+    # A tie says nothing, and a bare currency states no multiple.
+    assert en_note._unit_of_the_notes(notes[1:3]) is None
+    assert en_note._unit_of_the_notes(["RMB", "RMB"]) is None
+
+
+def test_figures_whose_unit_nothing_states_are_printed_and_not_stored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert read("tencent_fy2025").note.facts
+    monkeypatch.setattr(en_note, "unit_in", lambda text: None)
+    found = read("tencent_fy2025")
+    assert found.statement is not None and found.statement.unit is None
+    assert found.note.facts == []
+    assert found.note.printed
 
 
 def test_a_bank_states_its_total_operating_income_not_a_revenue() -> None:
