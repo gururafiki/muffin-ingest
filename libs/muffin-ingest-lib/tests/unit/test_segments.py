@@ -9,6 +9,7 @@ wrong rule each one rules out. The figures are the real ones where the edge's ch
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
@@ -1375,6 +1376,174 @@ def test_a_line_that_rounding_explains_stays() -> None:
     # The same figures stated to the unit are not rounded, so the line is not one of them.
     exact = [("A", 120_500_001.0), ("B", 81_400_001.0), ("Other", 100_000.0)]
     assert split(exact, 201_900_002.0) == {"A", "B"}
+
+
+def _millions(
+    concept: str,
+    axis: str,
+    lines: Mapping[str, float],
+    dims: dict[str, str] | None = None,
+    **kw: Any,
+) -> list[dict[str, Any]]:
+    return [
+        fact(concept, v * 1e6, {axis: f"x:{m}", **(dims or {})}, **kw) for m, v in lines.items()
+    ]
+
+
+def _served(out: list[SegmentFact], metric: str) -> dict[str, tuple[float, float | None]]:
+    """The first split of a metric: each line, and the total it is held to, in millions."""
+    return {
+        f.member_code.split(":")[-1]: (f.value / 1e6, f.reconciled_to and f.reconciled_to / 1e6)
+        for f in parts([f for f in out if f.metric_code == metric], 1)
+    }
+
+
+OTHERS = [
+    ConceptSpec("goodwill", "Goodwill", 100),
+    ConceptSpec("total_assets", "Assets", 100),
+    ConceptSpec("cost_of_revenue", "CostOfRevenue", 100),
+]
+
+
+def test_a_split_is_held_to_the_total_its_lines_add_up_to() -> None:
+    """Commercial Metals, Q3 FY2024: with `CorporateAndOther` the lines are its revenue exactly, and
+    near the total of the three operating segments, which their qualifier offers first. Goodwill
+    names two segments of old, so it places more lines and its split has no place for corporate."""
+    ops = {"srt:ConsolidationItemsAxis": "us-gaap:OperatingSegmentsMember"}
+    steel = {"NorthAmerica": 1_671.358, "Europe": 208.806, "Emerging": 188.593}
+    goodwill = {"Recycling": 0.0, "Mills": 0.0, "NorthAmerica": 117.373, "Europe": 4.115}
+    out = segment_facts_from(
+        instance(
+            [
+                fact("Goodwill", 383.9e6, instant=Q_END),
+                *_millions("Goodwill", BIZ, goodwill | {"Emerging": 262.412}, instant=Q_END),
+                fact(REV, 2_078.485e6),
+                fact(REV, 2_068.757e6, ops),
+                *_millions(REV, BIZ, steel | {"CorporateAndOther": 9.728}, ops),
+            ]
+        ),
+        AXES,
+        [*CONCEPTS, *OTHERS],
+    )
+    served = _served(out, "revenue")
+    assert set(served) == {"NorthAmerica", "Europe", "Emerging", "CorporateAndOther"}
+    assert {total for _, total in served.values()} == {2_078.485}
+
+
+def test_the_other_metrics_keep_a_line_revenue_adds_up_without() -> None:
+    """Qualcomm, Q4 FY2012: revenue is exact without the 20 m of `MaterialReconcilingItems`, which
+    are 39,118 m of its 43,012 m of assets."""
+    revenue = {"QCT": 12_141, "QTL": 6_327, "QWI": 633, "Other": 24, "Elimination": -4}
+    assets = {"QCT": 2_278, "QTL": 63, "QSI": 1_424, "QWI": 129, "Reconciling": 39_118}
+    out = segment_facts_from(
+        instance(
+            [
+                fact(REV, 19_121e6),
+                *_millions(REV, BIZ, revenue | {"Reconciling": 20}),
+                fact("Assets", 43_012e6, instant=Q_END),
+                *_millions("Assets", BIZ, assets, instant=Q_END),
+            ]
+        ),
+        AXES,
+        [*CONCEPTS, *OTHERS],
+    )
+    assert set(_served(out, "revenue")) == set(revenue)
+    assert {"QCT", "QTL", "QWI", "Reconciling"} <= set(_served(out, "total_assets"))
+
+
+def test_a_metric_with_no_total_takes_a_line_swapped_and_keeps_one_left_out() -> None:
+    """HP's regions: where an exact sum puts EMEA in the US's place, everything else said of them
+    follows, for the US is a country of the Americas there too. The results are ours."""
+    hp = {"Americas": 25_644, "US": 20_602, "EMEA": 20_470, "APJ": 12_358}
+    results = {"Americas": 900, "US": 700, "EMEA": 500, "APJ": 300}
+    out = segment_facts_from(
+        instance(
+            [
+                fact(REV, 58_472e6),
+                *_millions(REV, BIZ, hp),
+                *_millions("OperatingIncomeLoss", BIZ, results),
+            ]
+        ),
+        AXES,
+        CONCEPTS,
+    )
+    assert set(_served(out, "operating_income")) == {"Americas", "EMEA", "APJ"}
+    # Smithfield's, with a result for the sales its segments make to each other.
+    segments_ = {"Packaged": 2_100, "Fresh": 1_700, "Hogs": 538, "Intersegment": 21}
+    out = segment_facts_from(
+        instance(
+            [
+                fact(REV, 4_338e6),
+                *_millions(REV, BIZ, segments_),
+                *_millions("OperatingIncomeLoss", BIZ, dict.fromkeys(segments_, 7)),
+            ]
+        ),
+        AXES,
+        CONCEPTS,
+    )
+    assert set(_served(out, "revenue")) == {"Packaged", "Fresh", "Hogs"}
+    assert set(_served(out, "operating_income")) == set(segments_)
+
+
+def test_a_metric_an_exact_split_would_break_up_keeps_its_own() -> None:
+    """Tesla, 2025: `Services and other` (12,530 m) had given way to a second count of its energy
+    sales, a quarter of a percent off. Its cost has one line for energy, and adds up."""
+    revenue = {
+        "AutomotiveSales": 65_821, "RegulatoryCredits": 1_993, "Leasing": 1_712,
+        "Automotive": 69_526, "Energy": 12_771, "ServicesAndOther": 12_530,
+        "EnergySales": 12_270, "SalesAndServices": 92_614, "EnergyLeasing": 501,
+    }  # fmt: skip
+    cost = {
+        "AutomotiveSales": 56_267, "Leasing": 898, "Automotive": 57_165, "Energy": 8_969,
+        "ServicesAndOther": 11_599,
+    }  # fmt: skip
+    out = segment_facts_from(
+        instance(
+            [
+                fact(REV, 94_827e6, **YEAR),
+                *_millions(REV, PROD, revenue, None, **YEAR),
+                fact("CostOfRevenue", 77_733e6, **YEAR),
+                *_millions("CostOfRevenue", PROD, cost, None, **YEAR),
+            ]
+        ),
+        AXES,
+        [*CONCEPTS, *OTHERS],
+    )
+    assert set(_served(out, "revenue")) == {
+        "AutomotiveSales", "RegulatoryCredits", "Leasing", "EnergySales", "EnergyLeasing",
+        "ServicesAndOther",
+    }  # fmt: skip
+    assert set(_served(out, "cost_of_revenue")) == {
+        "AutomotiveSales", "Leasing", "Energy", "ServicesAndOther",
+    }  # fmt: skip
+
+
+def test_a_metric_follows_revenue_s_split_where_exactness_did_not_decide_it() -> None:
+    """Apple states its cost of sales by product and service, and its revenue by product line. Its
+    cost adds up too, and stays with revenue's split all the same: only a split that changed because
+    another adds up exactly gives way."""
+    revenue = {
+        "iPhone": 209,
+        "Mac": 33,
+        "iPad": 28,
+        "Wearables": 35,
+        "Product": 305,
+        "Service": 109,
+    }
+    out = segment_facts_from(
+        instance(
+            [
+                fact(REV, 414e6),
+                *_millions(REV, PROD, revenue),
+                fact("CostOfRevenue", 221e6),
+                *_millions("CostOfRevenue", PROD, {"Product": 194, "Service": 27}),
+            ]
+        ),
+        AXES,
+        [*CONCEPTS, *OTHERS],
+    )
+    assert set(_served(out, "revenue")) == {"iPhone", "Mac", "iPad", "Wearables", "Service"}
+    assert set(_served(out, "cost_of_revenue")) == {"Service"}
 
 
 def test_a_near_split_of_more_lines_is_not_given_up_for_another_split() -> None:
