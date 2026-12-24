@@ -962,7 +962,8 @@ def _lists_within(
         if isinstance(block, str):
             heading = block
             continue
-        *members, total = block.rows
+        # A subtotal part of the way is no line of it (XD's `Subtotal` of its two kinds of game).
+        *members, total = [r for r in block.rows if sn.role_of(r.label, vocabulary) != "subtotal"]
         stated = pt.amount(total.cells[0]) or 0
         if (
             len(members) > 1
@@ -1473,7 +1474,11 @@ _WHEN = re.compile(
     r"|point\s+in\s+time|over\s+time|at|a|an|the|of|from|with|in|and|or|on|by|for|within|scope"
     r"|hkfrs|ifrs|basis)\b|[^a-z]+"
 )
-_HOW = re.compile(r"(?i)\b(?:point\s+in\s+time|over\s+time)\b|^customer\s+[a-z]\b")
+#: `Recognised under IFRS 15` and `under IFRS 16` are IMAX China's columns beside its segments.
+_HOW = re.compile(
+    r"(?i)\b(?:point\s+in\s+time|over\s+time)\b|^customer\s+[a-z]\b"
+    r"|\b(?:HK)?(?:IFRS|IAS|FRS|AS)s?\s*\d+\b"
+)
 #: Lines of a balance sheet: a list of them is no split of a revenue, whatever it adds up to.
 _BALANCE = re.compile(
     r"(?i)^(?:inventories|property,\s+plant|right-of-use|goodwill|trade\s+(?:and\s+other\s+)?"

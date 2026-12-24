@@ -926,6 +926,21 @@ def test_a_list_down_a_segment_table_may_hold_a_loss() -> None:
     }  # fmt: skip
 
 
+def test_a_subtotal_is_no_line_of_the_list_it_stands_in() -> None:
+    """XD sets a `Subtotal` of its two kinds of game among the four lines of its revenue."""
+    assert split(read("xd_fy2019"), "products", "revenue", "2019-12-31") == {
+        "Online Games (free-to-play)": 2_320, "Premium Games (pay-to-play)": 56,
+        "Information service revenue": 459, "Others": 4,
+    }  # fmt: skip
+
+
+def test_the_standards_revenue_is_recognised_under_are_no_segments() -> None:
+    """IMAX China: `Recognised under IFRS 15` and `under IFRS 16` reach its revenue in two lines."""
+    assert split(read("imax_china_fy2025"), "segments", "revenue", "2025-12-31") == {
+        "Content Solutions": 34, "Technology Products and Services": 67, "All Other": 2,
+    }  # fmt: skip
+
+
 def test_the_group_over_two_years_names_no_column() -> None:
     """Z-Obee: with a name over them its lists were read as one table of segments, and added up to
     nothing."""
