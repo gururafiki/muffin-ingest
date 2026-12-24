@@ -385,6 +385,9 @@ itemised them) and `running` (the lines the whole report repeats, which a few pa
 | `china_comm_services_fy2025.json` | a revenue note on a page that never says segment |
 | `citic_fy2010.json` | an old layout: `Group total`, `Segment profit/(loss)`, note numbers beside the names |
 | `sunac_services_fy2025.json` | the same services `over time` and `at a point in time` |
+| `conch_venture_fy2024.json` | a subtotal inside a list, and a line outside the contracts with customers |
+| `greentown_service_fy2025.json` | a list that reaches the revenue in fewer lines than one that does not |
+| `cd_international_fy2025.json` | a list of revenues under a sentence that says `geographical` |
 
 `hkex/list_20260409.json` is the whole market's answer for 2026-04-09
 (`/search/titleSearchServlet.do`, `t1code=40000&t2code=40100`, `fromDate=toDate=20260409`,

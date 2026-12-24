@@ -29,6 +29,8 @@ import pytest
 
 from muffin_ingest.facets import cn_child, en_note
 from muffin_ingest.facets import pdf_tables as pt
+from muffin_ingest.facets import segment_note as sn
+from muffin_ingest.facets.segments import SegmentFact
 
 from . import hkex_note_rules as rules
 
@@ -663,6 +665,78 @@ def test_a_label_wrapped_under_the_column_names_does_not_part_them_from_the_figu
     grids = [b for b in pt.page_blocks(table) if isinstance(b, pt.Grid)]
     assert [g.names for g in grids] == [["Southern China", "Outside China"]]
     assert grids[0].rows[-1].cells == ["31", "7"]
+
+
+def conch_venture() -> pt.Grid:
+    """Its products: a subtotal within the contracts with customers, and one line outside them."""
+    return pt.Grid(
+        ["", ""],
+        [pt.Row("By major products", []), pt.Row("Waste solutions", []),
+         pt.Row("Construction", ["975", "2,693"]), pt.Row("Operation", ["3,689", "3,239"]),
+         pt.Row("Subtotal", ["4,664", "5,932"]), pt.Row("Port logistics", ["182", "209"]),
+         pt.Row("Total revenue from contracts", ["4,846", "6,141"]),
+         pt.Row("Finance income", ["214", "224"]), pt.Row("Total revenue", ["5,060", "6,365"])],
+        [2025, 2024],
+    )  # fmt: skip
+
+
+def test_a_split_that_stops_short_gives_way_to_one_of_as_many_lines_that_does_not() -> None:
+    """Conch Venture's seven products come to its revenue, and the six before finance income do not.
+    Greentown Service's three services stop at its contracts with customers too, but the list that
+    reaches its revenue has two lines, one of them the three together."""
+    conch = split(read("conch_venture_fy2024"), "products", "revenue", "2024-12-31")
+    assert sorted(conch.values()) == [102, 182, 214, 290, 818, 975, 3_689]
+    assert split(read("greentown_service_fy2025"), "products", "revenue", "2025-12-31") == {
+        "Property services": 13_644, "Community living services": 2_715,
+        "Consulting services": 2_764,
+    }  # fmt: skip
+
+
+def test_a_list_under_a_sentence_that_names_another_kind_is_read() -> None:
+    assert split(read("cd_international_fy2025"), "segments", "revenue", "2025-12-31") == {
+        "Property development": 132_362, "Property management and other services": 4_427,
+    }  # fmt: skip
+
+
+def test_a_list_goes_on_under_its_subtotal() -> None:
+    blocks = pt.by_section(conch_venture())
+    lists = [[r.label for r in b.rows] for b in blocks if isinstance(b, pt.Grid)]
+    contracts = ["Construction", "Operation", "Subtotal", "Port logistics", "Total"]
+    assert contracts in lists
+    assert lists[-1] == ["Construction", "Operation", "Port logistics", "Finance income", "Total"]
+
+
+def test_the_list_that_reaches_the_revenue_stands_for_its_parts() -> None:
+    """Read first, the contracts with customers take the split and leave finance income out."""
+    blocks = pt.by_section(conch_venture())
+    whole = blocks[blocks.index(pt.ONE_LIST) + 1]
+    grids = [
+        b for b in en_note._read_as(blocks, 2025, {5_060.0}, VOCABULARY.note, folded=True)[0]
+        if isinstance(b, pt.Grid)
+    ]  # fmt: skip
+    assert grids == [whole]
+    # Where it adds up to something else, its parts are read as they are printed.
+    others = en_note._read_as(blocks, 2025, {9_999.0}, VOCABULARY.note, folded=True)[0]
+    assert len([b for b in others if isinstance(b, pt.Grid)]) > 1
+
+
+def note_of(*facts: tuple[str, float, float, int]) -> sn.NoteRead:
+    """(member, value, the total its split adds up to, the partition), of the year 2025."""
+    return sn.NoteRead(
+        facts=[
+            SegmentFact("hkex:products", f"hkex:{m}", "revenue", "annual", "2025-01-01",
+                        "2025-12-31", v, "CNY", None, None, t, p)
+            for m, v, t, p in facts
+        ]
+    )  # fmt: skip
+
+
+def test_the_lines_of_a_split_are_counted_where_it_reaches_the_revenue() -> None:
+    part = note_of(("A", 60, 90, 1), ("B", 30, 90, 1), ("C", 0, 90, 1), ("D", 10, 0, 0))
+    assert en_note._lines(part, "hkex:products") == 2
+    assert en_note._lines(part, "hkex:products", {100.0}) == 0
+    assert en_note._lines(part, "hkex:products", {90.0}) == 2
+    assert en_note._lines(part, "hkex:segments") == 0
 
 
 def test_a_table_the_reader_found_no_kind_for_is_given_one() -> None:

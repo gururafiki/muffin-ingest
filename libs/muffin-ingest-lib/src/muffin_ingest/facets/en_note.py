@@ -746,6 +746,11 @@ def _total_column(grid: pt.Grid) -> int | None:
     )  # fmt: skip
 
 
+def _states(grid: pt.Grid, revenues: Collection[float]) -> bool:
+    """Whether the last row, the list's total, prints one of the company's revenues."""
+    return any(pt.amount(c) in revenues for c in grid.rows[-1].cells)
+
+
 def _read_as(
     blocks: Sequence[pt.Block],
     latest: int,
@@ -772,6 +777,10 @@ def _read_as(
         if block == pt.ONE_LIST or (n and blocks[n - 1] == pt.ONE_LIST):
             if folded:
                 after.append(DOWN_THE_ROWS if isinstance(block, str) else block)
+                if isinstance(block, pt.Grid) and _states(block, revenues):
+                    # It reaches the company's revenue, and the lists of its own table only parts
+                    # of it (Conch Venture's contracts with customers, without finance income).
+                    out = [b for b in out if isinstance(b, str) or b.groups is not block.groups]
             continue
         if isinstance(block, str):
             over = [*over[-5:], block]
@@ -1242,6 +1251,21 @@ def _places_a_split(note: sn.NoteRead, axis: str) -> bool:
     return any(f.axis == axis and f.partition_id and f.metric_code in _LEARNT for f in note.facts)
 
 
+def _lines(note: sn.NoteRead, axis: str, totals: Collection[float] | None = None) -> int:
+    """How many lines with a figure the axis's newest split has, or 0 where it has none or (given
+    `totals`) adds up to none of them."""
+    split = [
+        f for f in note.facts
+        if f.axis == axis and f.partition_id and f.metric_code in _LEARNT and f.value
+    ]  # fmt: skip
+    newest = max((f.period_ending for f in split), default=None)
+    return sum(
+        f.period_ending == newest
+        and (totals is None or any(abs((f.reconciled_to or 0.0) - t) <= 5e-4 * t for t in totals))
+        for f in split
+    )
+
+
 def _read_blocks(
     blocks: Sequence[pt.Block],
     vocabulary: sn.NoteVocabulary,
@@ -1296,12 +1320,16 @@ def read(
     note = _read_blocks(blocks, vocabulary, statement, unit, year_end, axis_prefix, axes)
     # A KIND OF SPLIT STILL MISSING IS LOOKED FOR AGAIN, less and less as the note prints it: with
     # its groups folded, then on every page that prints the revenue and in the unit each table
-    # states. What a reading placed is never read again, so an attempt can only add.
+    # states. A split a reading placed stands, unless it stops at a part of the revenue and a later
+    # one reaches the whole in as many lines (Sinopec Oilfield Service's before a disposal). So an
+    # attempt can only add.
     marked = False
+    scale = unit.scale if unit is not None else 1.0
+    revenue = {v * scale for _, v, _ in statement.figures}
     unnamed = {_printed_rows(t.rows) for t in note.printed if t.outcome == "no_kind"}
     for folded, wider in ((True, False), (False, True), (True, True)):
-        unread = [axis for axis in axes.values() if not _places_a_split(note, axis)]
-        if not unread:
+        short = [axis for axis in axes.values() if not _lines(note, axis, revenue)]
+        if not short:
             break
         if wider and not marked:
             blocks, marked = [], True
@@ -1314,7 +1342,15 @@ def read(
             blocks, vocabulary, statement, unit, year_end, axis_prefix, axes,
             folded=folded, own_units=wider,
         )  # fmt: skip
-        found = {axis for axis in unread if _places_a_split(again, axis)}
+        found = {
+            axis
+            for axis in short
+            if (
+                _places_a_split(again, axis)
+                if not _places_a_split(note, axis)
+                else _lines(again, axis, revenue) >= max(1, _lines(note, axis))
+            )
+        }
         if found:
             note.facts = [f for f in note.facts if f.axis not in found] + [
                 f for f in again.facts if f.axis in found

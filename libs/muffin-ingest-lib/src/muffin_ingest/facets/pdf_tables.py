@@ -815,7 +815,11 @@ def by_section(grid: Grid) -> list[Block]:
         current = sections[-1][1]
         if not row.label or _TOTAL.match(row.label):
             total = Row("Total", row.cells)
-            if len(current) > 1 and adds_up(current, row):
+            lines_above = [r for r in current if not _SUBTOTAL.match(r.label)]
+            if _SUBTOTAL.match(row.label) and len(lines_above) > 1:
+                current.append(row)  # the list goes on under it (Conch Venture's)
+                continue
+            if len(lines_above) > 1 and adds_up(lines_above, row):
                 current.append(total)
                 sections.append(("", []))
                 continue
@@ -831,7 +835,12 @@ def by_section(grid: Grid) -> list[Block]:
             # of lists each already totalled, under a grand total (Beijing Capital Airport's
             # aeronautical and non-aeronautical revenue), read after them.
             every = [r for _, rows in sections for r in rows]
-            lines = [(h, r) for h, rows in sections for r in rows if r.label != "Total"]
+            lines = [
+                (h, r)
+                for h, rows in sections
+                for r in rows
+                if r.label != "Total" and not _SUBTOTAL.match(r.label)
+            ]
             if len({r.label for _, r in lines}) < len(lines) and all(
                 _TIMING.search(h) for h, _ in lines
             ):
@@ -873,6 +882,7 @@ def by_section(grid: Grid) -> list[Block]:
     return out
 
 
+_SUBTOTAL = re.compile(r"(?i)^sub[- ]?total\b")
 _INCLUDING = re.compile(r"(?i)^(?:including|incl\.|of which)\b")
 _TIMING = re.compile(r"(?i)\bover\s+time\b|\bpoint\s+(?:in|of)\s+time\b")
 
