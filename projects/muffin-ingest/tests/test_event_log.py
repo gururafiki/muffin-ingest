@@ -222,9 +222,9 @@ def test_a_partition_that_lost_its_newest_event_fails_the_run() -> None:
         event_log._refuse_a_lost_partition(key, MATERIALIZED, {"a": 5}, {"a": 4})
 
 
-def test_only_the_schedule_deletes_and_it_ships_stopped() -> None:
+def test_only_the_schedule_deletes_and_it_runs() -> None:
     schedule = event_log.dagster_event_log_schedule
-    assert schedule.default_status is dg.DefaultScheduleStatus.STOPPED
+    assert schedule.default_status is dg.DefaultScheduleStatus.RUNNING
     assert event_log.EventLogRun().dry_run is True
     with dg.build_schedule_context() as context:
         requests = schedule.evaluate_tick(context).run_requests or []

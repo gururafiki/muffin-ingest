@@ -3674,7 +3674,7 @@
     },
     "dagster_event_log_daily": {
       "cron_schedule": "40 4 * * *",
-      "default_status": "STOPPED",
+      "default_status": "RUNNING",
       "execution_timezone": "UTC",
       "job": "__anonymous_asset_job_dagster_event_log_daily"
     },

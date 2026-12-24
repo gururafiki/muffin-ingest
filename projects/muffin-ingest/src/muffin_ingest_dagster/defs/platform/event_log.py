@@ -210,8 +210,8 @@ def _refuse_a_lost_partition(
     if lost:
         raise RuntimeError(
             f"pruning took the newest {kind.value} of {len(lost)} partition(s) of "
-            f"{key.to_user_string()}, e.g. {lost[:3]}: stop the schedule. No backup holds these; "
-            "report the partitions as materialized again, or re-run them"
+            f"{key.to_user_string()}, e.g. {lost[:3]}: stop the schedule. Last night's dump of "
+            "the dagster database holds them; or report the partitions as materialized again"
         )
 
 
@@ -237,15 +237,15 @@ def dagster_event_log(
     return dg.MaterializeResult(metadata=result)
 
 
-#: CLEAR OF THE PRICE NIGHT AND OF THE 03:00 DUMP, which loads the same Postgres. STOPPED until the
-#: first pass has been run by hand and the count agreed: no backup holds what this deletes (the
-#: nightly dump covers the `postgres` database, not Dagster's), so nothing here can be undone.
+#: CLEAR OF THE PRICE NIGHT, AND AFTER THE 03:00 DUMP, which loads the same Postgres and since
+#: 2026-12-23 holds Dagster's database too: whatever a visit deletes is in the dump taken before it.
+#: Running since the first pass was made by hand and its counts agreed (2026-12-24).
 dagster_event_log_schedule = dg.ScheduleDefinition(
     name="dagster_event_log_daily",
     target=[dagster_event_log],
     cron_schedule="40 4 * * *",
     execution_timezone="UTC",
     run_config={"ops": {"dagster_event_log": {"config": {"dry_run": False}}}},
-    default_status=dg.DefaultScheduleStatus.STOPPED,
+    default_status=dg.DefaultScheduleStatus.RUNNING,
     tags=EVENT_LOG_RUN,
 )
