@@ -1,8 +1,8 @@
 """Hong Kong's segment lane: its jobs, schedules and sensors.
 
-THE DUE SENSOR AND THE DAILY LIST SHIP STOPPED: the lane is driven live on a tiny subset first. The
-sensor then drains the history by itself in bounded waves, as EDINET's does (`plan_wave`).
-The registry and `new_hkex_filers` run: they ask HKEXnews nothing.
+ALL OF IT RUNS since 2026-12-24. The tiny subset read first (Tencent, CITIC and Xinyi Glass, every
+report since 2007), then the history was fetched by an operator's backfill of stage 1 alone, on the
+`hkex` pool. The due sensor asks for what is left in bounded waves, as EDINET's does (`plan_wave`).
 """
 
 from collections.abc import Mapping, Sequence
@@ -80,7 +80,7 @@ def hkex_registry(context: dg.ScheduleEvaluationContext) -> dg.RunRequest:
     job=hkex_lists_job,
     cron_schedule="10 15 * * 1-5",
     execution_timezone="UTC",
-    default_status=dg.DefaultScheduleStatus.STOPPED,
+    default_status=dg.DefaultScheduleStatus.RUNNING,
     description="This year's annual reports, weekdays 15:10 UTC (23:10 in Hong Kong).",
 )
 def hkex_report_list_daily(context: dg.ScheduleEvaluationContext) -> list[dg.RunRequest]:
@@ -165,7 +165,7 @@ def plan_wave(
 @dg.sensor(
     job=hkex_segments_job,
     minimum_interval_seconds=1800,
-    default_status=dg.DefaultSensorStatus.STOPPED,
+    default_status=dg.DefaultSensorStatus.RUNNING,
     description="HKEX filers with an annual report not read at the current parser version.",
 )
 def hkex_reports_due(
