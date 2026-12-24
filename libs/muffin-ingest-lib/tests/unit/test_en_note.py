@@ -591,6 +591,80 @@ def test_a_page_discussing_the_statement_ranks_after_it() -> None:
     assert en_note._statement_rank(discussed + title + STATEMENT) == 1
 
 
+#: How a mainland company's statement opens: its costs under a numeral, its profit on the next page,
+#: and a bank's lines printed empty (TravelSky FY2025).
+CHINESE_FORM = """For the year ended December 31, 2025
+Items Notes Year 2025 Year 2024
+I. Total operating income 8,765,840,085.25 8,823,023,320.85
+Including: Operating income 5.43 8,765,840,085.25 8,823,023,320.85
+Interest income
+Earned premium
+Fees and commission income
+II. Total operating costs 6,333,077,981.40 6,453,463,540.66
+Including: Operating costs 5.43 4,306,843,626.08 4,309,889,220.28
+Taxes and surcharges 111,111,111.11 101,101,101.10
+"""
+
+
+def test_a_statement_whose_profit_is_on_the_next_page_is_the_group_s() -> None:
+    """The parent company's was read instead: its costs are named without `Total`, so it looked
+    like a statement and the group's did not, and TravelSky's revenue was 6.9 bn, not 8.8 bn."""
+    assert en_note._statement_rank("CONSOLIDATED STATEMENT OF PROFIT OR LOSS\n" + CHINESE_FORM) == 0
+
+
+def test_a_bank_s_statement_prints_figures_beside_its_lines() -> None:
+    assert not en_note._is_a_bank_s(CHINESE_FORM)
+    assert en_note._is_a_bank_s("Interest income 5 120 110\nFee and commission income 6 30 28\n")
+    # A line's figures can come on the next one.
+    assert en_note._is_a_bank_s("Interest income\n120 110\nCommission and fee income\n(30) (28)\n")
+    assert not en_note._is_a_bank_s("Interest income 5 120 110\nFee and commission income\nTax 3\n")
+
+
+def test_the_group_s_currency_is_the_one_most_lines_are_printed_in() -> None:
+    """Shenzhen International sets renminbi left of its line names, for reference: they are read
+    as part of the names, and one stray figure made renminbi the group's own."""
+    grid = pt.Grid(
+        ["RMB\u2019000", "NOTES", "HKD\u2019000", "HKD\u2019000"],
+        [pt.Row("15,000,125 Revenue", ["", "29", "16,345,347", "15,570,615"]),
+         pt.Row("3,154,195 Gross profit", ["", "", "3,437,066", "3,557,957"]),
+         pt.Row("", ["2,701,881", "", "2,944,188", "3,687,004"])],
+        [2025, None, 2025, 2024],
+    )  # fmt: skip
+    assert en_note._reported(grid) == [1, 2, 3]
+    assert en_note._statement_figures([grid]) == [
+        ("Revenue", 16_345_347.0, 0), ("Revenue", 15_570_615.0, 1),
+    ]  # fmt: skip
+    # As full as each other, the first printed is the group's (Cathay).
+    both = pt.Grid(["HK$M", "US$M"], [pt.Row("Revenue", ["78", "10"])], [2025, 2025])
+    assert en_note._reported(both) == [0]
+
+
+def test_a_year_may_be_written_year_2025() -> None:
+    header = line(100, ("Year", 200, 220), ("2025", 222, 242), ("FY", 280, 292), ("2024", 294, 314))
+    bounds = [180.0, 260.0, 330.0]
+    assert pt._years_over(header, bounds) == [2025, 2024]
+    named = line(
+        100, ("Year", 200, 220), ("Total", 222, 242), ("Year", 280, 292), ("2024", 294, 314)
+    )
+    assert pt._years_over(named, bounds) is None
+
+
+def test_what_a_line_includes_is_a_list_of_its_own() -> None:
+    """TravelSky lists parts of `Other income` after it: counted again, nothing added up."""
+    grid = pt.Grid(
+        ["", ""],
+        [pt.Row("Aviation services", ["70", "66"]), pt.Row("Other income", ["30", "28"]),
+         pt.Row("Including: Payment business", ["12", "11"]), pt.Row("Leasing", ["9", "8"]),
+         pt.Row("Total", ["100", "94"])],
+        [2025, 2024],
+    )  # fmt: skip
+    lists = [b for b in pt.by_section(grid) if isinstance(b, pt.Grid)]
+    assert [[r.label for r in b.rows] for b in lists] == [
+        ["Aviation services", "Other income", "Total"],
+        ["Including: Payment business", "Leasing"],
+    ]
+
+
 def test_text_that_comes_last_word_first_is_turned_round() -> None:
     backwards = "2025 December 31 ended year the For\nCompany the of Directors the of Report"
     assert pages(backwards).texts == [

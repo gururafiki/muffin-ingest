@@ -670,9 +670,13 @@ def _name_columns(
     grid.stub = " ".join(stub)
 
 
+_YEAR_WORD = re.compile(r"(?i)^(?:year|fy)$")
+
+
 def _years_over(line: Line, bounds: Sequence[float]) -> list[int | None] | None:
     """The line's year for each column, when the line prints nothing else over the columns."""
-    over = [w for w in line.words if (w.x0 + w.x1) / 2 >= bounds[0]]
+    # `Year 2025`, `FY 2024`: the word says nothing the number does not (a mainland company's).
+    over = [w for w in line.words if (w.x0 + w.x1) / 2 >= bounds[0] and not _YEAR_WORD.match(w.s)]
     if len(over) < 2 or not all(YEAR.match(w.s) for w in over):
         return None
     out: list[int | None] = [None] * (len(bounds) - 1)
@@ -812,6 +816,14 @@ def by_section(grid: Grid) -> list[Block]:
                 current.append(total)
                 sections.append(("", []))
                 continue
+            # WHAT ONE LINE INCLUDES, listed under it (TravelSky's `Including: Payment business
+            # income` after `Other income`), is counted in that line: a list of its own.
+            inside = next((n for n, r in enumerate(current) if _INCLUDING.match(r.label)), 0)
+            if inside > 1 and adds_up(current[:inside], row):
+                heading, rows = sections[-1]
+                sections[-1] = (heading, [*rows[:inside], total])
+                sections.extend([("", rows[inside:]), ("", [])])
+                continue
             # A LIST UNDER SEVERAL HEADINGS with one total: its rows are one list. So are the lines
             # of lists each already totalled, under a grand total (Beijing Capital Airport's
             # aeronautical and non-aeronautical revenue), read after them.
@@ -858,6 +870,7 @@ def by_section(grid: Grid) -> list[Block]:
     return out
 
 
+_INCLUDING = re.compile(r"(?i)^(?:including|incl\.|of which)\b")
 _TIMING = re.compile(r"(?i)\bover\s+time\b|\bpoint\s+(?:in|of)\s+time\b")
 
 

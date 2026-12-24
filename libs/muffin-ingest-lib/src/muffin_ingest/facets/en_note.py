@@ -290,12 +290,19 @@ def _stripped(lead: re.Pattern[str], text: str) -> str:
 
 
 def _reported(grid: pt.Grid) -> list[int]:
-    """The statement's columns in the group's own currency: Cathay prints US dollars beside its
-    Hong Kong dollars, for information only."""
+    """The statement's columns in the group's own currency, the one most of its lines are printed
+    in: Cathay prints US dollars beside its Hong Kong dollars, and Shenzhen International renminbi
+    left of its line names, for information only. The first printed, where two are as full."""
     units = [unit_in(n) for n in grid.names]
     used = [any(r.cells and r.cells[k] for r in grid.rows) for k in range(len(units))]
-    first = next((u.currency for u, n in zip(units, used, strict=True) if u and n), None)
-    return [k for k, u in enumerate(units) if used[k] and (u is None or u.currency == first)]
+    lines = Counter(
+        c
+        for r in grid.rows
+        if r.cells
+        for c in dict.fromkeys(u.currency for u, x in zip(units, r.cells, strict=True) if u and x)
+    )
+    own = lines.most_common(1)[0][0] if lines else None
+    return [k for k, u in enumerate(units) if used[k] and (u is None or u.currency == own)]
 
 
 def _pair(grid: pt.Grid, row: pt.Row) -> tuple[float, float] | None:
@@ -396,7 +403,7 @@ _LINES = tuple(
     re.compile(p, re.I | re.M)
     for p in (
         r"^.{0,6}(?:gross\s+(?:profit|loss)|(?:profit|loss|result)[^\n]{0,30}(?:from\s+operations|before)"
-        r"|operating\s+(?:profit|loss|expenses|costs?)|cost\s+of)",
+        r"|(?:total\s+)?operating\s+(?:profit|loss|expenses|costs?)|cost\s+of)",
         r"(?:income\s+tax|taxation|tax\s+(?:expense|charge|credit))",
         r"(?:per\s+share|attributable\s+to|(?:profit|loss|income)[^\n]{0,20}for\s+the\s+(?:year|period))",
     )
@@ -463,7 +470,7 @@ def find_statement(report: Report) -> Statement | None:
         figures = _statement_figures(grids)
         if (
             figures
-            and not _BANK.search(report.texts[i])
+            and not _is_a_bank_s(report.texts[i])
             and all(c == TOTAL_INCOME for c, _, _ in figures)
         ):
             # `Total operating income` is a Chinese statement's revenue, translated so (Sinotrans),
@@ -483,10 +490,25 @@ def find_statement(report: Report) -> Statement | None:
     return None
 
 
-#: A statement of a bank's or a broker's income, whose total is not a revenue.
-_BANK = re.compile(
-    r"(?i)interest\s+income[\s\S]*(?:fees?\s+and\s+commission|commission\s+and\s+fee)"
-)
+_INTEREST = re.compile(r"(?i)interest\s+income")
+_COMMISSION = re.compile(r"(?i)fees?\s+and\s+commission|commission\s+and\s+fee")
+
+
+def _is_a_bank_s(text: str) -> bool:
+    """A statement of a bank's or a broker's income, whose total is not a revenue: it prints
+    interest and commission, WITH FIGURES. The Chinese form lists both under every company's
+    operating income and leaves them empty (TravelSky)."""
+
+    def prints(line: re.Pattern[str], start: int) -> int | None:
+        for m in line.finditer(text, start):
+            if re.match(r"[^\n]{0,80}(?:\d|\n\s{0,4}\(?\d)", text[m.end() : m.end() + 90]):
+                return m.end()
+        return None
+
+    interest = prints(_INTEREST, 0)
+    return interest is not None and prints(_COMMISSION, interest) is not None
+
+
 _AUDITOR = re.compile(
     r"(?i)independent\s+auditor|report\s+of\s+the\s+auditors?|auditor.?s.?\s+report"
 )
