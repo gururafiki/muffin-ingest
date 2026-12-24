@@ -55,6 +55,11 @@ def english(text: str) -> str:
     return re.sub(r"[ \t\u00a0\u3000]+", " ", pt.CJK.sub(" ", text)).strip()
 
 
+def _day(year: int, month: int, day: int) -> tuple[int, int, int]:
+    """That day, or the month's last: `29 February 2024 and 2025` (Topsports)."""
+    return year, month, min(day, calendar.monthrange(year, month)[1])
+
+
 def dates(text: str) -> list[tuple[int, int, int]]:
     """Every (year, month, day) the text writes out."""
     out = []
@@ -64,11 +69,11 @@ def dates(text: str) -> list[tuple[int, int, int]]:
             if m.group(1)
             else (m.group(5), m.group(4), m.group(6))
         )
-        out.append((int(year), _MONTHS[month.lower()], int(day)))
+        out.append(_day(int(year), _MONTHS[month.lower()], int(day)))
         # `DECEMBER 31, 2024 AND 2025`: the same day of each (KE Holdings).
         end = m.end()
         while more := _AND_YEAR.match(text, end):
-            out.append((int(more.group(1)), _MONTHS[month.lower()], int(day)))
+            out.append(_day(int(more.group(1)), _MONTHS[month.lower()], int(day)))
             end = more.end()
     return out
 
@@ -85,13 +90,16 @@ _CURRENCY = {
     "HONG KONG DOLLAR": "HKD", "UNITED STATES DOLLAR": "USD", "US DOLLAR": "USD",
 }  # fmt: skip
 _MONEY = "|".join(re.escape(c) for c in sorted(_CURRENCY, key=len, reverse=True))
-_THOUSAND = (
-    r"['\u2019\u2018`\u00b4]?\s*000s?\b|['\u2019\u2018`\u00b4]?\s*thousands?\b|\s+in\s+thousands?\b"
-)
-_MILLION = r"['\u2019\u2018`\u00b4]?\s*(?:millions?|mn|m|mil)\b\.?|\s+in\s+millions?\b"
+#: Dah Sing sets a modifier letter (`HK$\u02bc000`), and the prime is another apostrophe.
+_TICK = r"['\u2019\u2018`\u00b4\u02bc\u2032]?"
+_THOUSAND = rf"{_TICK}\s*000s?\b|{_TICK}\s*thousands?\b|\s+in\s+thousands?\b"
+_MILLION = rf"{_TICK}\s*(?:millions?|mn|m|mil)\b\.?|\s+in\s+millions?\b"
 #: `RMB'000`, `HK$ Million`, `US$m`, `(RMB in millions)`, `$M`; and a bare currency over
 #: a column of full amounts (`RMB`, `Unit: RMB`).
-_UNIT = re.compile(rf"(?i)(?<![A-Za-z$])({_MONEY})\s*(?:({_THOUSAND})|({_MILLION}))?(?![A-Za-z])")
+#: `RMB Yuan thousands` (Guangzhou R&F) says the currency twice.
+_UNIT = re.compile(
+    rf"(?i)(?<![A-Za-z$])({_MONEY})(?:\s+yuan\b)?\s*(?:({_THOUSAND})|({_MILLION}))?(?![A-Za-z])"
+)
 
 
 _SPELT = {
@@ -300,12 +308,19 @@ def _stripped(lead: re.Pattern[str], text: str) -> str:
     return text
 
 
+_GROUP_S = re.compile(r"(?i)\b(?:consolidated|group)\b")
+_COMPANY_S = re.compile(r"(?i)\b(?:company|parent)\b")
+
+
 def _reported(grid: pt.Grid) -> list[int]:
     """The statement's columns in the group's own currency, the one most of its lines are printed
     in: Cathay prints US dollars beside its Hong Kong dollars, and Shenzhen International renminbi
     left of its line names, for information only. The first printed, where two are as full."""
     units = [unit_in(n) for n in grid.names]
     used = [any(r.cells and r.cells[k] for r in grid.rows) for k in range(len(units))]
+    # The group's own columns beside the company's (Hainan Meilan's `Consolidated | Company`).
+    if any(_GROUP_S.search(n) for n in grid.names):
+        used = [u and not _COMPANY_S.search(n) for u, n in zip(used, grid.names, strict=True)]
     lines = Counter(
         c
         for r in grid.rows
@@ -316,9 +331,10 @@ def _reported(grid: pt.Grid) -> list[int]:
     return [k for k, u in enumerate(units) if used[k] and (u is None or u.currency == own)]
 
 
-def _pair(grid: pt.Grid, row: pt.Row) -> tuple[float, float] | None:
+def _pair(grid: pt.Grid, row: pt.Row, *, company: bool = False) -> tuple[float, float] | None:
     """The row's figures for this year and the last. A statement of several columns a year (WH
-    Group's results before and after fair value) states the year's total in its last one."""
+    Group's results before and after fair value) states the year's total in its last one; one of the
+    group AND the `company` prints the group's two years first (Hainan Meilan)."""
     at = _reported(grid)
     # A dash is a year without the figure (a business bought or begun since).
     # A `Note` column has no year where the two years' columns do.
@@ -342,17 +358,56 @@ def _pair(grid: pt.Grid, row: pt.Row) -> tuple[float, float] | None:
     printed = [v for v in values if v is not None]
     if len(printed) < 2:
         return None
+    # Its notes' numbers, one for the group's and one for the company's (`1 1 2,170,988,338`).
+    while (
+        len(printed) > 3
+        and printed[0] < 100
+        and printed[0] == int(printed[0])
+        and min(printed[-2:]) > 1e5
+    ):
+        printed = printed[1:]
     if (
         len(printed) == 3 and printed[0] < 100 <= min(printed[1:])
         and (printed[0] == int(printed[0]) or min(printed[1:]) > 1e5)
     ):  # fmt: skip
         printed = printed[1:]  # its note number (`5`; TravelSky's `17.4`)
+    if company and len(printed) == 4:
+        return printed[0], printed[1]
     if len(printed) % 2 == 0:
         return printed[len(printed) // 2 - 1], printed[-1]
     return printed[0], printed[1]
 
 
-def _statement_figures(grids: Iterable[pt.Grid]) -> list[tuple[str, float, int]]:
+#: `CONSOLIDATED AND COMPANY INCOME STATEMENTS`: the group's columns, then the parent's.
+_WITH_THE_COMPANY = re.compile(r"(?i)consolidated\s+and\s+(?:the\s+)?company")
+#: A line of revenue that names only its own part of it.
+_PART_OF_REVENUE = re.compile(r"(?i)^revenue\s+(?:from|on)\b")
+#: Where the lines a statement opens with stop being revenue.
+_AFTER_REVENUE = re.compile(
+    r"(?i)\b(?:costs?|expenses?|tax(?:es)?|surcharges?|other|gross|gains?|loss(?:es)?|profit|total)\b"
+)
+
+
+def _opening_revenue(
+    lines: list[tuple[str, tuple[float, float]]],
+) -> tuple[float, float] | None:
+    """The revenue of a statement that prints only its parts (Far East Horizon: interest income,
+    `Revenue from operating leases`, `Revenue from contracts with customers`, then its costs)."""
+    parts: list[tuple[str, tuple[float, float]]] = []
+    for label, pair in lines:
+        if _AFTER_REVENUE.search(label) or min(pair) < 0:
+            break
+        if not label or (_REVENUE.match(label) and not _PART_OF_REVENUE.match(label)):
+            return None  # the statement prints its total
+        parts.append((label, pair))
+    if not any(_PART_OF_REVENUE.match(label) for label, _ in parts):
+        return None
+    return sum(p[0] for _, p in parts), sum(p[1] for _, p in parts)
+
+
+def _statement_figures(
+    grids: Iterable[pt.Grid], *, company: bool = False
+) -> list[tuple[str, float, int]]:
     """Revenue and total income of both years. A `Total revenue` line wins over a `Revenue` one,
     which can head only part of it (AIA's premiums, then its investment return)."""
     found: dict[str, tuple[int, tuple[float, float]]] = {}
@@ -367,15 +422,17 @@ def _statement_figures(grids: Iterable[pt.Grid]) -> list[tuple[str, float, int]]
         parts: list[tuple[float, float]] | None = None
         first = next((r for r in grid.rows if r.cells), None)
         above = {r.label.lower() for r in grid.rows}
+        lines: list[tuple[str, tuple[float, float]]] = []
         for row in grid.rows:
             # A name whose note numbers part it from its figures is left over the names' column.
             named = row.label or (grid.stub if row is first else "")
             label = _NOTES.sub("", _stripped(_LEAD, english(named))).rstrip(": ")
-            pair = _pair(grid, row) if row.cells else None
+            pair = _pair(grid, row, company=company) if row.cells else None
             if pair is None:
                 if _REVENUE.match(label):
                     parts = []
                 continue
+            lines.append((label, pair))
             if parts is not None:
                 summed = [sum(p[n] for p in parts) for n in (0, 1)]
                 if len(parts) > 1 and all(
@@ -405,6 +462,8 @@ def _statement_figures(grids: Iterable[pt.Grid]) -> list[tuple[str, float, int]]
                 and pt.adds_up([r for r in grid.rows[: grid.rows.index(row)] if r.cells], row)
             ):
                 add(TOTAL_INCOME, 1, pair)  # an asset manager's (China Cinda)
+        if (whole := _opening_revenue(lines)) is not None and found.get(REVENUE, (0,))[0] < 4:
+            found[REVENUE] = (4, whole)
     return [
         (concept, value, n)
         for concept, (_, pair) in found.items()
@@ -452,6 +511,22 @@ def _statement_rank(text: str) -> int | None:
     return {3: 2, 2: 3}.get(points)
 
 
+def _of_one_kind(
+    figures: list[tuple[str, float, int]], *, bank: bool, insurance: bool
+) -> list[tuple[str, float, int]]:
+    """The figures a split can add up to. A bank's is its total income, and the insurance revenue it
+    prints among its lines is no revenue of the group (BOC Hong Kong's 3,389 of 77,019). Anyone
+    else's is the revenue: `Operating income` under it is a profit (Melco International), and alone
+    it is a Chinese statement's revenue, translated so (Sinotrans)."""
+    kinds = {c for c, _, _ in figures}
+    if bank:
+        return [f for f in figures if not (insurance and kinds == {REVENUE, TOTAL_INCOME}
+                                           and f[0] == REVENUE)]  # fmt: skip
+    if REVENUE in kinds:
+        return [f for f in figures if f[0] == REVENUE]
+    return [(REVENUE, v, n) for _, v, n in figures]
+
+
 def _unit_of_the_notes(texts: Sequence[str]) -> Unit | None:
     """The multiple the most of the notes' pages state, for a statement that states none. None on a
     tie, and a bare currency is no statement of a multiple."""
@@ -482,15 +557,15 @@ def find_statement(report: Report) -> Statement | None:
     ]
     for _, _, i in sorted(ranked)[:8]:
         grids = [b for b in report.blocks(i) if isinstance(b, pt.Grid)]
-        figures = _statement_figures(grids)
-        if (
-            figures
-            and not _is_a_bank_s(report.texts[i])
-            and all(c == TOTAL_INCOME for c, _, _ in figures)
-        ):
-            # `Total operating income` is a Chinese statement's revenue, translated so (Sinotrans),
-            # except on a bank's.
-            figures = [(REVENUE, v, n) for _, v, n in figures]
+        company = _WITH_THE_COMPANY.search(report.texts[i][:900]) is not None
+        figures = _statement_figures(grids, company=company)
+        figures = _of_one_kind(
+            figures,
+            bank=_is_a_bank_s(report.texts[i]),
+            insurance=any(
+                _INSURANCE.match(_stripped(_LEAD, r.label)) for g in grids for r in g.rows
+            ),
+        )
         if figures:
             printed = " ".join(
                 n for g in grids for n in [*(g.names[k] for k in _reported(g)), g.stub, *g.groups]

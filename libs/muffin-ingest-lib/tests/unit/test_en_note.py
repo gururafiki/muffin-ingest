@@ -714,6 +714,86 @@ def test_a_multiple_stated_over_the_statement_holds_for_a_bare_currency() -> Non
     assert read("ke_holdings_fy2025").year_end == (2025, 12, 31)
 
 
+@pytest.mark.parametrize(
+    ("printed", "unit"),
+    [
+        ("HK$\u02bc000", ("HKD", 1e3)),  # a modifier letter (Dah Sing Financial)
+        ("RMB\u2032000", ("CNY", 1e3)),  # a prime
+        ("(All amounts in RMB Yuan thousands unless otherwise stated)", ("CNY", 1e3)),
+        ("(All amounts in RMB Yuan unless otherwise stated)", ("CNY", 1.0)),  # Hainan Meilan
+    ],
+)
+def test_a_multiple_is_read_however_it_is_set(printed: str, unit: tuple[str, float]) -> None:
+    """Guangzhou R&F and Dah Sing were read as full amounts: 1,000 times too small, every split
+    adding up."""
+    assert en_note.unit_in(printed) == en_note.Unit(*unit)
+
+
+def test_a_bank_s_insurance_and_a_company_s_operating_income_are_no_revenue() -> None:
+    insurance, income = ("Revenue", 3_389.0, 0), ("TotalIncome", 77_019.0, 0)
+    both = [insurance, income]
+    assert en_note._of_one_kind(both, bank=True, insurance=True) == [income]  # BOC Hong Kong
+    assert en_note._of_one_kind(both, bank=True, insurance=False) == both
+    # An insurer has no other revenue to add up to.
+    assert en_note._of_one_kind([insurance], bank=True, insurance=True) == [insurance]
+    # `OPERATING INCOME` under `NET REVENUES` is a profit (Melco International); alone, it is a
+    # Chinese statement's revenue.
+    assert en_note._of_one_kind(both, bank=False, insurance=False) == [insurance]
+    assert stated("melco_fy2025")[1] == [("Revenue", 40_240_892.0, 0), ("Revenue", 36_172_972.0, 1)]
+    assert en_note._of_one_kind([income], bank=False, insurance=False) == [("Revenue", 77_019.0, 0)]
+
+
+def test_a_statement_of_the_group_and_the_company_states_the_group_s_two_years_first() -> None:
+    """Hainan Meilan: `Consolidated | Consolidated | Company | Company`, after two note numbers."""
+    names = ["Consolidated", "Consolidated", "Company", "Company"]
+    cells = ["2,170,988,338", "2,085,679,527", "1,993,393,631", "1,935,036,408"]
+    row = pt.Row("Revenue", cells)
+    group = (2_170_988_338.0, 2_085_679_527.0)
+    years = [2024, 2023, 2024, 2023]
+    assert en_note._pair(pt.Grid(names, [row], years), row) == group
+    # As it is printed, its column names stand above the page's own table.
+    bare = pt.Row("Revenue", ["1", "1", *cells])
+    grid = pt.Grid([""] * 6, [bare], [None] * 6)
+    assert en_note._pair(grid, bare, company=True) == group
+    assert stated("hainan_meilan_fy2024") == (
+        en_note.Unit("CNY", 1.0), [("Revenue", group[0], 0), ("Revenue", group[1], 1)],
+    )  # fmt: skip
+    # Two columns a year of one company state the year's total in its last one (WH Group).
+    assert en_note._pair(grid, bare) == (2_085_679_527.0, 1_935_036_408.0)
+
+
+def test_revenue_printed_only_in_parts_is_their_sum() -> None:
+    """Far East Horizon opens with three kinds of revenue and no total."""
+
+    def revenue(*rows: tuple[str, str, str]) -> list[tuple[str, float, int]]:
+        grid = pt.Grid(["", ""], [pt.Row(n, [a, b]) for n, a, b in rows], [2025, 2024])
+        return en_note._statement_figures([grid])
+
+    leases = ("Revenue from operating leases", "6,404,311", "6,350,698")
+    contracts = ("Revenue from contracts with customers", "7,747,860", "10,353,429")
+    interest = ("Interest income", "21,807,366", "21,182,108")
+    costs = ("Cost of sales", "(18,925,110)", "(20,734,304)")
+    assert revenue(interest, leases, contracts, costs) == [
+        ("Revenue", 35_959_537.0, 0), ("Revenue", 37_886_235.0, 1),
+    ]  # fmt: skip
+    # One kind that is not the customers' is still the statement's revenue.
+    assert revenue(leases, costs)[0] == ("Revenue", 6_404_311.0, 0)
+    # A total below them is the revenue, whatever they add up to.
+    less = ("Total revenue", "14,000,000", "16,000,000")
+    assert revenue(leases, contracts, less, costs)[0] == ("Revenue", 14_000_000.0, 0)
+    for name in ("Total revenue", "Revenue", ""):
+        total = (name, "14,152,171", "16,704,127")
+        assert max(v for _, v, _ in revenue(leases, contracts, total, costs)) < 17e6
+    # One kind alone is the whole.
+    assert revenue(contracts, costs)[0] == ("Revenue", 7_747_860.0, 0)
+
+
+def test_a_year_without_a_29_february_ends_on_the_28th() -> None:
+    """Topsports: `FOR THE YEAR ENDED 28 FEBRUARY 2025 AND 29 FEBRUARY 2024`, and once the other
+    way round, which is a day no database stores."""
+    assert en_note.dates("29 February 2024 and 2025") == [(2024, 2, 29), (2025, 2, 28)]
+
+
 def test_every_year_of_a_date_is_read() -> None:
     assert en_note.dates("DECEMBER 31, 2023, 2024 AND 2025") == [
         (2023, 12, 31), (2024, 12, 31), (2025, 12, 31),

@@ -394,6 +394,8 @@ itemised them) and `running` (the lines the whole report repeats, which a few pa
 | `shenzhen_international_fy2025.json` | renminbi set left of the line names, for reference |
 | `travelsky_fy2024.json` | the Chinese form: costs under a numeral, bank lines left empty, `Including:` lines |
 | `china_lesso_fy2025.json` | the first row's name wrapped under the column names |
+| `hainan_meilan_fy2024.json` | the group's two years, then the company's, with two note numbers |
+| `melco_fy2025.json` | an operating income that is a profit |
 
 `hkex/list_20260409.json` is the whole market's answer for 2026-04-09
 (`/search/titleSearchServlet.do`, `t1code=40000&t2code=40100`, `fromDate=toDate=20260409`,
