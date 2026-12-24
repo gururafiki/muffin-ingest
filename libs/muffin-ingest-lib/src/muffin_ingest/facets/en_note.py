@@ -963,11 +963,14 @@ def _lists_within(
             heading = block
             continue
         # A subtotal part of the way is no line of it (XD's `Subtotal` of its two kinds of game).
-        *members, total = [r for r in block.rows if sn.role_of(r.label, vocabulary) != "subtotal"]
+        lines = [r for r in block.rows if sn.role_of(r.label, vocabulary) != "subtotal"]
+        if len(lines) < 3:
+            heading = ""
+            continue
+        *members, total = lines
         stated = pt.amount(total.cells[0]) or 0
         if (
-            len(members) > 1
-            and total.label == "Total"
+            total.label == "Total"
             and any(abs(stated - v) <= 0.005 * v for v in revenues)
             and all(sn.role_of(r.label, vocabulary) is None for r in members)
             and not _of_recognition(block)

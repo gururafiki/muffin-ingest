@@ -934,6 +934,17 @@ def test_a_subtotal_is_no_line_of_the_list_it_stands_in() -> None:
     }  # fmt: skip
 
 
+def test_a_table_of_one_total_holds_no_list() -> None:
+    """Yuexiu Property's assets by segment are one row, and it is a total."""
+    rows = [
+        ("As at 31 December 2025", []),
+        ("Total reportable segments\u2019 assets", ["310", "6", "316"]),
+        ("Total reportable segments\u2019 assets include:", []),
+    ]
+    table = grid(["Property development", "Property management", "Group"], rows)
+    assert en_note._lists_within(table, 2025, {316.0}, VOCABULARY.note) == []
+
+
 def test_the_standards_revenue_is_recognised_under_are_no_segments() -> None:
     """IMAX China: `Recognised under IFRS 15` and `under IFRS 16` reach its revenue in two lines."""
     assert split(read("imax_china_fy2025"), "segments", "revenue", "2025-12-31") == {
