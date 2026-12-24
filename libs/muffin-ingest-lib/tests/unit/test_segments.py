@@ -9,6 +9,7 @@ wrong rule each one rules out. The figures are the real ones where the edge's ch
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
@@ -1340,6 +1341,223 @@ def test_the_tolerance_is_half_a_percent_inclusive_with_a_floor_of_one() -> None
     assert set(assign_partitions([("A", 600.0), ("B", 405.5)], 1000).values()) == {0}
     assert set(assign_partitions([("A", 6.0), ("B", 5.0)], 10).values()) == {1}
     assert set(assign_partitions([("A", 6.0), ("B", 5.5)], 10).values()) == {0}
+
+
+def split(members: list[tuple[str, float]], total: float, number: int = 1) -> set[str]:
+    return {code for code, n in assign_partitions(members, total).items() if n == number}
+
+
+def test_a_split_that_adds_up_exactly_wins_over_one_that_comes_close() -> None:
+    """HP FY2018: the US (20,602) is a country of the Americas, and near enough to EMEA to stand in
+    for it. SpaceX Q3 2025: `Product` (430) for `Advertising` (454)."""
+    hp = [("Americas", 25_644.0), ("US", 20_602.0), ("EMEA", 20_470.0), ("APJ", 12_358.0)]
+    assert split([(c, v * 1e6) for c, v in hp], 58_472e6) == {"Americas", "EMEA", "APJ"}
+    spacex = [
+        ("Product", 430.0), ("Launch", 1_000.0), ("Development", 666.0), ("Consumer", 1_986.0),
+        ("Enterprise", 1_111.0), ("Advertising", 454.0), ("Solutions", 359.0), ("Service", 5_146.0),
+    ]  # fmt: skip
+    millions = [(c, v * 1e6) for c, v in spacex]
+    assert split(millions, 5_576e6) == {
+        "Launch", "Development", "Consumer", "Enterprise", "Advertising", "Solutions",
+    }  # fmt: skip
+    assert split(millions, 5_576e6, 2) == {"Product", "Service"}
+
+
+def test_a_line_too_many_is_left_out_of_a_split_that_adds_up_without_it() -> None:
+    """Smithfield: the segments, and `Intersegment sales` (21) within half a percent of them."""
+    lines = [("Packaged", 2_100e6), ("Fresh", 1_700e6), ("Hogs", 538e6), ("Intersegment", 21e6)]
+    assert split(lines, 4_338e6) == {"Packaged", "Fresh", "Hogs"}
+
+
+def test_a_line_that_rounding_explains_stays() -> None:
+    """Three lines in tenths of a million that miss their total by 0.1: the third IS 0.1."""
+    lines = [("A", 120.5e6), ("B", 81.4e6), ("Other", 0.1e6)]
+    assert split(lines, 201.9e6) == {"A", "B", "Other"}
+    # The same figures stated to the unit are not rounded, so the line is not one of them.
+    exact = [("A", 120_500_001.0), ("B", 81_400_001.0), ("Other", 100_000.0)]
+    assert split(exact, 201_900_002.0) == {"A", "B"}
+
+
+def _millions(
+    concept: str,
+    axis: str,
+    lines: Mapping[str, float],
+    dims: dict[str, str] | None = None,
+    **kw: Any,
+) -> list[dict[str, Any]]:
+    return [
+        fact(concept, v * 1e6, {axis: f"x:{m}", **(dims or {})}, **kw) for m, v in lines.items()
+    ]
+
+
+def _served(out: list[SegmentFact], metric: str) -> dict[str, tuple[float, float | None]]:
+    """The first split of a metric: each line, and the total it is held to, in millions."""
+    return {
+        f.member_code.split(":")[-1]: (f.value / 1e6, f.reconciled_to and f.reconciled_to / 1e6)
+        for f in parts([f for f in out if f.metric_code == metric], 1)
+    }
+
+
+OTHERS = [
+    ConceptSpec("goodwill", "Goodwill", 100),
+    ConceptSpec("total_assets", "Assets", 100),
+    ConceptSpec("cost_of_revenue", "CostOfRevenue", 100),
+]
+
+
+def test_a_split_is_held_to_the_total_its_lines_add_up_to() -> None:
+    """Commercial Metals, Q3 FY2024: with `CorporateAndOther` the lines are its revenue exactly, and
+    near the total of the three operating segments, which their qualifier offers first. Goodwill
+    names two segments of old, so it places more lines and its split has no place for corporate."""
+    ops = {"srt:ConsolidationItemsAxis": "us-gaap:OperatingSegmentsMember"}
+    steel = {"NorthAmerica": 1_671.358, "Europe": 208.806, "Emerging": 188.593}
+    goodwill = {"Recycling": 0.0, "Mills": 0.0, "NorthAmerica": 117.373, "Europe": 4.115}
+    out = segment_facts_from(
+        instance(
+            [
+                fact("Goodwill", 383.9e6, instant=Q_END),
+                *_millions("Goodwill", BIZ, goodwill | {"Emerging": 262.412}, instant=Q_END),
+                fact(REV, 2_078.485e6),
+                fact(REV, 2_068.757e6, ops),
+                *_millions(REV, BIZ, steel | {"CorporateAndOther": 9.728}, ops),
+            ]
+        ),
+        AXES,
+        [*CONCEPTS, *OTHERS],
+    )
+    served = _served(out, "revenue")
+    assert set(served) == {"NorthAmerica", "Europe", "Emerging", "CorporateAndOther"}
+    assert {total for _, total in served.values()} == {2_078.485}
+
+
+def test_the_other_metrics_keep_a_line_revenue_adds_up_without() -> None:
+    """Qualcomm, Q4 FY2012: revenue is exact without the 20 m of `MaterialReconcilingItems`, which
+    are 39,118 m of its 43,012 m of assets."""
+    revenue = {"QCT": 12_141, "QTL": 6_327, "QWI": 633, "Other": 24, "Elimination": -4}
+    assets = {"QCT": 2_278, "QTL": 63, "QSI": 1_424, "QWI": 129, "Reconciling": 39_118}
+    out = segment_facts_from(
+        instance(
+            [
+                fact(REV, 19_121e6),
+                *_millions(REV, BIZ, revenue | {"Reconciling": 20}),
+                fact("Assets", 43_012e6, instant=Q_END),
+                *_millions("Assets", BIZ, assets, instant=Q_END),
+            ]
+        ),
+        AXES,
+        [*CONCEPTS, *OTHERS],
+    )
+    assert set(_served(out, "revenue")) == set(revenue)
+    assert {"QCT", "QTL", "QWI", "Reconciling"} <= set(_served(out, "total_assets"))
+
+
+def test_a_metric_with_no_total_takes_a_line_swapped_and_keeps_one_left_out() -> None:
+    """HP's regions: where an exact sum puts EMEA in the US's place, everything else said of them
+    follows, for the US is a country of the Americas there too. The results are ours."""
+    hp = {"Americas": 25_644, "US": 20_602, "EMEA": 20_470, "APJ": 12_358}
+    results = {"Americas": 900, "US": 700, "EMEA": 500, "APJ": 300}
+    out = segment_facts_from(
+        instance(
+            [
+                fact(REV, 58_472e6),
+                *_millions(REV, BIZ, hp),
+                *_millions("OperatingIncomeLoss", BIZ, results),
+            ]
+        ),
+        AXES,
+        CONCEPTS,
+    )
+    assert set(_served(out, "operating_income")) == {"Americas", "EMEA", "APJ"}
+    # Smithfield's, with a result for the sales its segments make to each other.
+    segments_ = {"Packaged": 2_100, "Fresh": 1_700, "Hogs": 538, "Intersegment": 21}
+    out = segment_facts_from(
+        instance(
+            [
+                fact(REV, 4_338e6),
+                *_millions(REV, BIZ, segments_),
+                *_millions("OperatingIncomeLoss", BIZ, dict.fromkeys(segments_, 7)),
+            ]
+        ),
+        AXES,
+        CONCEPTS,
+    )
+    assert set(_served(out, "revenue")) == {"Packaged", "Fresh", "Hogs"}
+    assert set(_served(out, "operating_income")) == set(segments_)
+
+
+def test_a_metric_an_exact_split_would_break_up_keeps_its_own() -> None:
+    """Tesla, 2025: `Services and other` (12,530 m) had given way to a second count of its energy
+    sales, a quarter of a percent off. Its cost has one line for energy, and adds up."""
+    revenue = {
+        "AutomotiveSales": 65_821, "RegulatoryCredits": 1_993, "Leasing": 1_712,
+        "Automotive": 69_526, "Energy": 12_771, "ServicesAndOther": 12_530,
+        "EnergySales": 12_270, "SalesAndServices": 92_614, "EnergyLeasing": 501,
+    }  # fmt: skip
+    cost = {
+        "AutomotiveSales": 56_267, "Leasing": 898, "Automotive": 57_165, "Energy": 8_969,
+        "ServicesAndOther": 11_599,
+    }  # fmt: skip
+    out = segment_facts_from(
+        instance(
+            [
+                fact(REV, 94_827e6, **YEAR),
+                *_millions(REV, PROD, revenue, None, **YEAR),
+                fact("CostOfRevenue", 77_733e6, **YEAR),
+                *_millions("CostOfRevenue", PROD, cost, None, **YEAR),
+            ]
+        ),
+        AXES,
+        [*CONCEPTS, *OTHERS],
+    )
+    assert set(_served(out, "revenue")) == {
+        "AutomotiveSales", "RegulatoryCredits", "Leasing", "EnergySales", "EnergyLeasing",
+        "ServicesAndOther",
+    }  # fmt: skip
+    assert set(_served(out, "cost_of_revenue")) == {
+        "AutomotiveSales", "Leasing", "Energy", "ServicesAndOther",
+    }  # fmt: skip
+
+
+def test_a_metric_follows_revenue_s_split_where_exactness_did_not_decide_it() -> None:
+    """Apple states its cost of sales by product and service, and its revenue by product line. Its
+    cost adds up too, and stays with revenue's split all the same: only a split that changed because
+    another adds up exactly gives way."""
+    revenue = {
+        "iPhone": 209,
+        "Mac": 33,
+        "iPad": 28,
+        "Wearables": 35,
+        "Product": 305,
+        "Service": 109,
+    }
+    out = segment_facts_from(
+        instance(
+            [
+                fact(REV, 414e6),
+                *_millions(REV, PROD, revenue),
+                fact("CostOfRevenue", 221e6),
+                *_millions("CostOfRevenue", PROD, {"Product": 194, "Service": 27}),
+            ]
+        ),
+        AXES,
+        [*CONCEPTS, *OTHERS],
+    )
+    assert set(_served(out, "revenue")) == {"iPhone", "Mac", "iPad", "Wearables", "Service"}
+    assert set(_served(out, "cost_of_revenue")) == {"Service"}
+
+
+def test_a_near_split_of_more_lines_is_not_given_up_for_another_split() -> None:
+    """Alphabet comes near its revenue in five lines, a hedging gain apart; two others that add up
+    to it exactly are another split, numbered after."""
+    lines = [("Search", 224e6), ("YouTube", 40e6), ("Cloud", 58e6), ("Subscriptions", 48e6),
+             ("Network", 31.3e6), ("Domestic", 190e6), ("Foreign", 210e6)]  # fmt: skip
+    assert split(lines, 400e6) == {"Search", "YouTube", "Cloud", "Subscriptions", "Network"}
+    assert split(lines, 400e6, 2) == {"Domestic", "Foreign"}
+    # Nor for one line that is the whole: one line is no split.
+    assert split([("Company", 1_000e6), ("Other", 3e6)], 1_000e6) == {"Company", "Other"}
+    # And more lines than the search takes on stay as they were.
+    many = [(f"M{n}", 100e6) for n in range(20)]
+    assert len(split(many, 2_004e6)) == 20
 
 
 def test_among_equal_splits_the_first_in_document_order_is_partition_one() -> None:

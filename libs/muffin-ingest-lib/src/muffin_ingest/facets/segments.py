@@ -402,7 +402,11 @@ def _tolerance(total: float, fraction: float = TOLERANCE_FRACTION) -> float:
 
 
 def assign_partitions(
-    members: Sequence[tuple[str, float]], total: float, fraction: float = TOLERANCE_FRACTION
+    members: Sequence[tuple[str, float]],
+    total: float,
+    fraction: float = TOLERANCE_FRACTION,
+    *,
+    exact_first: bool = True,
 ) -> dict[str, int]:
     """(member code, value) pairs -> partition per member: 1..n for each maximal split that sums to
     `total`, 0 for whatever is left.
@@ -417,6 +421,8 @@ def assign_partitions(
 
     `fraction` is how close is close enough. XBRL facts are rounded to millions, hence 0.5%; a
     CNINFO table is stated to the fen, and passes its own (`cn_pdf.TOLERANCE_FRACTION`).
+
+    `exact_first` off is the largest set that comes near, whether or not another adds up exactly.
     """
     out = {code: 0 for code, _ in members}
     if not members or not math.isfinite(total):
@@ -424,7 +430,8 @@ def assign_partitions(
     # The common case by far: one clean split and no subtotals.
     tol = _tolerance(total, fraction)
     sum_all = _add_up(value for _, value in members)
-    if abs(sum_all - total) <= tol:
+    near = tol if len(members) > MAX_MEMBERS else min(tol, TOLERANCE_FLOOR)
+    if abs(sum_all - total) <= near:
         for code, _ in members:
             out[code] = 1
         return out
@@ -434,7 +441,7 @@ def assign_partitions(
     remaining = list(members)
     partition = 0
     while remaining:
-        best = _max_subset_summing_to(remaining, total, fraction)
+        best = _max_subset_summing_to(remaining, total, fraction, exact_first=exact_first)
         if best is None:
             break
         partition += 1
@@ -459,10 +466,32 @@ def _is_generated(member_code: str) -> bool:
     return _GENERATED.search(member_code) is not None
 
 
+def _rounded_to(members: Sequence[tuple[str, float]], total: float) -> float:
+    """The power of ten every figure is stated to: 1e6 for a table in millions, 1 otherwise."""
+    unit = 1
+    figures = [abs(v) for v in (total, *(v for _, v in members)) if v]
+    while figures and all(v % (unit * 10) == 0 for v in figures):
+        unit *= 10
+    return float(unit)
+
+
 def _max_subset_summing_to(
-    members: Sequence[tuple[str, float]], target: float, fraction: float = TOLERANCE_FRACTION
+    members: Sequence[tuple[str, float]],
+    target: float,
+    fraction: float = TOLERANCE_FRACTION,
+    *,
+    exact_first: bool = True,
 ) -> list[int] | None:
     """Indices of the largest subset summing to `target`, or None. Bounded by `MAX_MEMBERS`.
+
+    WHERE A SET ADDS UP EXACTLY, ONE THAT ONLY COMES CLOSE GIVES WAY TO IT. Half a percent of a
+    large total is a whole line of it, so the largest set within the tolerance can hold the wrong
+    one of two lines (HP's FY2018 regions took the US's 20,602 for EMEA's 20,470; SpaceX's products
+    took `Product`, 430, for `Advertising`, 454) or one too many (Smithfield's intersegment sales).
+    An exact set of FEWER lines, not all of them in the largest one, is another split of the total
+    (`Product` and `Service`) and never takes its place. And a line is dropped only where rounding
+    cannot explain the difference: three lines in tenths of a million may miss their total by 0.1,
+    and the third may be 0.1.
 
     The edge enumerated every mask from 1 upwards and kept the first with the most members, then the
     fewest generated codes. The sums are built per mask in one pass, `sums[m] = sums[m without its
@@ -480,8 +509,19 @@ def _max_subset_summing_to(
     qualifying = [mask for mask in range(1, 1 << n) if not abs(sums[mask] - target) > tol]
     if not qualifying:
         return None
-    # More members wins; among equals the split a human can read wins; among those, the first found.
-    best = min(qualifying, key=lambda mask: (-mask.bit_count(), generated[mask], mask))
+    exact = {mask for mask in qualifying if abs(sums[mask] - target) <= TOLERANCE_FLOOR}
+
+    # More members wins, then an exact sum; among equals the split a human can read wins; among
+    # those, the first found.
+    def rank(mask: int) -> tuple[int, bool, int, int]:
+        return -mask.bit_count(), exact_first and mask not in exact, generated[mask], mask
+
+    best = min(qualifying, key=rank)
+    apart = abs(sums[best] - target)
+    unexplained = apart > best.bit_count() / 2 * _rounded_to(members, target)
+    if best not in exact and unexplained and exact_first:
+        within = [mask for mask in exact if mask & best == mask and mask.bit_count() > 1]
+        best = min(within, key=rank, default=best)
     return [i for i in range(n) if best >> i & 1]
 
 
@@ -1023,6 +1063,8 @@ def segment_facts_from(
 
         best_map: dict[str, int] | None = None
         best_placed = 0
+        # The bucket that split was learned from, and its total.
+        learned_from: tuple[Sequence[_Candidate], float] | None = None
         own_map: dict[str, dict[str, int]] = {}
         # The split of a column chosen for the company, for the metrics no other split names.
         company_map: dict[str, int] | None = None
@@ -1061,6 +1103,7 @@ def segment_facts_from(
                 if _count(found[1]) > best_placed:
                     best_placed = _count(found[1])
                     best_map = found[1]
+                    learned_from = cands, found[0]
             if yielding or cands[0].parent_member is not None:
                 continue
             if cands[0].metric_code in _ADDS_UP:
@@ -1072,10 +1115,28 @@ def segment_facts_from(
                     if company_map is None or _count(stated[1]) > _count(company_map):
                         company_map = stated[1]
 
+        # AN EXACT SUM SAYS NOTHING ABOUT THE OTHER METRICS. They keep a line it leaves out
+        # (Qualcomm's assets, 39,118 m of them `MaterialReconcilingItems`), and where the split it
+        # gives them no longer adds up to their own total, the one they had or their own does:
+        # Tesla's cost of revenue has four lines, and its energy revenue finer ones.
+        for_the_others = best_map
+        nearest: dict[str, int] = {}
+        if best_map is not None and learned_from is not None:
+            figures = [(c.member_code, c.value) for c in learned_from[0]]
+            nearest = assign_partitions(figures, learned_from[1], exact_first=False)
+            if _split(best_map) < _split(nearest):
+                for_the_others = nearest
+
         split_of: dict[str, dict[str, int]] = {}
         for bucket_key, cands in by_bucket.items():
-            shared = best_map or {}
+            shared = (best_map if cands[0].metric_code in _ADDS_UP else for_the_others) or {}
             itself = by_itself.get(bucket_key, {})
+            own_total = target_by_bucket.get(bucket_key)
+            kept_whole = None
+            if _split(nearest) != _split(best_map or {}) and not _adds_up(cands, shared, own_total):
+                kept_whole = next(
+                    (m for m in (nearest, itself) if _adds_up(cands, m, own_total)), None
+                )
             if not any(shared.get(c.member_code, 0) > 0 for c in cands):
                 # The shared split names none of these members: its own, else the company column's.
                 shared = itself if _count(itself) > 0 else company_map or {}
@@ -1089,12 +1150,24 @@ def segment_facts_from(
                 total = target_by_bucket[bucket_key]
                 served = _add_up(c.value for c in cands if shared.get(c.member_code) == 1)
                 exact = _whole_or_exact(cands, total)
-                if abs(served - total) <= _tolerance(total) or _is_below_a_line(total, cands):
+                near = abs(served - total) <= _tolerance(total)
+                if (
+                    near
+                    and _adds_up(cands, itself, total)
+                    and not _adds_up(cands, shared, total)
+                    and _placed_figures(cands, itself) >= _placed_figures(cands, shared)
+                ):
+                    # Near is not enough where its own lines add up: Commercial Metals' corporate
+                    # revenue (9.7 m) is no part of the split its goodwill has.
+                    shared = itself
+                elif near or _is_below_a_line(total, cands):
                     pass
                 elif _placed_figures(cands, exact) >= max(2, _placed_figures(cands, shared)):
                     shared = exact
                 elif served < total * _MOST_OF_THE_COMPANY and _placed_figures(cands, itself) >= 2:
                     shared = itself
+            elif kept_whole is not None:
+                shared = kept_whole
             # ANOTHER METRIC FOLLOWS REVENUE'S COLUMN WHERE THAT NAMES MORE OF ITS FIGURES: CNH's
             # goodwill is split under older segment names, and its cost of sales shares one of them.
             elif company_map is not None and (
@@ -1211,6 +1284,17 @@ def _kept_row(c: _Candidate) -> SegmentFact:
 def _under_concept(c: _Candidate) -> str:
     """The qualifiers of a figure whose key another concept's figure takes."""
     return f"{c.rest};concept={c.concept}" if c.rest else f"concept={c.concept}"
+
+
+def _adds_up(cands: Sequence[_Candidate], split: dict[str, int], total: float | None) -> bool:
+    """Whether the lines of the split a reader is shown state the total exactly."""
+    lines = [c.value for c in cands if split.get(c.member_code) == 1]
+    return total is not None and abs(_add_up(lines) - total) <= TOLERANCE_FLOOR
+
+
+def _split(placement: dict[str, int]) -> set[str]:
+    """The members of the split a reader is shown."""
+    return {member for member, partition in placement.items() if partition == 1}
 
 
 def _count(placement: dict[str, int]) -> int:
@@ -1588,8 +1672,16 @@ def _target(
         plain,
         *_pinned_columns(one_qualifier, flat_key, totals_by_qualifier, pinned),
     ]
+    # EXACTLY FIRST: Commercial Metals' four lines are its revenue (2,078 m) to the thousand, and
+    # come within half a percent of its three operating segments' total, which is offered before it.
     reconciling = next(
-        (t for t in offered if t is not None and abs(candidate_sum - t) <= _tolerance(t)), None
+        (
+            t
+            for near in (lambda _: TOLERANCE_FLOOR, _tolerance)
+            for t in offered
+            if t is not None and abs(candidate_sum - t) <= near(t)
+        ),
+        None,
     )
     return _first_defined(
         reconciling,
