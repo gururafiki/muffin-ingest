@@ -649,6 +649,32 @@ def test_a_year_may_be_written_year_2025() -> None:
     assert pt._years_over(named, bounds) is None
 
 
+def test_a_label_wrapped_under_the_column_names_does_not_part_them_from_the_figures() -> None:
+    """China Lesso's first row is named over two lines, the first long enough for a sentence."""
+    long = [(w, 50 + 22 * n, 70 + 22 * n) for n, w in enumerate(
+        ("Sale", "of", "goods", "relating", "to", "building", "materials"))]  # fmt: skip
+    table = [
+        line(700, ("Southern", 260, 295), ("Outside", 330, 362)),
+        line(688, ("China", 270, 295), ("China", 338, 362)),
+        line(676, *long),
+        line(664, ("and", 50, 65), ("home", 68, 90), ("10,376", 265, 295), ("1,797", 338, 362)),
+        line(652, ("Logistics", 50, 90), ("31", 285, 295), ("7", 357, 362)),
+    ]
+    grids = [b for b in pt.page_blocks(table) if isinstance(b, pt.Grid)]
+    assert [g.names for g in grids] == [["Southern China", "Outside China"]]
+    assert grids[0].rows[-1].cells == ["31", "7"]
+
+
+def test_a_table_the_reader_found_no_kind_for_is_given_one() -> None:
+    """C&D's list of revenues comes after `no geographical information is presented`."""
+    grid = pt.Grid(["", ""], [pt.Row("Property development", ["132", "138"])], [2025, 2024])
+    page: list[pt.Block] = ["substantially located inside the PRC, no geographical", grid]
+    unnamed = {en_note._printed_rows(pt.to_rows(grid))}
+    headed = list(en_note._headed(page, "Supplied", VOCABULARY.note, unnamed))
+    assert headed == [page[0], "Supplied", grid]
+    assert list(en_note._headed(page, "Supplied", VOCABULARY.note)) == page
+
+
 def test_what_a_line_includes_is_a_list_of_its_own() -> None:
     """TravelSky lists parts of `Other income` after it: counted again, nothing added up."""
     grid = pt.Grid(

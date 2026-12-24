@@ -1055,17 +1055,30 @@ def _totals_down(grid: pt.Grid, vocabulary: sn.NoteVocabulary) -> dict[str, tupl
 SEGMENT_NOTE, REVENUE_NOTE = "Supplied: segment information", "Supplied: revenue by nature"
 
 
+def _printed_rows(rows: Sequence[Sequence[str]]) -> tuple[tuple[str, ...], ...]:
+    """What a table prints under its header, to know it again."""
+    return tuple(tuple(r) for r in rows[1:])
+
+
 def _headed(
-    blocks: Sequence[pt.Block], heading: str, vocabulary: sn.NoteVocabulary
+    blocks: Sequence[pt.Block],
+    heading: str,
+    vocabulary: sn.NoteVocabulary,
+    unnamed: Collection[tuple[tuple[str, ...], ...]] = (),
 ) -> Iterable[pt.Block]:
-    """A page's blocks, each table with no kind named over it under `heading`."""
+    """A page's blocks, each table with no kind named over it under `heading`, and each of
+    `unnamed`: the reader found none, though a sentence near the table names one in passing (C&D's
+    `no geographical information is presented`, over its list of revenues)."""
     over: list[str] = []
     for block in blocks:
         if isinstance(block, str):
             over.append(block)
         else:
             named = [*over[-8:], *block.groups, block.stub]
-            if over[-1:] != [pt.ONE_LIST] and sn.kind_of_headings(named, vocabulary) is None:
+            if over[-1:] != [pt.ONE_LIST] and (
+                sn.kind_of_headings(named, vocabulary) is None
+                or _printed_rows(pt.to_rows(block)) in unnamed
+            ):
                 yield heading
             over = []
         yield block
@@ -1285,6 +1298,7 @@ def read(
     # its groups folded, then on every page that prints the revenue and in the unit each table
     # states. What a reading placed is never read again, so an attempt can only add.
     marked = False
+    unnamed = {_printed_rows(t.rows) for t in note.printed if t.outcome == "no_kind"}
     for folded, wider in ((True, False), (False, True), (True, True)):
         unread = [axis for axis in axes.values() if not _places_a_split(note, axis)]
         if not unread:
@@ -1293,7 +1307,8 @@ def read(
             blocks, marked = [], True
             for page in [*pages, *more]:
                 kind = SEGMENT_NOTE if page in pages else REVENUE_NOTE
-                blocks.extend(_headed(note_blocks(report, [page], year_end[0]), kind, vocabulary))
+                page_s = note_blocks(report, [page], year_end[0])
+                blocks.extend(_headed(page_s, kind, vocabulary, unnamed))
             pages = [*pages, *more]
         again = _read_blocks(
             blocks, vocabulary, statement, unit, year_end, axis_prefix, axes,

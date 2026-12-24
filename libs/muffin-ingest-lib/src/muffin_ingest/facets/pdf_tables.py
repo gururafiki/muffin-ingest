@@ -490,7 +490,10 @@ def _header_top(
     j = i - 1
     while j >= floor and i - j <= MAX_HEADER_LINES:
         line = lines[j]
-        if lines[j].y - lines[j + 1].y > 6.5 * line.size or _prose(line, width):
+        # A label that wraps before its figures is no sentence while it keeps to its own side
+        # (China Lesso's `Sale of goods relating to building materials / and home improvement`).
+        sentence = _prose(line, width) and line.x1 > first
+        if lines[j].y - lines[j + 1].y > 6.5 * line.size or sentence:
             break
         phrases = line.phrases
         over = [
