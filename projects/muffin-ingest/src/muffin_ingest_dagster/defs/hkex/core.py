@@ -246,7 +246,11 @@ def hkex_segment(
                         bytes(stored[0]["body"]),
                         limit_mb=CHILD_MB,
                         note=vocabulary.note,
-                        english=cn_child.English(fh.MEMBER_PREFIX, vocabulary.axes),
+                        english=cn_child.English(
+                            fh.MEMBER_PREFIX,
+                            vocabulary.axes,
+                            filing.filing_date.isoformat() if filing.filing_date else None,
+                        ),
                     )
                     if isinstance(answer, cn_child.Unreadable):
                         outcome = "unreadable"

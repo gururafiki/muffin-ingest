@@ -919,6 +919,48 @@ def test_the_group_over_two_years_names_no_column() -> None:
     assert sorted(found.values()) == [1, 130]
 
 
+def _year_end(
+    page: str, elsewhere: str = "", published: tuple[int, int, int] | None = None
+) -> tuple[int, int, int] | None:
+    report = en_note.Report([page, elsewhere], lambda _: [])
+    statement = en_note.Statement(0, en_note.Unit("HKD", 1e3), [])
+    return en_note.fiscal_year_end(report, statement, published)
+
+
+def test_the_year_end_is_the_day_the_period_ended() -> None:
+    """Every page here also prints a day that is no year end, which is what was filed."""
+    link = "For the year ended 31 March 2016\n2016\nFinal distribution paid on 7 July 2016"
+    assert _year_end(link) == (2016, 3, 31)
+    # CK Infrastructure: the year is over the columns, and the page is signed in March.
+    page = "18th March, 2026\nfor the year ended 31st December\nHK$ million Notes 2025 2024"
+    notes = "at 31st December, 2025 " * 5 + "at 31st December, 2024 " * 2 + "31st March, 2026"
+    assert _year_end(page, notes) == (2025, 12, 31)
+    # Meitu: the only year said to have ended is a footnote's.
+    meitu = "Year ended December 31,\nNote 2019 2018*\n* for the year ended December 31, 2018"
+    assert _year_end(meitu, "December 31, 2019 " * 8 + "December 31, 2018 ") == (2019, 12, 31)
+    # GBA Holdings: the older year first.
+    assert _year_end("For the year ended 31 March 2020 2021") == (2021, 3, 31)
+    assert _year_end("the eight months ended 31 August 2018") == (2018, 8, 31)
+    # A year that does not follow the one before it is something else.
+    assert _year_end("for the year ended 31 December 2025 2042 shares") == (2025, 12, 31)
+
+
+def test_the_year_end_comes_before_the_report() -> None:
+    """First Pacific's 2020 report writes 31 December 2022, when its supply agreements end, as
+    often as its own year end, and was filed under 2022."""
+    text = "31 December 2020 " * 4 + "31 December 2022 " * 3
+    assert _year_end("", text, published=(2021, 4, 28)) == (2020, 12, 31)
+    page = "for the year ended 31 December 2020 and the year ending 31 December 2021"
+    assert _year_end(page, published=(2021, 4, 28)) == (2020, 12, 31)
+    # A statement that names no period's end: its own month end, before the report's.
+    assert _year_end("31 December 2024 31 December 2023", "30 June 2024 " * 9) == (2024, 12, 31)
+    # Nothing on the statement: the month end the report writes most, not the day it was signed.
+    text = "31 December 2024 " * 3 + "13 March 2025 " * 9
+    assert _year_end("", text) == (2024, 12, 31)
+    assert _year_end("", "signed on 13 March 2025") == (2025, 3, 13)
+    assert _year_end("", "") is None
+
+
 def test_a_period_over_a_table_s_rows_names_no_group() -> None:
     """China Overseas Grand Oceans: a product called `For the year ended 31 December 2019`."""
     assert en_note._group_name(["For the year ended 31 December 2019"]) == ""

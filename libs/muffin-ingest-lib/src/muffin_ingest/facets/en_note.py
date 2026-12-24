@@ -78,6 +78,33 @@ def dates(text: str) -> list[tuple[int, int, int]]:
     return out
 
 
+#: `For the year ended 31 March 2016`, `Year ended 31 December HK$'000`: the day and the years after
+#: it, older first where the statement is (`31 December 2018 2019`).
+_ENDED = re.compile(
+    rf"(?i)\bend(?:ed|ing)\s+(?:on\s+)?(?:(\d{{1,2}})(?:st|nd|rd|th)?\s+({_MONTH})"
+    rf"|({_MONTH})\s+(\d{{1,2}})(?:st|nd|rd|th)?)\b"
+    r"((?:(?:\s*,\s*(?:and\s+)?|\s+(?:and\s+|&\s+)?)(?:19|20)\d\d\b)*)"
+)
+
+
+def _ended(text: str) -> tuple[list[tuple[int, int, int]], set[tuple[int, int]]]:
+    """The dates a period is said to have ended on, and the (month, day) of those whose year is
+    printed elsewhere."""
+    whole: list[tuple[int, int, int]] = []
+    bare: set[tuple[int, int]] = set()
+    for m in _ENDED.finditer(text):
+        month = _MONTHS[(m.group(2) or m.group(3)).lower()]
+        day = int(m.group(1) or m.group(4))
+        years = [int(y) for y in re.findall(r"\d{4}", m.group(5))]
+        if not years:
+            bare.add((month, day))
+        for k, year in enumerate(years):
+            if k and abs(year - years[k - 1]) != 1:
+                break
+            whole.append(_day(year, month, day))
+    return whole, bare
+
+
 # ── Units ──────────────────────────────────────────────────────────────────────────────────────
 
 _CURRENCY = {
@@ -700,17 +727,41 @@ _AUDITOR = re.compile(
 )
 
 
-def fiscal_year_end(report: Report, statement: Statement | None) -> tuple[int, int, int] | None:
-    """The report's year end: the date its statement states, else the one it writes most."""
-    if statement is not None:
-        stated = dates(report.texts[statement.page])
-        if stated:
-            return max(stated)
+def fiscal_year_end(
+    report: Report, statement: Statement | None, published: tuple[int, int, int] | None = None
+) -> tuple[int, int, int] | None:
+    """The report's year end: the day its statement says the period ended, else, of the month ends
+    the report writes, the one it writes most. Before the day it was published, when that is known.
+
+    A STATEMENT PRINTS OTHER DATES. CK Infrastructure's says `for the year ended 31st December` over
+    `2025 2024` and is signed on `18th March, 2026`, and Link's names the day a distribution is
+    paid: read as the year end, they filed 2025 under 2026 and 31 March under 7 July."""
+
+    def past(d: tuple[int, int, int]) -> bool:
+        return published is None or d < published
+
     written: Counter[tuple[int, int, int]] = Counter(d for t in report.texts for d in dates(t))
-    if not written:
-        return None
-    most = written.most_common(1)[0][1]
-    return max(d for d, n in written.items() if n * 4 >= most)
+
+    def most_written(of: Callable[[tuple[int, int, int]], bool]) -> list[tuple[int, int, int]]:
+        counted = {d: n for d, n in written.items() if past(d) and of(d)}
+        most = max(counted.values(), default=0)
+        return [max(d for d, n in counted.items() if n * 4 >= most)] if counted else []
+
+    if statement is not None:
+        page = report.texts[statement.page]
+        whole, bare = _ended(page)
+        # Meitu's says `Year ended December 31,` over `2019 2018*`, and only its footnote a year.
+        ended = [d for d in whole if past(d)]
+        ended += most_written(lambda d: any(d == _day(d[0], *day) for day in bare))
+        ended = ended or [d for d in dates(page) if past(d) and _ends_a_month(d)]
+        if ended:
+            return max(ended)
+    found = most_written(_ends_a_month) or most_written(lambda _: True)
+    return found[0] if found else None
+
+
+def _ends_a_month(d: tuple[int, int, int]) -> bool:
+    return d == _day(d[0], d[1], 31)
 
 
 # ── The note's pages ───────────────────────────────────────────────────────────────────────────
@@ -1562,10 +1613,15 @@ def _read_blocks(
 
 
 def read(
-    report: Report, vocabulary: sn.NoteVocabulary, *, axis_prefix: str, axes: dict[str, str]
+    report: Report,
+    vocabulary: sn.NoteVocabulary,
+    *,
+    axis_prefix: str,
+    axes: dict[str, str],
+    published: tuple[int, int, int] | None = None,
 ) -> Read:
     statement = find_statement(report)
-    year_end = fiscal_year_end(report, statement)
+    year_end = fiscal_year_end(report, statement, published)
     pages = note_pages(report, statement)
     unit = statement.unit if statement is not None else None
     if statement is not None and unit is not None and unit.currency is None:
@@ -1643,15 +1699,34 @@ def open_report(document: object) -> Report:
     )
 
 
+def _iso(day: str | None) -> tuple[int, int, int] | None:
+    if day is None:
+        return None
+    year, month, of_month = (int(part) for part in day.split("-"))
+    return year, month, of_month
+
+
 def segment_facts_from_pdf(
-    body: bytes, vocabulary: sn.NoteVocabulary, *, axis_prefix: str, axes: dict[str, str]
+    body: bytes,
+    vocabulary: sn.NoteVocabulary,
+    *,
+    axis_prefix: str,
+    axes: dict[str, str],
+    published: str | None = None,
 ) -> CnParseResult:
-    """One annual report's segment note, as `cn_child` returns every report it reads."""
+    """One annual report's segment note, as `cn_child` returns every report it reads. `published` is
+    the day the exchange lists for it (`2026-04-16`)."""
     import pypdfium2 as pdfium
 
     document = pdfium.PdfDocument(body)
     try:
-        found = read(open_report(document), vocabulary, axis_prefix=axis_prefix, axes=axes)
+        found = read(
+            open_report(document),
+            vocabulary,
+            axis_prefix=axis_prefix,
+            axes=axes,
+            published=_iso(published),
+        )
     finally:
         document.close()
     ending = "{:04d}-{:02d}-{:02d}".format(*found.year_end) if found.year_end else None
