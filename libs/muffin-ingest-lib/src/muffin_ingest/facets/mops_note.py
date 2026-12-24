@@ -41,7 +41,7 @@ import datetime as dt
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 
 from muffin_ingest.facets import cn_note
@@ -109,6 +109,17 @@ _EXTERNAL = re.compile(r"來自外部客戶|外部收入|外部客戶收入|對�
 #: A money token: a figure, or a piece of one, possibly with a `$` the typesetting put before it.
 _MONEY = re.compile(r"^\(?\$?\(?-?[\d,]*(?:\.\d+)?\)?$")
 _CJK = re.compile(r"[㐀-鿿豈-﫿]")
+
+
+def _units(text: str) -> Iterator[re.Match[str]]:
+    """The unit lines of a text that say what a TABLE's figures are in.
+
+    A UNIT PER SHARE IS NOT ONE. `基本每股盈餘(單位:元)` states earnings per share, just above the
+    segment note, and the segment table that states no unit then read in dollars: Longchen's 2021
+    revenue was stored as 57 million for 57 billion (measured 2026-12-24, seven reports)."""
+    for m in _UNIT.finditer(text):
+        if "每股" not in text[max(0, m.start() - 10) : m.start()]:
+            yield m
 
 
 def _unit_scale(m: re.Match[str]) -> float | None:
@@ -879,7 +890,11 @@ def read_page_lines(
     default_scale: float | None = None,
 ) -> NoteResult:
     """The note's duration tables across `pages` (index, lines), read in order. The headings carry
-    onto the next page only; a `單位` line carries to later tables, a table's own unit does not.
+    onto the next page only; a table's own unit is its own.
+
+    A `單位` LINE CARRIES TO THE LATER TABLES OF ITS SECTION, no further. Wiwynn's note on factored
+    receivables is in US dollars, fourteen pages before its segment note, whose tables state no unit
+    and were refused as foreign. Past the section, a table is in the unit of the report.
 
     THE HEADINGS ARE A STACK, BY LEVEL. MediaTek opens its region table with `2.地區別資訊` and
     then `(1)來自外部客戶收入:`, a numbered line of its own: kept as the one heading, the second
@@ -892,23 +907,26 @@ def read_page_lines(
     ONE TABLE PER (axis, period, metric), THE LAST READ, as `cn_note` keeps."""
     out = NoteResult()
     headings: list[tuple[int, str]] = []
-    carried = default_scale
+    carried, stated_at = default_scale, 0
     read: list[tuple[int, list[SegmentFact]]] = []
     previous: int | None = None
     for index, rows in pages:
         if previous is not None and index != previous + 1:
             headings = []
+            carried = carried if default_scale is None else default_scale
         previous = index
         before: list[str] = []
         half: tuple[list[_Column], list[list[str]]] | None = None
         i = 0
         while i < len(rows):
             text = text_of(rows[i])
-            for m in _UNIT.finditer(text):
-                carried = _unit_scale(m)
+            for m in _units(text):
+                carried, stated_at = _unit_scale(m), headings[-1][0] if headings else 0
             if _NOTE_HEADING.match(text):
                 level = next((n for p, n in _LEVELS if p.match(text)), len(_LEVELS) + 1)
                 headings = [(n, t) for n, t in headings if n < level] + [(level, text)]
+                if level <= stated_at and default_scale is not None:
+                    carried = default_scale
                 before = []
                 half = None
             columns = _header(rows, i)
@@ -1030,13 +1048,13 @@ def default_scale(page_texts: Callable[[int], str], count: int, scan: int = 40) 
     own unit or are refused.
     """
     for index in range(min(scan, count)):
-        m = _UNIT.search(re.sub(r"\s+", "", unicodedata.normalize("NFKC", page_texts(index))))
-        if m:
+        text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", page_texts(index)))
+        if (m := next(_units(text), None)) is not None:
             return _unit_scale(m)
     stated: Counter[float | None] = Counter()
     for index in range(scan, count):
         text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", page_texts(index)))
-        stated.update(_unit_scale(m) for m in _UNIT.finditer(text))
+        stated.update(_unit_scale(m) for m in _units(text))
     ranked = stated.most_common(2)
     if not ranked or (len(ranked) == 2 and ranked[0][1] == ranked[1][1]):
         return None
