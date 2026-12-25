@@ -180,6 +180,9 @@ def _income_parts(grid: pt.Grid) -> list[list[str]]:
     return [*interest, *rest]
 
 
+_OWNER = re.compile(
+    r"(?i)^(controladora|consolidado)\s+(?!ifrs|cont[áa]bil|gerencial|total|\d)(?=\w)"
+)
 _MARK = re.compile(r"\s*\((?:\d{1,2}|[a-z]|[ivx]+)\)(?=\s|$)")
 
 
@@ -187,7 +190,15 @@ def _unmarked(grid: pt.Grid) -> pt.Grid:
     """The table's names without the marks of its footnotes (`Outros (1) (2)`)."""
     names = [_MARK.sub("", name).strip() for name in grid.names]
     rows = [pt.Row(_MARK.sub("", r.label).strip() or r.label, r.cells) for r in grid.rows]
-    return replace(grid, names=names, rows=rows)
+    # WHOSE FIGURES THEY ARE, set in the middle of the columns, runs into the name under it
+    # (`Consolidado Outros`, Copasa): it stands over them all.
+    owners = [m[1] for name in names if (m := _OWNER.match(name))]
+    return replace(
+        grid,
+        names=[_OWNER.sub("", name) for name in names],
+        rows=rows,
+        groups=[*grid.groups, *owners],
+    )
 
 
 def _apart(grid: pt.Grid, year: int) -> list[pt.Grid]:
@@ -196,13 +207,15 @@ def _apart(grid: pt.Grid, year: int) -> list[pt.Grid]:
     names twice over and no year, they are this year's pair and the last's."""
     n = len(grid.names)
     half = n // 2
+    sides = [g for g in grid.groups if _PARENT.match(g) or _GROUP.match(g)]
+    if sides and all(_PARENT.match(s) for s in sides) and all(grid.names):
+        return [replace(grid, names=[f"{sides[0]}: {name}" for name in grid.names])]
     if n < 4 or n % 2 or grid.names[:half] != grid.names[half:]:
         return [grid]
     if half == 2 and _PARENT.match(grid.names[0]) and _GROUP.match(grid.names[1]):
         if not any(grid.years) and year:
             grid.years = [year, year, year - 1, year - 1]
         return [grid]
-    sides = [g for g in grid.groups if _PARENT.match(g) or _GROUP.match(g)]
     if len(sides) < 2 or not all(grid.names):
         return [grid]
     rest = [g for g in grid.groups if g not in sides]

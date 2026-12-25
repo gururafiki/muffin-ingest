@@ -19,6 +19,7 @@ from tests import loaded_defs
 PROVIDERS = {
     "alphavantage",
     "cninfo",
+    "cvm",
     "dart",
     "edinet",
     "finviz",
@@ -68,7 +69,12 @@ def test_only_the_pdf_readers_read_beside_the_writers() -> None:
     `sql` they kept every other lane from writing for 10 of 48 hours. SEC's two writers stay on
     `sql`: both write the same filing rows, and side by side they could wait on each other."""
     by_pool = _assets_by_pool()
-    assert by_pool[READERS_POOL] == {"cninfo_segment", "mops_segment", "hkex_segment"}
+    assert by_pool[READERS_POOL] == {
+        "cninfo_segment",
+        "mops_segment",
+        "hkex_segment",
+        "cvm_segment",
+    }
     assert {"sec_segment", "sec_filing"} <= by_pool["sql"]
 
 
