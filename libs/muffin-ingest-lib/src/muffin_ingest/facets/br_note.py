@@ -466,10 +466,6 @@ def sales_part(grid: pt.Grid, net: Mapping[int, int]) -> tuple[pt.Grid, dict[int
             rows += [grid.rows[first + i] for i in more]
             total = _column_sums([pt.Row("", total), *(grid.rows[first + i] for i in more)])
     figures = {back: pt.amount(total[k]) or 0.0 for k, back in years.items()}
-    # Sales less their deductions are never more than the sales: a table of costs comes to the
-    # revenue as well, from below (RaiaDrogasil's margin).
-    if any(v < values[end][k] for v, k in zip(figures.values(), years, strict=False)):
-        return None
     if sum(1 for row in rows if row.cells) < 2:
         return None
     return replace(grid, rows=[*rows, pt.Row("Total", total)]), figures

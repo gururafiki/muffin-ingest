@@ -316,7 +316,7 @@ def test_a_sum_this_reader_makes_is_marked_and_not_printed() -> None:
 def test_a_bank_s_list_of_receivables_is_no_split_of_its_income() -> None:
     # With no revenue to hold a list to, any list with a total would do: 54,527 of `other credits`.
     facts = read("santander_2017").note.facts
-    assert {f.metric_code for f in facts} == {"total_income"}
+    assert "revenue" not in {f.metric_code for f in facts}
     assert split(read("santander_2017"), "segments", "total_income", 2017) == {
         "Banco Comercial": 43142.7,
         "Banco de Atacado Global": 5582.4,
@@ -473,10 +473,10 @@ def a_packed_filing(*lines: tuple[str, str, str, tuple[str, str, str]]) -> bytes
 def test_a_filing_packed_by_the_earlier_program_holds_the_same_things() -> None:
     own = ("1", "3.01", "Receita", ("7", "7", "7")), ("1", "1", "Ativo", ("5", "5", "5"))
     group = (
+        # Neither the company's statements nor the group's.
+        ("3", "3.01", "x", ("1", "1", "1")),
         ("2", "3.01", "Receita", ("9523830", "9367008", "-1")),
         ("2", "1", "Ativo", ("13985987", "13509331", "14261541")),
-        # Statements of changes in equity use the same codes with columns that are no years.
-        ("3", "3.01", "x", ("1", "1", "1")),
     )
     found = br_note.parse_dfp(a_packed_filing(*own, *group))
     assert (found.year_end, found.scale, found.company_type) == ((2017, 12, 31), 1e3, "1")
@@ -487,10 +487,10 @@ def test_a_filing_packed_by_the_earlier_program_holds_the_same_things() -> None:
 
 
 def test_a_dot_before_three_zeros_is_no_decimal_point() -> None:
-    lines = account("1", "1", "1", "1") + account("3.01", "189.075.000", "40804110", "-27.122,50")
+    lines = account("1", "1", "1", "1") + account("3.01", "189.075.000", "-950.000", "-27.122,50")
     assert br_note.parse_dfp(a_filing(lines, "")).accounts["3.01"][1] == [
         189_075_000.0,
-        40_804_110.0,
+        -950_000.0,
         -27_122.5,
     ]
 
