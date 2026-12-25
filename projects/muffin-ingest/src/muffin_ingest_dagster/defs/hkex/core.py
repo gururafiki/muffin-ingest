@@ -26,7 +26,7 @@ from muffin_ingest_dagster.defs.hkex.raw import FRESH_LIST, HKEX_FILINGS
 from muffin_ingest_dagster.defs.segments.raw import FRESH_FLOOR
 from muffin_ingest_dagster.lib import partitioned, segment_tables
 from muffin_ingest_dagster.lib.io_managers import RawStore
-from muffin_ingest_dagster.lib.readers import in_order
+from muffin_ingest_dagster.lib.readers import READERS_POOL, in_order
 from muffin_ingest_dagster.lib.resources import Postgres
 from muffin_ingest_dagster.lib.runtime import stop_at
 
@@ -193,7 +193,7 @@ HKEX_OUTCOMES = (
     partitions_def=hkex_filers,
     deps=[HKEX_FILINGS],
     backfill_policy=dg.BackfillPolicy.multi_run(HKEX_FILERS_PER_RUN),
-    pool="sql",
+    pool=READERS_POOL,
     group_name="segments",
     kinds={"postgres"},
     freshness_policy=FRESH_FLOOR,

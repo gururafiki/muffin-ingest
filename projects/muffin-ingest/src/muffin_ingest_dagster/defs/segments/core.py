@@ -41,7 +41,7 @@ from muffin_ingest_dagster.defs.segments.raw import (
 )
 from muffin_ingest_dagster.lib import segment_tables
 from muffin_ingest_dagster.lib.io_managers import RawStore
-from muffin_ingest_dagster.lib.readers import in_order
+from muffin_ingest_dagster.lib.readers import READERS_POOL, in_order
 from muffin_ingest_dagster.lib.resources import Postgres
 from muffin_ingest_dagster.lib.runtime import stop_at
 
@@ -404,7 +404,7 @@ _CN_LIGHT = ("document", "accession", "outcome", "fetched_at", "run_id", "pruned
     partitions_def=cninfo_filers,
     deps=[CNINFO_FILINGS],
     backfill_policy=dg.BackfillPolicy.multi_run(CNINFO_FILERS_PER_RUN),
-    pool="sql",
+    pool=READERS_POOL,
     group_name="segments",
     kinds={"postgres"},
     freshness_policy=FRESH_FLOOR,

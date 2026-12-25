@@ -49,6 +49,18 @@ def test_the_stop_time_is_the_run_s_own_limit_from_its_start_less_the_margin() -
     )
 
 
+def test_a_step_does_not_hold_its_slot_for_the_time_allowed_for_waiting() -> None:
+    """A run's limit includes half an hour for waiting on slots. A step that found its slot free
+    would otherwise read for that half hour too, while every other lane waits for the slot."""
+    before = time.time()
+    with dg.instance_for_test() as instance:
+        assert dg.materialize(
+            [probe], instance=instance, tags={MAX_RUNTIME_SECONDS_TAG: "36000"}
+        ).success
+    (stop,) = SEEN
+    assert before + runtime.STEP_SECONDS <= stop <= time.time() + runtime.STEP_SECONDS
+
+
 def test_a_run_with_no_limit_never_stops() -> None:
     with dg.instance_for_test() as instance:
         assert dg.materialize([probe], instance=instance).success

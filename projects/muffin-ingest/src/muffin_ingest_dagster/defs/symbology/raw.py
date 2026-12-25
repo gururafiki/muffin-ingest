@@ -152,7 +152,7 @@ def raw_figi_local_symbol(context: AssetExecutionContext, postgres: Postgres) ->
 @dg.asset(
     partitions_def=symbology_subjects,
     backfill_policy=dg.BackfillPolicy.multi_run(SYMBOLOGY_PER_RUN),
-    pool="yahoo",
+    pool="yfinance",
     io_manager_key="parquet_io",
     group_name="symbology",
     kinds={"yahoo", "parquet"},

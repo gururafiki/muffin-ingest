@@ -463,4 +463,4 @@ def test_the_floor_asks_every_filer_never_collected() -> None:
     }
     assert covered >= set(grid[5:])
     assert all(r.run_key and r.run_key.startswith("2026-11-28:") for r in runs)
-    assert all(r.tags["dagster/max_runtime"] == "1800" for r in runs)
+    assert all(r.tags["dagster/max_runtime"] == "3600" for r in runs)

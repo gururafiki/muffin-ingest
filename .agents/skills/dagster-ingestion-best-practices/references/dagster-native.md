@@ -201,11 +201,21 @@ the evaluation with the first tick's cursor.
 - State budgets in the unit the **vendor** sees: openbb's yfinance adapter asks once per symbol, so
   batching lowers our call count, not theirs.
 - Raising a pool above 1 makes in-run pacing N× looser — note it beside the pool.
-- **`granularity: run` holds every pool a run names for the whole run.** Every stage-2 asset and the
-  heartbeat share `sql`, so one long run queues every lane. Measured: the heartbeat ran 111 s late
-  behind `daily_prices`; the heartbeat now takes no pool, and `dagster/priority` puts the short lanes
-  first. The slot was still held 21.4 of 24 hours on 2026-12-24, over half of it reading PDFs and
-  downloading (`docs/deferred/2026-09-16-sql-pool-run-granularity-blocks-every-lane.md`).
+- **A pool is held by the STEP that names it (`granularity: op`, since 2026-12-25), not by its run.**
+  Held per run, `sql` was taken 21.4 of 24 hours on 2026-12-24, over half of it while the run
+  downloaded or read PDFs (`docs/deferred/2026-09-16-sql-pool-run-granularity-blocks-every-lane.md`).
+  Four things follow:
+  - **Two pools for one provider now really run together.** While every run also waited for `sql`,
+    FX's own `yahoo` pool never overlapped `yfinance`. One provider, one pool (`tests/test_pools.py`).
+  - **A step that computes for minutes and writes for moments gets a pool of its own**, not `sql`:
+    the PDF readers' is `READERS_POOL`.
+  - **A started run also waits, between its steps.** `dagster/max_runtime` counts that time, so a
+    limit is the work plus `SLOT_WAIT_SECONDS` (`lib/runtime.py`).
+  - **A killed run keeps its slot for ever unless `run_monitoring.free_slots_after_run_end_seconds`
+    is set.** Driven both ways in 1.13.22: freed 25 s after the run was reported failed with it, and
+    never without it.
+- Two steps on different pools may write at once. Two assets that write the same rows share a pool,
+  or they can wait on each other (`sec_segment` and `sec_filer_facts` both write a filing's row).
 - Pace to what the vendor tolerates **per minute**, not per run. One observation each: a nightly run
   at ~42 calls/min was refused at call 329, and a backfill at ~14/min finished 601 calls. That is a
   starting point, not a known limit.

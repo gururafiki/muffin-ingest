@@ -186,7 +186,7 @@
         "name": "cninfo_filer"
       },
       "pools": [
-        "sql"
+        "pdf"
       ],
       "tags": {}
     },
@@ -638,7 +638,7 @@
         "name": "hkex_filer"
       },
       "pools": [
-        "sql"
+        "pdf"
       ],
       "tags": {}
     },
@@ -737,7 +737,7 @@
         "name": "mops_filer"
       },
       "pools": [
-        "sql"
+        "pdf"
       ],
       "tags": {}
     },
@@ -1227,7 +1227,7 @@
         "name": "currency"
       },
       "pools": [
-        "yahoo"
+        "yfinance"
       ],
       "tags": {}
     },
@@ -1262,7 +1262,7 @@
         "timezone": "UTC"
       },
       "pools": [
-        "yahoo"
+        "yfinance"
       ],
       "tags": {}
     },
@@ -2026,7 +2026,7 @@
         "name": "symbology_subject"
       },
       "pools": [
-        "yahoo"
+        "yfinance"
       ],
       "tags": {}
     },

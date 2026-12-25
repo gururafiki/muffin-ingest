@@ -130,7 +130,9 @@ def _collect(
 @dg.asset(
     partitions_def=fx_day,
     backfill_policy=dg.BackfillPolicy.single_run(),
-    pool="yahoo",
+    # ONE SLOT FOR YAHOO, whichever lane asks. This was a pool of its own, `yahoo`, while every run
+    # also held `sql` to its end; with slots held per step the two would ask at once.
+    pool="yfinance",
     io_manager_key="parquet_io",
     group_name="fx",
     kinds={"yahoo", "parquet"},
@@ -184,7 +186,7 @@ def raw_fx_spot(context: AssetExecutionContext, config: FxRun, postgres: Postgre
 @dg.asset(
     partitions_def=currency_partitions,
     backfill_policy=dg.BackfillPolicy.multi_run(HISTORY_PARTITIONS_PER_RUN),
-    pool="yahoo",
+    pool="yfinance",
     io_manager_key="parquet_io",
     group_name="fx",
     kinds={"yahoo", "parquet"},

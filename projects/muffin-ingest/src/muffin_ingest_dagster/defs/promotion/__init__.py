@@ -16,7 +16,7 @@ the user 2026-10-26, after a rolled-back wave on production showed what the dire
 have minted. Which share classes are candidates, the wave size and the pause switch are SQL, tested
 in muffin-deployment (`tests/a-wave-promotes-each-share-class-once-from-its-home.sql`).
 
-TWO RUNS, NOT ONE JOB. Pools are held for a whole run, so a job holding both stages would keep
-the `sql` pool through ~25 minutes of probing and hold up the metric derivation. The schedule
-launches stage 1 on the `yfinance` pool, and stage 2 follows it by `eager()` on `sql`.
+TWO RUNS, NOT ONE JOB. It was built while a run held every pool to its end, when one job would
+have kept `sql` through ~25 minutes of probing. The schedule launches stage 1 on the `yfinance`
+pool, and stage 2 follows it by `eager()` on `sql`.
 """
