@@ -2,9 +2,9 @@
 
 `dagster.yaml` (muffin-deployment) gives every pool one slot, held by the step that names it
 (`granularity: op`, the user's decision of 2026-12-25). It has no list of pools, and Dagster's
-config schema takes none: a pool exists once something names it. So `pool="yfinanc"` would get a slot of
-its own, bound nothing, and report success for ever, while two lanes burst at one provider. The
-names are here, and a new provider is a line in `PROVIDERS`.
+config schema takes none: a pool exists once something names it. So `pool="yfinanc"` would get a
+slot of its own, bound nothing, and report success for ever, while two lanes burst at one provider.
+The names are here, and a new provider is a line in `PROVIDERS`.
 """
 
 from __future__ import annotations
