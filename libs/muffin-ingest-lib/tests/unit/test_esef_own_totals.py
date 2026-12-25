@@ -16,6 +16,7 @@ import pytest
 
 from muffin_ingest.facets import esef, lined
 from muffin_ingest.facets import segment_note as sn
+from muffin_ingest.facets.segments import SegmentFact
 from tests.unit import esef_rules
 
 FIXTURES = Path(__file__).parent.parent / "fixtures" / "esef"
@@ -306,7 +307,7 @@ def test_segments_that_are_mostly_places_need_most_of_them_to_hold_a_figure() ->
 
 def _placed(*members: tuple[str, float]) -> list[int]:
     facts = [
-        sn.SegmentFact(
+        SegmentFact(
             axis="esef:segments", member_code=f"esef:{name}", parent_axis=None, parent_member=None,
             metric_code="revenue", value=value, period_type="annual",
             period_start="2025-01-01", period_ending="2025-12-31", currency="GBP",
