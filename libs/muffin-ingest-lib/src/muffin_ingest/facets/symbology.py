@@ -9,6 +9,8 @@ the whole subject of `providers/base.py`'s header. Two pickers and one positiona
 * `pick_local_symbol` — the yfinance-addressable local line, chosen by the security's own country
   (Samsung returns 49 matches across every venue it lists; picking arbitrarily prices a Korean bank
   off its Frankfurt line — the port of the edge's `pickLocalSymbol`).
+* `pick_line_abroad` — where a company none of whose lines is at home is priced: Airbus is Dutch and
+  trades in Paris, and a Chinese bank's H-share trades in Hong Kong.
 * `pick_home_listing` — Yahoo's ISIN search results filtered to the security's home market. Yahoo's
   index is inconsistent — measured, Walmex resolves to a Frankfurt line ONLY (`4GNB.F`) — so the
   first hit is never taken.
@@ -23,13 +25,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
 from muffin_ingest.facets.openfigi import OpenFigiUnreadable, exchange_label
-from muffin_ingest.providers import yahoo_search
+from muffin_ingest.providers import yahoo_chart, yahoo_search
 
 
 @dataclass(frozen=True)
@@ -170,9 +173,66 @@ def pick_local_symbol(
             if not want_label and (code, label) in labelled:
                 continue
             return {
-                "symbol": f"{m['ticker']}{suffix}",
+                "symbol": yahoo_chart.listing(str(m["ticker"]), suffix),
                 "composite_figi": m.get("composite_figi"),
             }
+    return None
+
+
+#: OpenFIGI's codes for the US exchanges: NYSE, NYSE American, NYSE Arca, and Nasdaq's three
+#: tiers. `US` alone does not say it: OpenFIGI gives a company's OTC line the same code (Airbus's
+#: `EADSF`), and only a listed line also carries one of these.
+US_EXCHANGES = frozenset({"UN", "UA", "UP", "UQ", "UW", "UR"})
+
+
+@dataclass(frozen=True)
+class AbroadVenue:
+    """A venue a company may be priced on when it has no line at home (`market.abroad_venue`)."""
+
+    exch_code: str
+    suffix: str
+    #: The venue's own copies of foreign companies' lines, as a pattern on the ticker. London's
+    #: `0QLD` and Milan's `1FRE` name companies that trade elsewhere, and hardly trade there.
+    foreign_lines: str | None = None
+
+
+def pick_line_abroad(
+    country_iso2: str | None,
+    matches: Sequence[dict[str, Any]],
+    venues: dict[str, list[tuple[str, str]]],
+    abroad: Sequence[AbroadVenue],
+    *,
+    home_is_dead: bool,
+) -> str | None:
+    """Where a company is priced that has no line at home, or whose home line Yahoo stopped pricing.
+
+    Decided by the user 2026-10-25 (umbrella docs/deferred/2026-10-05-what-the-dead-symbol-repair-
+    cannot-reach.md, option 3). Until 2026-12-25 such a company fell back to its US ticker, which
+    for one not listed in the US is an over-the-counter line that hardly trades: 109 companies,
+    $4.3tn, among them every H-share of China's large banks, while OpenFIGI's stored answer named
+    the Hong Kong line.
+
+    A US EXCHANGE LISTING COMES FIRST. With no home line the caller already falls back to the US
+    ticker, so there is nothing to choose; once the home line is dead the ticker is named here
+    (Garmin's `GRMN.SW` against `GRMN`). Otherwise the venues in `abroad`, in order.
+    """
+    country = (country_iso2 or "").upper()
+    if not country or country == "US":
+        return None
+    lines = [(_code_and_label(str(m.get("exch_code") or ""))[0], m.get("ticker")) for m in matches]
+    if US_EXCHANGES & {code for code, _ in lines}:
+        ticker = next((t for code, t in lines if code == "US" and t), None)
+        return yahoo_chart.listing(str(ticker), "") if home_is_dead and ticker else None
+    at_home = {_code_and_label(code)[0] for code, _ in venues.get(country, ())}
+    for venue in abroad:
+        if venue.exch_code in at_home:
+            continue
+        for code, ticker in lines:
+            if code != venue.exch_code or not ticker:
+                continue
+            if venue.foreign_lines and re.search(venue.foreign_lines, str(ticker)):
+                continue
+            return yahoo_chart.listing(str(ticker), venue.suffix)
     return None
 
 
@@ -241,6 +301,7 @@ def plan_symbols(
     mapping_entry: MappingEntry | None,
     yahoo_hits: Sequence[dict[str, Any]],
     venues: dict[str, list[tuple[str, str]]],
+    abroad: Sequence[AbroadVenue],
     source: str,
     asked_local: bool,
     asked_yahoo: bool,
@@ -295,6 +356,10 @@ def plan_symbols(
     being adopted. The observations are untouched: OpenFIGI did name it, and that stays recorded.
     REQUIRED for the same reason as the asked flags: `None` is a claim that nothing is known dead.
 
+    THE LINE ABROAD IS THE LAST CANDIDATE (`pick_line_abroad`): only where neither rung named a live
+    line at home. The local rung's probe then records it as its hit, because OpenFIGI named it, and
+    recording a miss would re-ask the question every month.
+
     `local_hits` ARE THE LOCAL RUNG'S OWN MATCHES, AND THEY BELONG ON THIS LADDER, NOT BESIDE IT.
     The local line used to be picked here only from the TICKER rung's hits — restricted to
     `exchCode: US`, so they name a local line for a US listing and for nothing else — while the
@@ -348,11 +413,14 @@ def plan_symbols(
         # true would record an observation on a coin toss.
         raise ValueError(f"{security_id}: Yahoo hits were passed for a subject Yahoo was not asked")
 
-    local = pick_local_symbol(
-        country_iso2, (*local_hits, *(mapping_entry.hits if mapping_entry else ())), venues
-    )
+    dead = (dead_symbol or "").upper()
+    matches = (*local_hits, *(mapping_entry.hits if mapping_entry else ()))
+    local = pick_local_symbol(country_iso2, matches, venues)
     local_value = (local or {}).get("symbol")
     home = pick_home_listing(country_iso2, yahoo_hits, venues)
+    if not any(v and v.upper() != dead for v in (local_value, home)):
+        away = pick_line_abroad(country_iso2, matches, venues, abroad, home_is_dead=bool(dead))
+        local_value = away or local_value
     for asked, provider, found in (
         (asked_local, source, local_value),
         (asked_yahoo, yahoo_search.PROVIDER, home),
@@ -372,7 +440,6 @@ def plan_symbols(
     # A VALUE WITHOUT A QUESTION IS STILL NOT AN OBSERVATION, and it is reachable: the ticker
     # rung's own hits can name a local line while both symbol rungs were skipped. The adopted
     # symbol is written either way — it is a finding — and only the rungs that asked are observed.
-    dead = (dead_symbol or "").upper()
     value = next((v for v in (local_value, home) if v and v.upper() != dead), None)
     if value:
         symbol_rows.append(

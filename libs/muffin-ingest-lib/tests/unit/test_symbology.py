@@ -21,6 +21,7 @@ from typing import Any, ClassVar
 import pytest
 
 from muffin_ingest.facets import symbology
+from muffin_ingest.providers import yahoo_chart
 
 FIX = Path(__file__).parent.parent / "fixtures"
 
@@ -220,6 +221,7 @@ def test_plan_symbols_records_a_hit_and_a_miss_as_observations() -> None:
         mapping_entry=entries[0],
         yahoo_hits=symbology.parse_yahoo_search((FIX / "yahoo_search_aapl.json").read_bytes()),
         venues=VENUES,
+        abroad=(),
         source="openfigi",
         asked_local=True,
         asked_yahoo=True,
@@ -243,6 +245,7 @@ def test_plan_symbols_records_a_hit_and_a_miss_as_observations() -> None:
         mapping_entry=entries[2],
         yahoo_hits=[],
         venues=VENUES,
+        abroad=(),
         source="openfigi",
         asked_local=True,
         asked_yahoo=True,
@@ -286,6 +289,7 @@ def test_a_scheme_nobody_asked_about_earns_no_observation_either_way() -> None:
         mapping_entry=entries[0],
         yahoo_hits=[],
         venues=VENUES,
+        abroad=(),
         source="openfigi",
         asked_local=False,
         asked_yahoo=False,
@@ -302,6 +306,7 @@ def test_a_scheme_nobody_asked_about_earns_no_observation_either_way() -> None:
         mapping_entry=entries[2],
         yahoo_hits=[],
         venues=VENUES,
+        abroad=(),
         source="openfigi",
         asked_local=False,
         asked_yahoo=False,
@@ -318,6 +323,7 @@ def test_a_scheme_nobody_asked_about_earns_no_observation_either_way() -> None:
         mapping_entry=entries[2],
         yahoo_hits=[],
         venues=VENUES,
+        abroad=(),
         source="openfigi",
         asked_local=True,
         asked_yahoo=False,
@@ -342,6 +348,7 @@ def test_the_ticker_rung_carries_its_own_question_and_needs_no_flag() -> None:
         mapping_entry=None,
         yahoo_hits=symbology.parse_yahoo_search((FIX / "yahoo_search_aapl.json").read_bytes()),
         venues=VENUES,
+        abroad=(),
         source="openfigi",
         asked_local=True,
         asked_yahoo=True,
@@ -369,6 +376,7 @@ def test_each_symbol_rung_is_observed_under_its_own_provider() -> None:
         mapping_entry=symbology.MappingEntry(asked="US0378331005"),
         yahoo_hits=symbology.parse_yahoo_search((FIX / "yahoo_search_aapl.json").read_bytes()),
         venues=VENUES,
+        abroad=(),
         source="openfigi",
         asked_local=True,
         asked_yahoo=True,
@@ -398,6 +406,7 @@ def test_when_both_rungs_name_a_line_openfigis_local_line_is_adopted() -> None:
         mapping_entry=entries[0],
         yahoo_hits=[{"symbol": "APC", "quote_type": "EQUITY"}],
         venues=VENUES,
+        abroad=(),
         source="openfigi",
         asked_local=True,
         asked_yahoo=True,
@@ -421,6 +430,7 @@ def test_yahoo_hits_for_a_subject_yahoo_was_not_asked_about_are_refused() -> Non
             mapping_entry=None,
             yahoo_hits=symbology.parse_yahoo_search((FIX / "yahoo_search_aapl.json").read_bytes()),
             venues=VENUES,
+            abroad=(),
             source="openfigi",
             asked_local=True,
             asked_yahoo=False,
@@ -451,6 +461,7 @@ def test_a_local_line_named_by_the_unfiltered_rung_is_a_hit_not_a_miss() -> None
         mapping_entry=symbology.MappingEntry(asked="US0378331005"),
         yahoo_hits=[],
         venues=VENUES,
+        abroad=(),
         source="openfigi",
         asked_local=True,
         asked_yahoo=False,
@@ -903,13 +914,10 @@ def test_a_live_symbol_is_never_replaced_and_a_dead_one_may_be() -> None:
     ]
 
 
-#: Hong Kong's real repair, recorded 2026-08-12: `6.HK` returns nothing because Yahoo pads Hong Kong
-#: tickers to four digits, and `0006.HK` returns the series. OpenFIGI names `6` on `HKS`, so its
-#: pick is the unpadded spelling for ever; only Yahoo's answer can repair it.
-HK_LOCAL = [{"ticker": "6", "exch_code": "HKS", "composite_figi": "BBG000BBXRX1"}]
-HK_YAHOO = [
-    {"symbol": "0006.HK", "exchange": "HKG", "quote_type": "EQUITY", "name": "Power Assets"}
-]
+#: Two lines of one Hong Kong company, so the two rungs name different ones: Tencent trades in
+#: Hong Kong dollars as `700` and in yuan as `80700`.
+HK_LOCAL = [{"ticker": "80700", "exch_code": "HKS", "composite_figi": None}]
+HK_YAHOO = [{"symbol": "0700.HK", "exchange": "HKG", "quote_type": "EQUITY", "name": "Tencent"}]
 
 
 def _hk(
@@ -917,11 +925,12 @@ def _hk(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     _, symbols, probes = symbology.plan_symbols(
         "hk",
-        isin="HK0006000050",
+        isin="KYG875721634",
         country_iso2="HK",
         mapping_entry=None,
         yahoo_hits=HK_YAHOO if yahoo else [],
         venues=VENUES,
+        abroad=(),
         source="openfigi",
         asked_local=True,
         asked_yahoo=yahoo,
@@ -936,22 +945,22 @@ def test_a_symbol_the_provider_rejected_is_never_proposed_again() -> None:
     stops Yahoo's answer from ever being adopted. The control makes the two rules disagree — with
     nothing known dead, the local line wins as it always has."""
     symbols, _ = _hk(dead=None)
-    assert [s["symbol"] for s in symbols] == ["6.HK"], "the control: the local line comes first"
+    assert [s["symbol"] for s in symbols] == ["80700.HK"], "the control: the local line comes first"
 
-    symbols, probes = _hk(dead="6.HK")
-    assert [s["symbol"] for s in symbols] == ["0006.HK"]
-    # THE OBSERVATIONS ARE UNTOUCHED: OpenFIGI did name `6.HK`, and that stays recorded.
+    symbols, probes = _hk(dead="80700.HK")
+    assert [s["symbol"] for s in symbols] == ["0700.HK"]
+    # THE OBSERVATIONS ARE UNTOUCHED: OpenFIGI did name `80700.HK`, and that stays recorded.
     assert [(p["provider"], p["outcome"], p["value"]) for p in probes] == [
-        ("openfigi", "hit", "6.HK"),
-        ("yahoo", "hit", "0006.HK"),
+        ("openfigi", "hit", "80700.HK"),
+        ("yahoo", "hit", "0700.HK"),
     ]
 
     # The same spelling in another case is the same symbol.
-    symbols, _ = _hk(dead="6.hk")
-    assert [s["symbol"] for s in symbols] == ["0006.HK"]
+    symbols, _ = _hk(dead="80700.hk")
+    assert [s["symbol"] for s in symbols] == ["0700.HK"]
 
     # No other candidate: nothing is proposed, and the dead symbol is not re-adopted.
-    symbols, _ = _hk(dead="6.HK", yahoo=False)
+    symbols, _ = _hk(dead="80700.HK", yahoo=False)
     assert symbols == []
 
 
@@ -1038,3 +1047,120 @@ def test_dead_symbols_asks_only_about_the_securities_named() -> None:
     cur = _Recording([("b", "6.HK")])
     assert symbology.dead_symbols(cur, ["b", "a", "b"]) == {"b": "6.HK"}
     assert cur.calls[0][1] == (symbology.SYMBOL_PROVIDER, ["a", "b"])
+
+
+#: Where a company with no line at home is priced, as `market.abroad_venue` seeds it.
+ABROAD = (
+    symbology.AbroadVenue("HK", ".HK"),
+    symbology.AbroadVenue("FP", ".PA"),
+    symbology.AbroadVenue("BB", ".BR"),
+    symbology.AbroadVenue("PL", ".LS"),
+    symbology.AbroadVenue("IM", ".MI", "^1[A-Z]"),
+    symbology.AbroadVenue("SM", ".MC"),
+    symbology.AbroadVenue("LN", ".L", "^0[0-9A-Z]{3}$"),
+    symbology.AbroadVenue("SJ", ".JO"),
+    symbology.AbroadVenue("NA", ".AS"),
+    symbology.AbroadVenue("AT", ".AX"),
+    symbology.AbroadVenue("GY", ".DE"),
+)
+HOMES: dict[str, list[tuple[str, str]]] = {
+    "US": [("US", "")],
+    "CN": [("C1", ".SS"), ("C2", ".SZ")],
+    "NL": [("NA", ".AS")],
+    "CH": [("SW", ".SW"), ("SE", ".SW")],
+    "FR": [("FP", ".PA")],
+    "TH": [("TB", ".BK")],
+    "BR": [("BZ", ".SA"), ("BS", ".SA")],
+}
+
+
+def _answered(name: str, country: str, dead: str | None = None) -> tuple[str | None, str | None]:
+    """The symbol adopted and the local rung's outcome, over OpenFIGI's stored answer for `name`.
+
+    `openfigi_mapping_abroad.json` holds nine answers whole, as the lane stored them in 2026-11.
+    """
+    entry = json.loads((FIX / "openfigi_mapping_abroad.json").read_text())[name]
+    hits = symbology.parse_mapping(json.dumps([entry["answer"]]).encode(), asked=[entry["isin"]])[
+        0
+    ].hits
+    _, symbols, probes = symbology.plan_symbols(
+        "sid",
+        isin=entry["isin"],
+        country_iso2=country,
+        mapping_entry=None,
+        yahoo_hits=[],
+        venues=HOMES,
+        abroad=ABROAD,
+        source="openfigi",
+        asked_local=True,
+        asked_yahoo=False,
+        dead_symbol=dead,
+        local_hits=hits,
+    )
+    adopted = str(symbols[0]["symbol"]) if symbols else None
+    return adopted, str(probes[0]["outcome"])
+
+
+@pytest.mark.parametrize(
+    ("name", "country", "dead", "want"),
+    [
+        # An H-share has no line in Shanghai or Shenzhen. Yahoo pads the Hong Kong number.
+        ("petrochina", "CN", None, "0857.HK"),
+        # Dutch, and traded in Paris: Milan's `1AIR` comes after it, Frankfurt last.
+        ("airbus", "NL", None, "AIR.PA"),
+        # Dutch, and traded in Frankfurt: Milan's `1RDC` is Milan's own copy of the line.
+        ("redcare", "NL", None, "RDC.DE"),
+        ("mfe", "NL", None, "MFEA.MI"),
+        # Swissquote is at home on SIX, so London's `0QLD` is never reached.
+        ("swissquote", "CH", None, "SQN.SW"),
+        # A live home line stays, whatever trades abroad.
+        ("coca_cola_hbc", "CH", None, "CCH.SW"),
+        # The home line died: a US exchange listing comes before any venue abroad …
+        ("garmin", "CH", "GRMN.SW", "GRMN"),
+        # … and where the company has none, the venues in order.
+        ("coca_cola_hbc", "CH", "CCH.SW", "CCH.L"),
+        # A dead home line is not offered again as a line abroad, though its venue is on the list.
+        ("airbus", "FR", "AIR.PA", "AIR.MC"),
+        # An ADR on the New York exchange has no home line and no need of one: the caller already
+        # falls back to its US ticker.
+        ("an_adr", "BR", None, None),
+        # Yahoo writes neither `/` nor the line it refused under it.
+        ("bdms", "TH", "BDMS/F.BK", "BDMS-F.BK"),
+        ("bdms", "TH", "BDMS-F.BK", None),
+    ],
+)
+def test_a_company_with_no_line_at_home_is_priced_where_it_trades(
+    name: str, country: str, dead: str | None, want: str | None
+) -> None:
+    assert _answered(name, country, dead)[0] == want
+
+
+def test_a_line_abroad_is_the_rung_s_hit() -> None:
+    """OpenFIGI named it. Recorded as a miss, the question would be asked again every month."""
+    assert _answered("petrochina", "CN")[1] == "hit"
+    assert _answered("an_adr", "BR")[1] == "miss"
+
+
+def test_an_unknown_country_and_a_us_company_take_no_line_abroad() -> None:
+    lines = [{"ticker": "0QLD", "exch_code": "LN"}, {"ticker": "ABC", "exch_code": "FP"}]
+    for country in (None, "US"):
+        assert symbology.pick_line_abroad(country, lines, HOMES, ABROAD, home_is_dead=True) is None
+    assert symbology.pick_line_abroad("NL", lines, HOMES, ABROAD, home_is_dead=False) == "ABC.PA"
+    assert symbology.pick_line_abroad("NL", lines[:1], HOMES, ABROAD, home_is_dead=False) is None, (
+        "London's own copy of a foreign company's line is not where the company trades"
+    )
+
+
+@pytest.mark.parametrize(
+    ("ticker", "suffix", "want"),
+    [
+        ("857", ".HK", "0857.HK"),
+        ("857", ".AX", "857.AX"),
+        ("82318", ".HK", "82318.HK"),
+        ("HPS/A", ".TO", "HPS-A.TO"),
+        ("VESTA*", ".MX", "VESTA.MX"),
+        ("BRK/B", "", "BRK-B"),
+    ],
+)
+def test_a_listing_is_spelled_as_yahoo_writes_it(ticker: str, suffix: str, want: str) -> None:
+    assert yahoo_chart.listing(ticker, suffix) == want

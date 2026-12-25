@@ -42,6 +42,17 @@ def _venues(conn: Any) -> dict[str, list[tuple[str, str]]]:
         return out
 
 
+def _abroad(conn: Any) -> list[sym.AbroadVenue]:
+    """Where a company with no line at home is priced, best first (`market.abroad_venue`)."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "select a.exch_code, e.suffix, a.foreign_lines from market.abroad_venue a"
+            " join market.exchange e on e.exch_code = a.exch_code where e.enabled"
+            " order by a.preference"
+        )
+        return [sym.AbroadVenue(*row) for row in cur.fetchall()]
+
+
 @dg.asset(
     partitions_def=symbology_subjects,
     backfill_policy=dg.BackfillPolicy.multi_run(SYMBOLOGY_PER_RUN),
@@ -118,6 +129,7 @@ def security_symbology(
         # one whose local symbol is being adopted now.
         attributes = sym.attributes_for(conn, list(context.partition_keys))
         venues = _venues(conn)
+        abroad = _abroad(conn)
         # THE SYMBOL THE PRICE LANE LAST REJECTED ALONE, per subject: never re-proposed, and the
         # only held symbol a pick may replace (Stage 3b).
         dead = sym.dead_symbols(conn, list(context.partition_keys))
@@ -158,6 +170,7 @@ def security_symbology(
             mapping_entry=mapping_entry,
             yahoo_hits=yahoo_hits,
             venues=venues,
+            abroad=abroad,
             source="openfigi",
             asked_local=sym.NEEDS_SYMBOL in local_asked,
             asked_yahoo=bool(yahoo.get(sid)),
