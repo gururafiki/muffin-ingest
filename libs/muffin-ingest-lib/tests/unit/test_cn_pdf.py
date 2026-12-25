@@ -3406,3 +3406,18 @@ def test_a_region_table_in_the_older_form_s_words_is_read_after_a_table_this_for
     assert found["中国大陆"] / found["香港"] == pytest.approx(155_854 / 8_725)
     # Without a table this form reads first, it reads nothing: the older forms' reading stands.
     assert not [r for r in cn_pdf.parse_segment_page(regions) if r.axis == "cninfo:分地区"]
+
+
+def test_each_page_is_itemised_once_however_many_forms_look_at_it() -> None:
+    """A report the current forms do not read is looked at again by the older forms, over the same
+    pages. Placing every character of a page is the reader's cost, so it is done once."""
+    asked: list[int] = []
+    cover = [TextItem("2025年年度报告", 200.0, 790.0, 300.0)]
+
+    def items_of(_document: object, index: int) -> list[TextItem]:
+        asked.append(index)
+        return cover if index == 0 else [TextItem(f"营业收入 {index}", 50.0, 700.0, 90.0)]
+
+    result = cn_pdf.segment_facts_from_pdf(_blank_pages(5), items_of=items_of)
+    assert (result.facts, result.period_ending) == ([], "2025-12-31")
+    assert asked == [0, 1, 2, 3, 4]

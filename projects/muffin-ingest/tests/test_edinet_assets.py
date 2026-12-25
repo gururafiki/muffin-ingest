@@ -795,6 +795,61 @@ def test_a_check_that_compared_nothing_never_passes(
     assert (_values(evaluation)["compared"], _values(evaluation)["not_held"]) == (0, 2)
 
 
+def test_a_run_of_filers_takes_the_day_s_verdict_and_the_daily_job_judges_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: Edinet
+) -> None:
+    """Dagster adds the check to every run that materialises the asset, and each run read the same
+    seventh of the grid. The first run of a day judges, the runs after it take that verdict, the
+    daily job judges whatever they said, and yesterday's verdict is nobody's."""
+    asked: list[int] = []
+
+    def newest(conn: object, codes: Sequence[str]) -> dict[str, str]:
+        asked.append(len(codes))
+        return {}
+
+    monkeypatch.setattr(fe, "all_filers", lambda conn: ["E00048", "E00838"])
+    monkeypatch.setattr(checks, "in_rotation", lambda code, day: True)
+    monkeypatch.setattr(fe, "newest_reports", newest)
+    monkeypatch.setattr(fe, "unread", lambda conn, days: fe.Unread(0, 0, 0))
+    instance = dg.DagsterInstance.ephemeral()
+    instance.add_dynamic_partitions(EDINET_FILER_PARTITION, ["E00048", "E00838"])
+
+    def filers() -> dg.AssetCheckEvaluation:
+        result = dg.materialize(
+            [raw.raw_edinet_filings, core.edinet_segment, checks.tagged_business_splits_agree],
+            instance=instance,
+            tags={
+                ASSET_PARTITION_RANGE_START_TAG: "E00048",
+                ASSET_PARTITION_RANGE_END_TAG: "E00838",
+            },
+            run_config={"ops": {"raw_edinet_filings": {"config": {"pace_seconds": 0.0}}}},
+            resources=resources(tmp_path),
+        )
+        return result.get_asset_check_evaluations()[0]
+
+    first = filers()
+    assert (len(asked), _values(first)["not_held"], "judged_in" in first.metadata) == (1, 0, False)
+    second, third = filers(), filers()
+    assert len(asked) == 1, "the day's verdict was taken, not judged again"
+    for taken in (second, third):
+        assert (taken.passed, taken.severity) == (first.passed, first.severity)
+        assert _values(taken)["filers"] == 2
+        assert _values(taken)["judged_in"] == _values(second)["judged_in"]
+
+    job = loaded_defs().resolve_job_def(automation.EDINET_READ_CHECK_JOB)
+    job.execute_in_process(instance=instance, resources=resources(tmp_path), raise_on_error=False)
+    assert len(asked) == 2, "the daily job judges whatever today's runs said"
+
+    class Tomorrow(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:  # type: ignore[override]
+            return datetime.now(tz) + timedelta(days=1)
+
+    monkeypatch.setattr(checks, "datetime", Tomorrow)
+    filers()
+    assert len(asked) == 3, "yesterday's verdict is not today's"
+
+
 def test_each_filer_is_checked_once_a_week() -> None:
     days = range(738_000, 738_000 + checks.ROTATION_DAYS)
     for code in ("E00048", "E00838", "E99999"):

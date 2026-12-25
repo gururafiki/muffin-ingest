@@ -2199,7 +2199,19 @@ def segment_facts_from_pdf(
     another measure. 国金证券's note restates its industry table to the yuan, so it stays unread."""
     import pypdfium2 as pdfium
 
-    read_items = items_of or page_items
+    itemise = items_of or page_items
+    #: EACH PAGE IS ITEMISED ONCE. Placing every character of a page takes about 20 ms, and a report
+    #: the current forms do not read was itemised twice over its first ninety pages, by them and
+    #: then by the older forms, and again by the note where the two overlap. Over 300 reports drawn
+    #: at random it was 16% of the time (572 s of processor against 480), and no report read
+    #: differently (2026-12-25).
+    itemised: dict[int, list[TextItem]] = {}
+
+    def read_items(document: object, index: int) -> list[TextItem]:
+        if index not in itemised:
+            itemised[index] = itemise(document, index)
+        return list(itemised[index])
+
     document = pdfium.PdfDocument(body)
     try:
         found = _tables(document, scan_pages, read_items)

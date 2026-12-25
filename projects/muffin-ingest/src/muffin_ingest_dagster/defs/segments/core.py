@@ -7,6 +7,7 @@ import time
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from datetime import date, timedelta
+from functools import partial
 from typing import Any
 
 import dagster as dg
@@ -15,6 +16,7 @@ from muffin_ingest.facets import cn_child, fx, sec_segments, segments
 from muffin_ingest.facets import cninfo as cn
 from muffin_ingest.facets import dart as fd
 from muffin_ingest.facets import nse as fn
+from muffin_ingest.facets.cn_pdf import CnParseResult
 from muffin_ingest.writers import dedupe_by, upsert
 
 from muffin_ingest_dagster.defs.sec.partitions import FILERS_PER_RUN, sec_filers
@@ -39,6 +41,7 @@ from muffin_ingest_dagster.defs.segments.raw import (
 )
 from muffin_ingest_dagster.lib import segment_tables
 from muffin_ingest_dagster.lib.io_managers import RawStore
+from muffin_ingest_dagster.lib.readers import in_order
 from muffin_ingest_dagster.lib.resources import Postgres
 from muffin_ingest_dagster.lib.runtime import stop_at
 
@@ -416,7 +419,7 @@ def cninfo_segment(
 ) -> dg.MaterializeResult[None]:
     """Per filer: the newest search's announcements, and those of every later page the history walk
     stored, into `security_filing`, then every due full report raw holds, each read in its own
-    child process (`cn_child`), one transaction per report.
+    child process (`cn_child`), two at a time (`in_order`), and written one transaction per report.
 
     A REPORT IS MARKED READ ONLY WHEN SOMETHING SETTLED HAPPENED TO IT: parsed, absent, too large or
     unreadable. A report stage 1 did not fetch is left due, and a refusal never reaches here.
@@ -431,6 +434,20 @@ def cninfo_segment(
         known = fx.known_currencies(conn)
         vocabulary = segments.vocabulary(conn, cn.REGULATOR)
         note = cn.note_vocabulary(conn)
+
+    def reading(
+        key: str, light: Sequence[Mapping[str, Any]], filing: cn.Filing
+    ) -> CnParseResult | cn_child.Unreadable | None:
+        """What a report's document says; None where raw holds no document to read, or no time is
+        left to read it."""
+        held = cn.held_report(light, filing.accession)
+        if time.time() >= stop or held is None or held.pruned or held.outcome != "answered":
+            return None
+        documents = raw_store.stored_rows_where(
+            CNINFO_FILINGS, key, {"accession": filing.accession}
+        )
+        body = cn.report_body(documents, held)
+        return None if body is None else cn_child.read(body, note=note)
 
     for key in keys:
         filer = found.get(key)
@@ -483,7 +500,7 @@ def cninfo_segment(
 
         with postgres.connect() as conn:
             revenue = cn.annual_revenue(conn, filer.security_ids) if due else {}
-            for filing in due:
+            for filing, result in in_order(partial(reading, key, light), due):
                 stats["filings"] += 1
                 if time.time() >= stop:
                     stats["unreached"] += 1
@@ -509,14 +526,9 @@ def cninfo_segment(
                     )
                     as_of = held.fetched_at
                 if held is not None and held.outcome == "answered":
-                    documents = raw_store.stored_rows_where(
-                        CNINFO_FILINGS, key, {"accession": filing.accession}
-                    )
-                    body = cn.report_body(documents, held)
-                    if body is None:
+                    if result is None:
                         stats["not_held"] += 1
                         continue
-                    result = cn_child.read(body, note=note)
                     if isinstance(result, cn_child.Unreadable):
                         outcome = "unreadable"
                         context.log.warning(

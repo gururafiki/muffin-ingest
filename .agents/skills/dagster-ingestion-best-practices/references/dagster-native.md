@@ -203,7 +203,9 @@ the evaluation with the first tick's cursor.
 - Raising a pool above 1 makes in-run pacing N× looser — note it beside the pool.
 - **`granularity: run` holds every pool a run names for the whole run.** Every stage-2 asset and the
   heartbeat share `sql`, so one long run queues every lane. Measured: the heartbeat ran 111 s late
-  behind `daily_prices` (open: `docs/deferred/2026-09-16-sql-pool-run-granularity-blocks-every-lane.md`).
+  behind `daily_prices`; the heartbeat now takes no pool, and `dagster/priority` puts the short lanes
+  first. The slot was still held 21.4 of 24 hours on 2026-12-24, over half of it reading PDFs and
+  downloading (`docs/deferred/2026-09-16-sql-pool-run-granularity-blocks-every-lane.md`).
 - Pace to what the vendor tolerates **per minute**, not per run. One observation each: a nightly run
   at ~42 calls/min was refused at call 329, and a backfill at ~14/min finished 601 calls. That is a
   starting point, not a known limit.

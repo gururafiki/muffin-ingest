@@ -5,7 +5,9 @@ No provider call: a reader change re-reads files already on disk.
 
 import time
 from collections import Counter
+from collections.abc import Mapping
 from datetime import date, timedelta
+from functools import partial
 from typing import Any
 
 import dagster as dg
@@ -24,6 +26,7 @@ from muffin_ingest_dagster.defs.hkex.raw import FRESH_LIST, HKEX_FILINGS
 from muffin_ingest_dagster.defs.segments.raw import FRESH_FLOOR
 from muffin_ingest_dagster.lib import partitioned, segment_tables
 from muffin_ingest_dagster.lib.io_managers import RawStore
+from muffin_ingest_dagster.lib.readers import in_order
 from muffin_ingest_dagster.lib.resources import Postgres
 from muffin_ingest_dagster.lib.runtime import stop_at
 
@@ -201,7 +204,7 @@ def hkex_segment(
     context: AssetExecutionContext, postgres: Postgres, raw_store: RawStore
 ) -> dg.MaterializeResult[None]:
     """Per filer: every due report raw holds, read in its own child process (`cn_child`, the English
-    reader), one transaction per report.
+    reader), two at a time (`in_order`), and written one transaction per report.
 
     A REPORT IS MARKED READ ONLY WHEN SOMETHING SETTLED HAPPENED TO IT: parsed, absent, too large or
     unreadable. A report stage 1 did not fetch is left due, and a refusal never reaches here."""
@@ -216,6 +219,25 @@ def hkex_segment(
         parser_version = segments.vocabulary(conn, fh.REGULATOR).parser_version
         vocabulary = fh.note_vocabulary(conn)
 
+    def reading(
+        key: str, held_by: Mapping[str, fh.Held], filing: fh.Filing
+    ) -> CnParseResult | cn_child.Unreadable | None:
+        """What a report's document says; None where raw holds no document to read, or no time is
+        left to read it."""
+        held = held_by.get(filing.accession)
+        if time.time() >= stop or held is None or held.outcome != "answered":
+            return None
+        if vocabulary is None:
+            return None
+        stored = raw_store.stored_rows_where(HKEX_FILINGS, key, {"accession": filing.accession})
+        published = filing.filing_date.isoformat() if filing.filing_date else None
+        return cn_child.read(
+            bytes(stored[0]["body"]),
+            limit_mb=CHILD_MB,
+            note=vocabulary.note,
+            english=cn_child.English(fh.MEMBER_PREFIX, vocabulary.axes, published),
+        )
+
     for key in keys:
         filer = found.get(key)
         if filer is None:
@@ -227,7 +249,8 @@ def hkex_segment(
         held_by = fh.held_reports(light)
         fetched_now = sorted(a for a, h in held_by.items() if h.run_id == run_id)
         with postgres.connect() as conn:
-            for filing in fh.filings(conn, filer.security_ids, fetched_now):
+            due = fh.filings(conn, filer.security_ids, fetched_now)
+            for filing, answer in in_order(partial(reading, key, held_by), due):
                 stats["filings"] += 1
                 if time.time() >= stop:
                     stats["unreached"] += 1
@@ -239,19 +262,9 @@ def hkex_segment(
                 outcome = {"absent": "no_report"}.get(held.outcome, held.outcome)
                 result: CnParseResult | None = None
                 if held.outcome == "answered":
-                    stored = raw_store.stored_rows_where(
-                        HKEX_FILINGS, key, {"accession": filing.accession}
-                    )
-                    answer = cn_child.read(
-                        bytes(stored[0]["body"]),
-                        limit_mb=CHILD_MB,
-                        note=vocabulary.note,
-                        english=cn_child.English(
-                            fh.MEMBER_PREFIX,
-                            vocabulary.axes,
-                            filing.filing_date.isoformat() if filing.filing_date else None,
-                        ),
-                    )
+                    if answer is None:
+                        stats["not_held"] += 1
+                        continue
                     if isinstance(answer, cn_child.Unreadable):
                         outcome = "unreadable"
                         context.log.warning(

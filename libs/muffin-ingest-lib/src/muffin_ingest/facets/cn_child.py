@@ -39,6 +39,8 @@ from muffin_ingest.facets.segment_note import Heading, Label, NoteVocabulary
 LIMIT_MB = 768
 #: A report taking longer than this is a pathological one: the child is killed.
 TIMEOUT_S = 120.0
+#: How far the child yields the processor to its container's other work (0 to 19).
+CHILD_NICE = 10
 #: How the child is started. `-P` keeps the working directory off `sys.path`.
 _COMMAND = (sys.executable, "-P", "-m", "muffin_ingest.facets.cn_child")
 
@@ -139,6 +141,8 @@ def _main(argv: list[str]) -> int:
     note = note_from_json(argv[3]) if len(argv) > 3 else None
     mops_period = argv[4] if len(argv) > 4 and argv[4] else None
     english = json.loads(argv[5]) if len(argv) > 5 else None
+    # A lane reads several reports at once for hours: whatever else runs beside them goes first.
+    os.nice(CHILD_NICE)
     limit = limit_mb * 1024 * 1024
     try:
         resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
