@@ -510,6 +510,9 @@ all at once a floor later: read the stored ages before predicting the daily cost
 - **A new answer for one metric must not move the others.** Splits are shared across an axis, so a
   revenue split newly found pulled assets, goodwill and capital expenditure off the complete ones
   they had. Let the others keep theirs and follow the new one only where they have none.
+- **A split can add up and name every part wrongly.** Epiroc prints each region's sum on the line that
+  names the next region. Reconciling cannot see it: read the printed page of a sample of what a change
+  GAINS, and give each wrong shape you find a check over all of them.
 - **Two concepts for one line are two figures.** Revenue from contracts beside total revenue shares
   one key, and the second was dropped. Keep it under its concept.
 

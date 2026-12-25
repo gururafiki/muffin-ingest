@@ -2023,7 +2023,8 @@ _INCOME_LINE = re.compile(
 _BRIDGE = re.compile(
     r"(?i)\b(ifrs|ajustements?|adjust(ed|ments?|ing items)|retraitements?|justering(ar)?"
     r"|reconcil\w*"
-    r"|(dis)?continu(ed|ing)|core results|(non-)?recurring|(reporting|reportable) segments?"
+    r"|(dis)?continu(ed|ing)|(core|reported) results|(non-)?recurring"
+    r"|(reporting|reportable) segments?"
     r"|parent company|moderselskabet?|inter-?se[cg]\w*|intra-?group|extern\w*|terceros"
     r"|otros segmentos|third part\w*|excluding|included in|hedging|subsidiaries|years?)\b"
 )
@@ -2040,6 +2041,27 @@ def _no_split(members: Sequence[tuple[str, float]]) -> bool:
     )
     taken_off = len(held) == 2 and min(value for _, value in held) < 0
     return 2 * sum(income) >= len(held) or parts < 2 or taken_off
+
+
+def _demoted(facts: list[SegmentFact]) -> list[SegmentFact]:
+    """The facts with any split made ONLY of the sides of a bridge unplaced: Hikma's `Core results`
+    and `Reported results` of its smallest division were served as 100% of its revenue. The figures
+    are kept. NOT A SPLIT BY KIND OF INCOME, and in Europe only: in Hong Kong a lessor's lines are
+    `Finance lease income` and `Advisory fee income`, a developer's `Rental income`, and
+    `The PRC (excluding Hong Kong and Taiwan)` is a place (879 reports, 2026-12-25)."""
+    groups: dict[tuple[str, str, str, str, str | None], list[SegmentFact]] = {}
+    for f in facts:
+        if f.partition_id:
+            key = (f.axis, f.metric_code, f.period_type, f.period_ending, f.parent_member)
+            groups.setdefault(key, []).append(f)
+    refused: set[int] = set()
+    for group in groups.values():
+        names = [f.member_code.split(":", 1)[-1] for f in group if f.value]
+        if names and all(_BRIDGE.search(n) for n in names):
+            refused |= {id(f) for f in group}
+    return [
+        replace(f, partition_id=0, reconciled_to=None) if id(f) in refused else f for f in facts
+    ]
 
 
 def _own_lines(
@@ -2159,10 +2181,18 @@ def _kinds_of_line(line: Line, kind: str, vocabulary: NoteVocabulary) -> str:
     under prose that mentions its areas): a list of countries nearly always holds one it knows."""
     if not vocabulary.members:
         return kind
-    places = sum(_kind_of_member(name, vocabulary) == "geography" for name, _ in line.members)
-    if 2 * places > len(line.members):
+    # AND MOSTLY PLACES AMONG THOSE WITH A FIGURE: Tate & Lyle's 2024 column holds three regions at
+    # nil beside the two product lines the split is made of. (Both counts: Aegon's
+    # segments are the Americas, the UK and two divisions that state nothing for the year.)
+
+    def places(names: Sequence[str]) -> int:
+        return sum(_kind_of_member(name, vocabulary) == "geography" for name in names)
+
+    names = [name for name, _ in line.members]
+    held = [name for name, value in line.members if value]
+    if 2 * places(names) > len(names) and 2 * places(held) > len(held):
         return "geography"
-    return "business" if kind == "geography" and not places else kind
+    return "business" if kind == "geography" and not places(held) else kind
 
 
 def _days(start: str, end: str) -> int:
@@ -2183,6 +2213,7 @@ def read_note(
     own_totals: bool = False,
     own_scale: float | None = None,
     elsewhere: Set[SplitKey] = frozenset(),
+    parts_only: bool = False,
 ) -> NoteRead:
     """Every split a note's tables state, as `SegmentFact`s.
 
@@ -2200,6 +2231,10 @@ def read_note(
     `fallback` anchors are tried only for a table that places nothing against `anchors`, so a table
     read today reads the same: EDINET passes the segment totals the filing tags
     (`edinet.segment_total_contexts`), the figure a bank's gross-profit split adds up to.
+
+    `own_totals` (ESEF) adds a last pass over the lines a table adds up itself (`_own_lines`), at
+    `own_scale` where a table states no unit, and never into a split `elsewhere` holds. `parts_only`
+    (ESEF) leaves a split that names no part of the company unplaced (`_demoted`).
     """
     out = NoteRead()
     kind: str | None = None
@@ -2322,8 +2357,9 @@ def read_note(
         (`_year_tables`, Europe only)."""
         parts = _year_tables(table) if vocabulary.spaced else [table]
         if len(parts) == 1:
-            return attempt_one(table, table_kind, scale, hint, by_tag=by_tag, other=other)
-        facts: list[SegmentFact] = []
+            facts, refused = attempt_one(table, table_kind, scale, hint, by_tag=by_tag, other=other)
+            return _demoted(facts) if parts_only else facts, refused
+        facts = []
         refused = False
         for part in parts:
             part_facts, part_refused = attempt_one(
@@ -2331,7 +2367,7 @@ def read_note(
             )
             facts += [f for f in part_facts if _of_year(f.period_ending, part.year)]
             refused = refused or part_refused
-        return facts, refused
+        return _demoted(facts) if parts_only else facts, refused
 
     def keep(facts: list[SegmentFact]) -> list[SegmentFact]:
         """THE FIRST TABLE TO STATE A SPLIT KEEPS IT. LVMH restates its business lines in a

@@ -323,6 +323,12 @@ ssh muffin 'python3 /tmp/claude-gate/nordic/note_gate_classify.py /tmp/claude-ga
   lost 0" for four versions of one change, and three of them dropped or unplaced figures. A targeted
   re-read of the ~30 reports it names takes seconds against the gate's 20-40 minutes, but must write
   the gate's own row format (values as rounded floats), or nothing compares equal.
+- **READ THE GAINS, NOT ONLY THE LOSSES.** A gained split that adds up can still name every part wrongly:
+  Epiroc prints each region's sum on the line that names the next region, and it sat among the gains of
+  eight comparisons (2026-12-25). `note_gate_shifted.py <base> <new> <raw_esef_filings dir>` finds that
+  shape. Prove it fires on a reading known to be wrong before believing an empty list, and read new
+  splits with ONE member: that is how Hikma's `Core results`, 100% of its revenue, was found.
+- **Run mutations only over a clean run that passes**, or one broken test "catches" every mutant.
 - **A year move is judged by the filer's other reports**: `note_gate_classify.py` counts the new
   dates another report states with the same member, metric and value, against the old ones.
 - **Counts of splits gained and lost are not the verdict; the dating is.** A change of period type

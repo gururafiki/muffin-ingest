@@ -1,6 +1,6 @@
 """ESEF: splits a table adds up itself, and pages whose layout only their classes state.
 
-Eighteen real reports from filings.xbrl.org, cut 2026-12-24 to what `read_report` reads: the
+Twenty real reports from filings.xbrl.org, cut 2026-12-24 to what `read_report` reads: the
 segment-note blocks and every non-dimensional monetary fact. The reader placed none of the splits
 asserted here before; each report is one shape the read over 3,697 held reports found.
 """
@@ -284,3 +284,78 @@ def test_a_sum_under_a_heading_is_read_where_it_says_it_is_one() -> None:
     """Mondi sets `Africa` over South Africa and the rest of it, and closes with `Africa total`."""
     split = _splits("mondi_2024-12-31.json.gz")[("geography", "2024", "revenue")]
     assert split["Africa total"] == 747.0 and split["Western Europe total"] == 2_454.0
+
+
+def test_empty_rows_do_not_make_a_business_split_geography() -> None:
+    """Tate & Lyle's 2024 column holds North America, Asia and Europe at nil, under a business it
+    had not bought yet, beside its two product lines."""
+    splits = _splits("tate_2025-03-31.json.gz")
+    assert ("geography", "2024", "revenue") not in splits
+    assert any(k[0] != "geography" and k[1] == "2024" for k in splits)
+
+
+def test_segments_that_are_mostly_places_need_most_of_them_to_hold_a_figure() -> None:
+    def kind(**members: float) -> str:
+        line = sn.Line(label="", members=list(members.items()), total=None)
+        return sn._kinds_of_line(line, "business", VOCABULARY.note)
+
+    assert kind(France=5.0, Spain=3.0, Wholesale=1.0) == "geography"
+    assert kind(France=0.0, Spain=0.0, Wholesale=1.0) == "business"
+    assert kind(France=5.0, Spain=3.0, Wholesale=0.0, Retail=0.0) == "business"
+
+
+def _placed(*members: tuple[str, float]) -> list[int]:
+    facts = [
+        sn.SegmentFact(
+            axis="esef:segments", member_code=f"esef:{name}", parent_axis=None, parent_member=None,
+            metric_code="revenue", value=value, period_type="annual",
+            period_start="2025-01-01", period_ending="2025-12-31", currency="GBP",
+            partition_id=1, reconciled_to=40.0,
+        )
+        for name, value in members
+    ]  # fmt: skip
+    return [f.partition_id for f in sn._demoted(facts)]
+
+
+def test_a_split_that_names_no_part_of_the_company_is_not_placed() -> None:
+    """Hikma's three columns for its smallest division were served as 100% of its revenue."""
+    assert _placed(("Core results", 40.0), ("Exceptional items", 0.0)) == [0, 0]
+    assert _placed(("Core results", 21.0), ("Reported results", 21.0)) == [0, 0]
+
+
+def test_one_real_part_keeps_the_split() -> None:
+    """CMC Markets' two businesses are `Trading` and `Investing`."""
+    assert _placed(("Trading", 286.0), ("Investing", 55.0)) == [1, 1]
+    assert _placed(("Americas", 9.0), ("Adjustments", -1.0)) == [1, 1]
+    # A split by kind of income is a lessor's own business lines.
+    assert _placed(("Finance lease income", 260.9), ("Advisory fee income", 3.5)) == [1, 1]
+
+
+def test_hikma_s_columns_from_core_to_reported_are_kept_and_not_placed() -> None:
+    assert not _splits("hikma_2025-12-31.json.gz")
+    body = gzip.decompress((FIXTURES / "hikma_2025-12-31.json.gz").read_bytes())
+    facts = esef.read_report(body, VOCABULARY).note.facts
+    assert ("esef:Core results", 40 * M, 0) in {
+        (f.member_code, f.value, f.partition_id) for f in facts
+    }
+
+
+def test_the_bridge_rule_is_europe_s_alone() -> None:
+    """A Hong Kong report names a place `The PRC (excluding Hong Kong and Taiwan)`."""
+    table = "<p>Segment information</p><table>" + "".join(
+        "<tr>" + "".join(f"<td>{c}</td>" for c in row) + "</tr>"
+        for row in (["2025", "Core results", "Excluding one-offs", "Total"],
+                    ["Revenue", "60", "40", "100"])
+    ) + "</table>"  # fmt: skip
+    anchor = sn.Anchor("ifrs-full:Revenue", 100e6, "2025-01-01", "2025-12-31", None, "EUR")
+    note = VOCABULARY.note
+
+    def partitions(parts_only: bool) -> set[int]:
+        read = sn.read_note(
+            table, [anchor], note, axis_prefix="x:", axes=dict(VOCABULARY.axes),
+            detect_numbers=True, infer_scale=True, parts_only=parts_only,
+        )  # fmt: skip
+        return {f.partition_id for f in read.facts}
+
+    assert partitions(False) == {1}
+    assert partitions(True) == {0}
