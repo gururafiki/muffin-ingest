@@ -1369,6 +1369,11 @@ def _whole_or_exact(cands: Sequence[_Candidate], total: float) -> dict[str, int]
 #: A bank's income before its costs, which its business lines are stated in (the user's decision,
 #: 2026-11-27: a bank is read by its total income where another company is read by its revenue).
 TOTAL_INCOME = "total_income"
+#: An insurer's premiums, a measure of their own (the user's decision, 2026-12-25: shown as
+#: "Premiums", never mixed with or compared to revenue). Arch, Everest and RenaissanceRe state them
+#: by segment and no revenue; Travelers and AIG state their revenue by region and only these by
+#: business.
+PREMIUMS = "premiums"
 #: The concept a rebuilt figure is filed under. It names no taxonomy: the figure is ours.
 REBUILT_CONCEPT = "muffin:BankTotalIncomeRebuilt"
 
@@ -1410,7 +1415,7 @@ def rebuilt_that_adds_up(facts: Sequence[SegmentFact]) -> list[SegmentFact]:
 
 #: The metrics whose segments make up the company. Segment profit never does: ASC 280 asks for a
 #: reconciliation, not an identity.
-_ADDS_UP = ("revenue", TOTAL_INCOME)
+_ADDS_UP = ("revenue", TOTAL_INCOME, PREMIUMS)
 #: A split keeps its column when it reaches at least this much of the company: Alico's revenue from
 #: contracts by fruit is 98% of its total revenue, which it states by two lines only.
 _NEARLY_THE_COMPANY = 0.9
@@ -1943,6 +1948,8 @@ SEGMENT_METRICS = (
     # A bank's business lines are stated as its total income (the user's decision, 2026-11-27).
     # No `xbrl_concept` row reads it: only a `segment_total_concept` row does, scoped by industry.
     "total_income",
+    # An insurer's, the same way (`_premium_facts`).
+    PREMIUMS,
 )
 
 
@@ -2094,8 +2101,47 @@ def segment_facts(
     `sic` is the filer's SEC industry: a concept scoped to an industry (`ConceptSpec.applies_to`) is
     read only for a filer inside it, and never when the industry is unknown. A fallback may place a
     bank's TOTAL INCOME split instead of a revenue split (Santander's segment `GrossProfit`).
+
+    An insurer's premiums are read apart, and added (`_premium_facts`).
     """
-    concepts = tuple(c for c in vocabulary.concepts if c.applies_to(sic))
+    mine = tuple(c for c in vocabulary.concepts if c.applies_to(sic))
+    premiums = tuple(c for c in mine if c.metric_code == PREMIUMS)
+    concepts = tuple(c for c in mine if c.metric_code != PREMIUMS)
+    facts = _company_facts(xml, vocabulary, concepts, sic, extra_facts)
+    return [*facts, *_premium_facts(xml, vocabulary, premiums)] if premiums else facts
+
+
+def _premium_facts(
+    xml: str, vocabulary: Vocabulary, premiums: Sequence[ConceptSpec]
+) -> list[SegmentFact]:
+    """The filing's premiums by segment, read as though it stated nothing else.
+
+    APART, SO THAT NEITHER MOVES THE OTHER. One split is shared by every metric on an axis, and a
+    split learned from premiums would place an insurer's stray segment revenue as if it were the
+    company's. A split needs two lines that state something, as a fallback's does; every other
+    figure is kept, unplaced."""
+    facts = segment_facts_from(
+        xml, vocabulary.axes, premiums, vocabulary.roles, vocabulary.geography
+    )
+    lines: Counter[tuple[object, ...]] = Counter(
+        (_bucket(f), f.partition_id) for f in facts if f.partition_id > 0 and f.value
+    )
+    return [
+        replace(f, partition_id=0, reconciled_to=None)
+        if f.partition_id > 0 and lines[_bucket(f), f.partition_id] < 2
+        else f
+        for f in facts
+    ]
+
+
+def _company_facts(
+    xml: str,
+    vocabulary: Vocabulary,
+    concepts: Sequence[ConceptSpec],
+    sic: int | None,
+    extra_facts: Sequence[RawFact],
+) -> list[SegmentFact]:
+    """`segment_facts` for everything but premiums, `concepts` being the filer's own."""
     fallback = tuple(c for c in vocabulary.fallback_concepts if c.applies_to(sic))
     facts = segment_facts_from(
         xml, vocabulary.axes, concepts, vocabulary.roles, vocabulary.geography, extra_facts
@@ -2105,7 +2151,7 @@ def segment_facts(
     widened = segment_facts_from(
         xml,
         vocabulary.axes,
-        concepts + fallback,
+        (*concepts, *fallback),
         vocabulary.roles,
         vocabulary.geography,
         extra_facts,
