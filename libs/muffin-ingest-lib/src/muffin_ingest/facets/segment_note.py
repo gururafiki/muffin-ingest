@@ -2728,6 +2728,12 @@ def read_note(
             None,
         )  # fmt: skip
         facts, refused = attempt(table, table_kind, scale, hint, by_tag=False)
+        if refused and not facts and vocabulary.exact and kind in axes and kind != table_kind:
+            # SEGMENTS ACROSS, REGIONS DOWN (Suzano's pulp and paper over Asia, Europe, …): most
+            # names are places, and the line that adds up is by segment, as the heading says. In
+            # Brazil only: no other regulator's reports have been read with this rule.
+            table_kind = kind
+            facts, refused = attempt(table, table_kind, scale, hint, by_tag=False)
         if refused and not facts:
             # A geography table whose every reading is of things that are not places: the kind
             # was not established, so nothing is guessed (`_read_table`).

@@ -17,7 +17,8 @@ positions, as `br_note.open_notes` gave them on 2026-12-25, with the filing's ow
   - Totvs: years at two heights in one row;
   - Energisa: eliminations and business combinations in one column;
   - Santander 2017: a bank's list of receivables beside its segment note;
-  - Klabin 2017: words and figures broken into pieces.
+  - Klabin 2017: words and figures broken into pieces;
+  - Suzano: two segments across, regions down.
 """
 
 from __future__ import annotations
@@ -204,6 +205,14 @@ def split(
                 "Distribuição de Gás Canalizado": 795.6,
                 "Holding e Serviços": 750.4,
             },
+        ),
+        # Segments across and regions down: most of the table's names are places.
+        (
+            "suzano_2025",
+            "segments",
+            "revenue",
+            2025,
+            {"Celulose": 37816.1, "Papel": 12299.5},
         ),
         # Its PDF breaks every word and figure: `Conv ersã o`, `1 .6 3 7 .1 9 3`.
         (
