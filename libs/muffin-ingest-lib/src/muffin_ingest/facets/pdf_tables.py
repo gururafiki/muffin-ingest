@@ -326,6 +326,7 @@ def _text(words: Sequence[Word]) -> str:
 
 
 _NOTE_WORD = re.compile(r"(?i)^\(?notes?\.?$")
+_FOOTNOTE = re.compile(r"^\(\d{1,2}\)$")
 
 
 def _before_note(label: Sequence[Word]) -> Sequence[Word]:
@@ -342,6 +343,22 @@ def _figures_from(line: Line) -> int | None:
     # `(Note 8)` closes a label: its number is no figure (Budweiser APAC's non-underlying items).
     while 0 < k < len(line.words) and _NOTE_WORD.match(line.words[k - 1].s):
         k += 1
+    # A YEAR OR A FOOTNOTE'S MARK CLOSING THE LABEL (`Total assets - 2025`, `Costs (2)`), an
+    # ordinary space after it, is no figure; nor is a mark alone at the end of a line of names
+    # (Cemig's `Holding (1)`).
+    for n in (k + 1, k):
+        if (
+            k > 0 and n + 1 < len(line.words)
+            and (YEAR.match(line.words[n].s) or (n == k and _FOOTNOTE.match(line.words[n].s)))
+            and all(w.s in _DASHES for w in line.words[k:n])
+            and all(b.x0 - a.x1 < 0.6 * line.size for a, b in pairwise(line.words[k - 1 : n + 1]))
+            and not all(YEAR.match(w.s) for w in line.words[n + 1 :])
+        ):  # fmt: skip
+            k = n + 1
+            break
+    alone = 0 < k == len(line.words) - 1 and _FOOTNOTE.match(line.words[k].s)
+    if alone and len(line.phrases) > 3:
+        return None
     # A NOTE NUMBER (`5`, `4(a)`) before the figures belongs to the label; the caller drops it.
     figures = line.words[k:]
     if not figures or all(YEAR.match(w.s) for w in figures):
@@ -517,14 +534,32 @@ def _header_top(
 def _grid(header: Sequence[Line], data: Sequence[tuple[Line, int | None]]) -> Grid:
     size = statistics.median(ln.size for ln, _ in data)
     figures = [w for ln, k in data if k is not None for w in ln.words[k:]]
-    edges = sorted(w.x1 for w in figures)
-    clusters: list[list[float]] = []
-    for e in edges:
-        if clusters and e - clusters[-1][-1] <= COLUMN * size:
-            clusters[-1].append(e)
-        else:
-            clusters.append([e])
-    rights = [statistics.median(c) for c in clusters]
+    # A DASH SET IN THE MIDDLE OF ITS COLUMN (Klabin) ends left of the column's figures and is no
+    # column of its own: it ends where the figures it stands under do.
+    amounts = [w for w in figures if w.s not in _DASHES]
+    for ln, k in data:
+        for n in range(k if k is not None else len(ln.words), len(ln.words)):
+            w = ln.words[n]
+            if w.s in _DASHES and (under := [a for a in amounts if a.x0 <= w.x0 and w.x1 <= a.x1]):
+                ln.words[n] = Word(w.s, w.x0, statistics.median(a.x1 for a in under), w.y, w.size)
+    figures = [w for ln, k in data if k is not None for w in ln.words[k:]]
+    rights = _right_edges(figures, size)
+    while True:
+        alone = _dashes_alone(data, rights)
+        if alone is None:
+            break
+        # A COLUMN OF DASHES beside figures that stand on none of its lines is theirs, its dashes
+        # set at the other side of the column (Caixa Seguridade).
+        at, into = alone
+        for ln, k in data:
+            for n in range(k if k is not None else len(ln.words), len(ln.words)):
+                w = ln.words[n]
+                if _nearest(rights, w.x1) == at:
+                    ln.words[n] = Word(
+                        w.s, min(w.x0, rights[into] - 0.1), rights[into], w.y, w.size
+                    )
+        figures = [w for ln, k in data if k is not None for w in ln.words[k:]]
+        rights = _right_edges(figures, size)
     # A NOTE COLUMN: small whole numbers left of the first amounts.
     columns: list[list[Word]] = [[] for _ in rights]
     for w in figures:
@@ -546,6 +581,32 @@ def _grid(header: Sequence[Line], data: Sequence[tuple[Line, int | None]]) -> Gr
     return grid
 
 
+def _right_edges(figures: Sequence[Word], size: float) -> list[float]:
+    clusters: list[list[float]] = []
+    for e in sorted(w.x1 for w in figures):
+        if clusters and e - clusters[-1][-1] <= COLUMN * size:
+            clusters[-1].append(e)
+        else:
+            clusters.append([e])
+    return [statistics.median(c) for c in clusters]
+
+
+def _dashes_alone(
+    data: Sequence[tuple[Line, int | None]], rights: Sequence[float]
+) -> tuple[int, int] | None:
+    """A column holding nothing but dashes, and the one beside it, right before left, that has a
+    figure on none of its lines."""
+    lines = [{_nearest(rights, w.x1): w.s for w in ln.words[k:]} for ln, k in data if k is not None]
+    for at in range(len(rights)):
+        with_it = [cells for cells in lines if at in cells]
+        if any(cells[at] not in _DASHES for cells in with_it):
+            continue
+        for into in (at + 1, at - 1):
+            if 0 <= into < len(rights) and not any(into in cells for cells in with_it):
+                return at, into
+    return None
+
+
 def _nearest(points: Sequence[float], x: float) -> int:
     return min(range(len(points)), key=lambda k: abs(points[k] - x))
 
@@ -559,13 +620,25 @@ def _boundaries(
 ) -> list[float]:
     """Where each column starts, then where the last one ends. Between two columns' figures the
     boundary goes through the gap that cuts the fewest header words, the widest such gap."""
-    words = [w for ln in header for w in ln.words]
+    # A PERIOD OVER THE COLUMNS names none of them, so its words mark no boundary.
+    phrases = [
+        (phrase, len(ln.phrases) == 1)
+        for ln in header for phrase in ln.phrases if not PERIOD.match(_text(phrase))
+    ]  # fmt: skip
+    words = [w for phrase, _ in phrases for w in phrase]
+    # NOR DOES A TITLE ALONE ON ITS LINE: where every boundary would cut a word, its words are left
+    # out (Banco do Brasil's `Informações Gerenciais por Segmento` over eight names). A long word of
+    # one name is no title (`transportation`).
+    naming = [w for phrase, alone in phrases if not (alone and len(phrase) >= 3) for w in phrase]
     out = []
     for k in range(len(rights)):
         lo, hi = (rights[k - 1], lefts[k]) if k else (min(label_right, lefts[0] - size), lefts[0])
         lo, hi = min(lo, hi - 0.5), max(hi, lo + 0.5)
         steps = [lo + (hi - lo) * n / 24 for n in range(25)]
         cuts = [sum(1 for w in words if w.x0 + 0.3 < x < w.x1 - 0.3) for x in steps]
+        if min(cuts):
+            fewer = [sum(1 for w in naming if w.x0 + 0.3 < x < w.x1 - 0.3) for x in steps]
+            cuts = cuts if min(fewer) else fewer
         least = min(cuts)
         runs: list[list[float]] = []
         for x, c in zip(steps, cuts, strict=True):
@@ -664,7 +737,10 @@ def _name_columns(
                     for k in range(first, first + per):
                         names[k].append(_text(phrase))
                     continue
-                if any(x0 + 0.5 < b < x1 - 0.5 for b in bounds[1:-1]) or x0 < bounds[0] - line.size:
+                if (
+                    any(x0 + 0.5 < b < x1 - 0.5 for b in bounds[1:-1])
+                    or x0 < bounds[0] - 1.25 * line.size
+                ):
                     grid.groups.append(_text(phrase))
                     continue
                 names[column((x0 + x1) / 2)].append(_text(phrase))
@@ -738,6 +814,11 @@ PERIOD = re.compile(
     rf"(?i)^\(?(?:for\s+the\s+)?(?:financial\s+)?(?:years?|periods?|\w+\s+months)\s+ended\b"
     rf"|^(?:as\s+)?at\s+(?:\d{{1,2}}\s+)?(?:{_MONTHS})\b|^\d{{1,2}}\s+(?:{_MONTHS})\b"
     rf"|^(?:{_MONTHS})\s+\d"
+    # Portuguese, and the unit set beside it: `Exercício/2025`, `31 de dezembro de 2025`, `R$ mil`.
+    r"|^(?:no\s+)?exerc[ií]cios?\b(?:\s*/|\s+(?:de|findos?|encerrados?|social)\b|$)"
+    r"|^(?:em\s+)?\d{1,2}\s+de\s+[a-zç]+(?:\s+de\s+(?:19|20)\d\d)?$"
+    r"|^\(?(?:em\s+)?R\$\s+(?:mil|milh)"
+    r"|^\(?(?:valores\s+)?(?:expresso\w*\s+)?em\s+milh"
 )
 
 

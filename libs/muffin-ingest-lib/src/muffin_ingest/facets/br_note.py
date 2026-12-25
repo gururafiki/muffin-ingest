@@ -1,0 +1,350 @@
+"""A Brazilian annual report's segment note, from the filing CVM publishes (a DFP).
+
+THE FILING STATES ITS OWN FIGURES TWICE. A DFP is one ZIP: an XML with the balance sheet, income
+statement and cash flow of three years under CVM's fixed chart of accounts, and, inside that XML,
+the company's notes as the PDF it wrote. The segments are only in the PDF. So the note is read as a
+Hong Kong report is (`en_note`), and its splits are held to the XML's figures, which are exact and
+need no finding.
+
+What differs from an English report:
+  * figures are written `40.804.110` and `5,3`, and are turned into `40,804,110` and `5.3` before
+    anything reads them;
+  * the year end over a column is `31/12/25` or `31.12.2025`, and becomes its year;
+  * the words are Portuguese: the vocabulary's rows are the regulator's own (`cvm`).
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+import re
+import xml.etree.ElementTree as ET
+import zipfile
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
+
+from muffin_ingest.facets import en_note
+from muffin_ingest.facets import pdf_tables as pt
+from muffin_ingest.facets import segment_note as sn
+from muffin_ingest.facets.cn_pdf import CnParseResult
+
+#: The attachment holding the notes (`NumeroGrupoRelacionado`); 1653 is the management's report.
+NOTES = "412"
+#: Accounts of CVM's chart.
+REVENUE, TOTAL_ASSETS, OPERATING_RESULT = "3.01", "1", "3.05"
+#: `TipoEmpresa` of a bank.
+BANK = "2"
+#: `EscalaMoeda`: 1 in reais, 2 in thousands of reais.
+SCALES = {"1": 1.0, "2": 1e3}
+
+
+class DfpUnreadable(ValueError):
+    """The body is not a DFP this reader knows."""
+
+
+@dataclass(slots=True)
+class Dfp:
+    year_end: tuple[int, int, int]
+    scale: float
+    #: CVM's kind of company: 1 commercial, 2 a bank, 3 an insurer.
+    company_type: str
+    #: Account code -> (name, [this year, last year, the year before]), the consolidated statements
+    #: where there are any.
+    accounts: dict[str, tuple[str, list[float]]] = field(default_factory=dict)
+    notes: list[bytes] = field(default_factory=list)
+
+
+def _amount(text: str | None) -> float:
+    """`40.804.110`, `40804110`, `-27.122.477,50`."""
+    value = (text or "0").strip()
+    if "," in value or re.fullmatch(r"-?\d{1,3}(?:\.\d{3})+", value):
+        value = value.replace(".", "").replace(",", ".")
+    return float(value or 0)
+
+
+def _accounts(statements: ET.Element) -> dict[str, tuple[str, list[float]]]:
+    out: dict[str, tuple[str, list[float]]] = {}
+    for account in statements.iter("Conta"):
+        code = account.findtext("CodigoConta")
+        values = [
+            _amount(account.findtext(k))
+            for k in ("UltimoExercicio", "PenultimoExercicio", "AntepenultimoExercicio")
+        ]
+        if code and any(values):
+            out.setdefault(code, (account.findtext("DescricaoConta") or "", values))
+    return out
+
+
+def parse_dfp(body: bytes) -> Dfp:
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(body))
+    except zipfile.BadZipFile as exc:
+        raise DfpUnreadable("not a ZIP") from exc
+    named = [n for n in archive.namelist() if re.match(r"\d+DFP.*\.xml$", n)]
+    if not named:
+        raise DfpUnreadable(f"no statements in it: {archive.namelist()[:6]}")
+    root = ET.fromstring(archive.read(named[0]))
+    day, month, year = (int(x) for x in str(root.findtext(".//DataReferencia")).split("/"))
+    out = Dfp(
+        (year, month, day),
+        SCALES.get(str(root.findtext(".//EscalaMoeda")), 1e3),
+        str(root.findtext(".//TipoEmpresa")),
+    )
+    # THE CONSOLIDATED STATEMENTS, or the company's own where it consolidates nothing this year:
+    # TIM's consolidated ones hold 2023 alone, with zeros for 2024 and 2025.
+    for statements in (root.find(".//DfConsolidadas"), root.find(".//DfIndividuais")):
+        accounts = {} if statements is None else _accounts(statements)
+        if accounts.get(TOTAL_ASSETS, ("", [0.0]))[1][0]:
+            out.accounts = accounts
+            break
+    for attached in root.iter("XmlDemonstracoesFinanceirasDadosDFPAnexoDocumento"):
+        if attached.findtext("NumeroGrupoRelacionado") == NOTES:
+            out.notes.append(base64.b64decode(attached.findtext("ImagemObjetoArquivoPdf") or ""))
+    return out
+
+
+_FIGURE = re.compile(
+    r"(?<![\d.,])(\d{1,3}(?:\.\d{3})+)(?:,(\d+))?(?![\d,.]*\d)|(?<![\d.,])(\d+),(\d+)(?![\d,.]*\d)"
+)
+_YEAR_END = re.compile(r"\b(?:31|30|28|29)[/.](?:0?[1-9]|1[0-2])[/.](?:20)?(\d\d)\b")
+
+
+def plain(text: str) -> str:
+    """Figures and year ends as an English report prints them."""
+
+    def figure(m: re.Match[str]) -> str:
+        if m[1]:
+            return m[1].replace(".", ",") + (f".{m[2]}" if m[2] else "")
+        return f"{m[3]}.{m[4]}"
+
+    return _FIGURE.sub(figure, _YEAR_END.sub(lambda m: f"20{m[1]}", text))
+
+
+#: A bank's note may state the two halves of its total income and not their sum (Banco do Brasil).
+_NET_INTEREST = re.compile(r"(?i)^receitas?\s+l[ií]quidas?\s+(?:de|com)\s+juros$")
+_OTHER_INCOME = re.compile(r"(?i)^receitas?\s+n[ãa]o\s+de\s+juros$")
+TOTAL_INCOME = "Receita líquida de juros + receitas não de juros"
+
+
+#: The two sets of figures most tables print side by side: the company alone, and the group.
+_PARENT = re.compile(r"(?i)^controladora\b")
+_GROUP = re.compile(r"(?i)^consolidado\b")
+
+
+class NotesReport(en_note.Report):
+    """A company's notes, its tables told apart where one prints the company beside the group."""
+
+    def blocks(self, index: int) -> list[pt.Block]:
+        return [
+            part
+            for block in super().blocks(index)
+            for part in ([block] if isinstance(block, str) else _apart(block, self.year))
+        ]
+
+    #: The year the notes are for: two pairs of columns under no year are it and the one before.
+    year: int = 0
+
+
+class BankReport(NotesReport):
+    """A bank's notes, a table stating net interest and other income given their sum as a line."""
+
+    def blocks(self, index: int) -> list[pt.Block]:
+        out = super().blocks(index)
+        for grid in out:
+            if isinstance(grid, str):
+                continue
+            halves = [
+                next((r.cells for r in grid.rows if r.cells and named.match(r.label)), None)
+                for named in (_NET_INTEREST, _OTHER_INCOME)
+            ]
+            if halves[0] is not None and halves[1] is not None:
+                grid.rows.append(
+                    pt.Row(TOTAL_INCOME, [_sum(a, b) for a, b in zip(*halves, strict=True)])
+                )
+        return out
+
+
+def _apart(grid: pt.Grid, year: int) -> list[pt.Grid]:
+    """THE COMPANY'S TABLE BESIDE THE GROUP'S, one grid each. The same names twice over, under
+    `Controladora` and `Consolidado`, are two tables (Caixa Seguridade's segments). Under those two
+    names twice over and no year, they are this year's pair and the last's."""
+    n = len(grid.names)
+    half = n // 2
+    if n < 4 or n % 2 or grid.names[:half] != grid.names[half:]:
+        return [grid]
+    if half == 2 and _PARENT.match(grid.names[0]) and _GROUP.match(grid.names[1]):
+        if not any(grid.years) and year:
+            grid.years = [year, year, year - 1, year - 1]
+        return [grid]
+    sides = [g for g in grid.groups if _PARENT.match(g) or _GROUP.match(g)]
+    if len(sides) < 2 or not all(grid.names):
+        return [grid]
+    rest = [g for g in grid.groups if g not in sides]
+    return [
+        pt.Grid(
+            # THE COMPANY'S OWN COLUMNS SAY SO, and the vocabulary skips a column that does.
+            [
+                f"{side}: {name}" if _PARENT.match(side) else name
+                for name in grid.names[at : at + half]
+            ],
+            [pt.Row(r.label, r.cells[at : at + half]) for r in grid.rows],
+            grid.years[at : at + half],
+            grid.stub,
+            [*rest, side],
+        )
+        for at, side in ((0, sides[0]), (half, sides[1]))
+    ]
+
+
+def _sum(a: str, b: str) -> str:
+    total = (pt.amount(a) or 0.0) + (pt.amount(b) or 0.0)
+    return f"({-total:,.0f})" if total < 0 else f"{total:,.0f}"
+
+
+def open_notes(
+    document: object, year: int = 0, kind: type[NotesReport] = NotesReport
+) -> NotesReport:
+    texts = []
+    for i in range(len(document)):  # type: ignore[arg-type]
+        page = document[i]  # type: ignore[index]
+        textpage = page.get_textpage()
+        texts.append(
+            plain(str(textpage.get_text_bounded()).replace("\r", "").replace("\u00a0", " "))
+        )
+        textpage.close()
+        page.close()
+
+    def lines(i: int) -> list[list[pt.Line]]:
+        words = [pt.Word(plain(w.s), w.x0, w.x1, w.y, w.size) for w in pt.page_words(document, i)]
+        return [pt.page_lines(c) for c in pt.page_columns(words)]
+
+    report = kind(texts, lines)
+    report.year = year
+    return report
+
+
+#: The accounts whose figures show in which unit the notes print them: revenue, gross profit, the
+#: operating result, total assets.
+_WITNESSES = (REVENUE, "3.03", OPERATING_RESULT, TOTAL_ASSETS)
+
+
+def printed_scale(dfp: Dfp, texts: Sequence[str]) -> float:
+    """The unit the notes print their figures in. THE FILING'S STATEMENTS ARE NOT ALWAYS IN THE
+    NOTES' UNIT: Petrobras and Vale file thousands of reais and write millions. So it is the unit in
+    which the statements' own figures stand on the most pages of the notes, the filing's where that
+    says
+    nothing."""
+    found = {}
+    for scale in (1e3, 1e6, 1.0):
+        printed = {
+            f"{abs(value) * dfp.scale / scale:,.0f}"
+            for code in _WITNESSES
+            for value in dfp.accounts.get(code, ("", []))[1][:2]
+            if abs(value) * dfp.scale / scale >= 1000
+        }
+        found[scale] = sum(1 for text in texts if any(_holds(text, p) for p in printed))
+    best = max(found, key=lambda s: (found[s], s == dfp.scale))
+    return best if found[best] else dfp.scale
+
+
+def _holds(text: str, figure: str) -> bool:
+    return re.search(rf"(?<![\d,.]){re.escape(figure)}(?![\d,]*\d)", text) is not None
+
+
+def is_financial(dfp: Dfp) -> bool:
+    """A bank, whose statement opens with gross interest income and whose note splits its total
+    income; or a holding with no revenue at all (BB Seguridade)."""
+    return dfp.company_type == BANK or not dfp.accounts.get(REVENUE, ("", [0.0]))[1][0]
+
+
+def statement_of(dfp: Dfp, scale: float) -> en_note.Statement:
+    unit = en_note.Unit("BRL", scale)
+    if is_financial(dfp):
+        return en_note.Statement(-1, unit, unmeasured=True)
+    revenue = dfp.accounts[REVENUE][1]
+    figures = [
+        (en_note.REVENUE, v * dfp.scale / scale, back) for back, v in enumerate(revenue[:2]) if v
+    ]
+    return en_note.Statement(-1, unit, figures)
+
+
+#: The line every bank's statement opens with: gross interest, no more than half of what it earns.
+GROSS_INTEREST = "Receitas da intermediação financeira"
+
+
+def of_total_income(vocabulary: sn.NoteVocabulary, *, gross: bool) -> sn.NoteVocabulary:
+    """The vocabulary for a bank: what it calls its revenue is its total income, as every other
+    regulator's banks are filed. Its gross interest is read as that only where asked (`gross`)."""
+    labels = [
+        sn.Label(label.pattern, "total_income" if label.role == "revenue" else label.role)
+        for label in vocabulary.labels
+        if gross or not re.search(label.pattern, GROSS_INTEREST)
+    ]
+    return replace(
+        vocabulary, labels=(sn.Label(rf"^{re.escape(TOTAL_INCOME)}$", "total_income"), *labels)
+    )
+
+
+def read(
+    dfp: Dfp, vocabulary: sn.NoteVocabulary, *, axis_prefix: str, axes: dict[str, str]
+) -> en_note.Read:
+    import pypdfium2 as pdfium
+
+    financial = is_financial(dfp)
+    vocabulary = replace(vocabulary, exact=True)
+    document = pdfium.PdfDocument(dfp.notes[0])
+    try:
+        report = open_notes(document, dfp.year_end[0], BankReport if financial else NotesReport)
+        scale = printed_scale(dfp, report.texts)
+
+        def once(words: sn.NoteVocabulary) -> en_note.Read:
+            return en_note.read(
+                report,
+                words,
+                axis_prefix=axis_prefix,
+                axes=axes,
+                stated=(statement_of(dfp, scale), dfp.year_end),
+            )
+
+        if not financial:
+            return once(vocabulary)
+        # ITS TOTAL INCOME FIRST, ITS GROSS INTEREST WHERE THE NOTE SPLITS NOTHING ELSE (Bradesco).
+        found = once(of_total_income(vocabulary, gross=False))
+        en_note.add_missing(found.note, once(of_total_income(vocabulary, gross=True)).note, axes)
+        return _marked(found, scale)
+    finally:
+        document.close()
+
+
+def _marked(found: en_note.Read, scale: float) -> en_note.Read:
+    """The sums this reader made, marked computed, and the tables as the bank printed them."""
+    made: set[float] = set()
+    for table in found.note.printed:
+        for row in table.rows:
+            if row and row[0] == TOTAL_INCOME:
+                made |= {v * scale for cell in row[1:] if (v := pt.amount(cell)) is not None}
+    found.note.printed = [
+        replace(table, rows=[row for row in table.rows if not row or row[0] != TOTAL_INCOME])
+        for table in found.note.printed
+    ]
+    found.note.facts = [
+        replace(f, computed=True) if f.metric_code == "total_income" and f.value in made else f
+        for f in found.note.facts
+    ]
+    return found
+
+
+def segment_facts_from_dfp(
+    body: bytes, vocabulary: sn.NoteVocabulary, *, axis_prefix: str, axes: dict[str, str]
+) -> CnParseResult:
+    dfp = parse_dfp(body)
+    if not dfp.notes:
+        return CnParseResult([], None, "{:04d}-{:02d}-{:02d}".format(*dfp.year_end), "note", ())
+    found = read(dfp, vocabulary, axis_prefix=axis_prefix, axes=axes)
+    return CnParseResult(
+        found.note.facts,
+        found.pages[0] + 1 if found.pages else None,
+        "{:04d}-{:02d}-{:02d}".format(*dfp.year_end),
+        "note",
+        tuple(found.note.printed),
+    )

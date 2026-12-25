@@ -311,6 +311,9 @@ class Statement:
     figures: list[tuple[str, float, int]] = field(default_factory=list)
     #: Its revenue from contracts with customers, where that is one line of the revenue.
     customers: list[tuple[str, float, int]] = field(default_factory=list)
+    #: It states no figure the note splits (a Brazilian bank's opens with gross interest): a split
+    #: is held to the total its own table prints.
+    unmeasured: bool = False
 
 
 #: Concepts the anchors are given. The vocabulary's `concept` rows name the metric of each.
@@ -782,6 +785,11 @@ _SEGMENT = re.compile(
     r"|revenue\s+from\s+contracts\s+with\s+customers|contributions?\s+by"
     r"|(?:turnover|revenue)[^\n]{0,40}by\s+operating\s+activit"
     r"|analys\w+\s+(?:of|by)[^\n]{0,40}(?:turnover|revenue)|(?:turnover|revenue)[^\n]{0,30}analys"
+    # Portuguese (`br_note`).
+    r"|(?:por|dos?|sobre|os)\s+segmentos?\b"
+    r"|segmentos?\s+(?:operaciona|report|divulg|de\s+neg|consolid)"
+    r"|por\s+(?:[\w]+\s+)?(?:geogr[\u00e1a]fic|regi(?:[\u00e3a]o|[\u00f5o]es)|pa[\u00edi]s\b)"
+    r"|receita\s+(?:operacional\s+)?(?:bruta|l[\u00edi]quida)"
 )
 MAX_NOTE_PAGES = 30
 
@@ -832,7 +840,10 @@ _REMARK = re.compile(
 def _named(name: str) -> str:
     """A column's name without the unit, the period and the remarks printed over it."""
     text = re.sub(
-        r"^\(?(?:[a-z]|[ivx]+)\)\s*|^\d{1,2}\.\s+", "", _REMARK.sub(" ", _UNIT.sub(" ", name))
+        # A list's letter, a note's number, and the last figure of a line the header ran into.
+        r"^\(?(?:[a-z]|[ivx]+)\)\s*|^(?:[A-Z]{5,}\s+)?\d{1,2}\.\s+|^\(?\d{1,3}(?:,\d{3})+\)?\s+",
+        "",
+        _REMARK.sub(" ", _UNIT.sub(" ", name)),
     )
     text = re.sub(
         r"(?i)^\s*(?:(?:dis)?continu(?:ing|ed)\s+operations?|reportable\s+segments?)\s+(?=\w)",
@@ -1304,7 +1315,9 @@ def printed_totals(
             every.append(anchor)
             return
         stated = revenue.get(year_end[0] - year)
-        if stated and 0.8 < value / stated < 1.25:
+        if statement.unmeasured:
+            every.append(anchor)
+        elif stated and 0.8 < value / stated < 1.25:
             last_resort.append(anchor)
 
     for block, context, year in _dated(blocks, year_end[0]):
@@ -1666,6 +1679,11 @@ def _take(note: sn.NoteRead, again: sn.NoteRead, axes: Collection[str]) -> None:
     note.read = max(note.read, again.read)
 
 
+def add_missing(note: sn.NoteRead, again: sn.NoteRead, axes: dict[str, str]) -> None:
+    """`again`'s splits on the axes where `note` placed none."""
+    _take(note, again, {a for a in axes.values() if not _places_a_split(note, a)})
+
+
 def _read_blocks(
     blocks: Sequence[pt.Block],
     vocabulary: sn.NoteVocabulary,
@@ -1715,9 +1733,14 @@ def read(
     axis_prefix: str,
     axes: dict[str, str],
     published: tuple[int, int, int] | None = None,
+    stated: tuple[Statement, tuple[int, int, int]] | None = None,
 ) -> Read:
-    statement = find_statement(report)
-    year_end = fiscal_year_end(report, statement, published)
+    """The report's splits. `stated` is its statement and year end where the filing gives them apart
+    from the document (Brazil's DFP): nothing is looked for in the pages then."""
+    statement, year_end = stated or (None, None)
+    if stated is None:
+        statement = find_statement(report)
+        year_end = fiscal_year_end(report, statement, published)
     pages = note_pages(report, statement)
     unit = statement.unit if statement is not None else None
     if statement is not None and unit is not None and unit.currency is None:
