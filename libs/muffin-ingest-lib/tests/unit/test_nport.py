@@ -127,6 +127,12 @@ def test_an_isin_is_an_attribute_not_element_text() -> None:
 # --- filing metadata ---------------------------------------------------------------------------
 
 
+def test_a_name_is_text_and_not_the_xml_it_was_written_in() -> None:
+    names = [str(h["name"]) for h in nport.parse_holdings(_ewj())]
+    assert "MITSUI & CO., LTD." in names
+    assert [n for n in names if "&amp;" in n] == []
+
+
 def test_filing_date_of_reads_the_documents_own_period_end() -> None:
     """`<repPdDate>` is the report period end (the FTS calls it `period_ending`); `<repPdEnd>` is a
     different as-of. The snapshot's `as_of` must be the DOCUMENT's own statement."""

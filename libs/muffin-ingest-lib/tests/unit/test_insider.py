@@ -392,6 +392,24 @@ def test_a_form_4_of_an_issuer_we_do_not_track_yields_nothing_and_says_so() -> N
     assert trades.stats["filings_untracked"] == 1
 
 
+def test_a_title_its_filer_escaped_twice_reads_as_typed() -> None:
+    """`CEO &amp;amp; COB` in the XML, and `CEO &amp; COB` in SEC's own data set: 926 titles were
+    served with the escape in them."""
+
+    def title_the_first_owner(lines: list[str]) -> list[str]:
+        column = lines[0].split("\t").index("RPTOWNER_TITLE")
+
+        def titled(line: str) -> str:
+            cells = line.split("\t")
+            cells[column] = "CEO &amp; COB"
+            return "\t".join(cells)
+
+        return [lines[0], *(titled(line) for line in lines[1:])]
+
+    trades = read(rebuilt("REPORTINGOWNER.tsv", title_the_first_owner))
+    assert {row["owner_title"] for row in trades.rows} == {"CEO & COB"}
+
+
 def test_a_transaction_date_with_a_zone_reads_its_day() -> None:
     def zone(body: bytes) -> bytes:
         return body.replace(b"<value>2026-02-23</value>", b"<value>2026-02-23-05:00</value>", 1)

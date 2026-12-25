@@ -15,6 +15,7 @@ re-parse and never a re-fetch — which is why `parse_holdings` takes `bytes`, n
 
 from __future__ import annotations
 
+import html
 import re
 from dataclasses import dataclass
 from datetime import date
@@ -111,9 +112,12 @@ def identifiers_of(holding: dict[str, Any]) -> list[tuple[str, str]]:
 def _tag(block: str, name: str) -> str | None:
     """One element's TEXT. Note `N/A` collapses to None the way the edge did — `N/A` means the
     filer did not state it, and a `N/A` string is the sort of value that later fails a numeric
-    cast or joins as a real thing."""
+    cast or joins as a real thing.
+
+    THE TEXT IS XML TEXT, so an ampersand arrives as `&amp;`. Kept as it stood, 1,233 securities
+    and 303 issuers were named `FLOOR &amp; DECOR HOLDINGS, INC.` until 2026-12-25."""
     m = re.search(rf"<{name}>([^<]*)</{name}>", block)
-    v = m.group(1).strip() if m else ""
+    v = html.unescape(m.group(1)).strip() if m else ""
     return v if v and v != "N/A" else None
 
 

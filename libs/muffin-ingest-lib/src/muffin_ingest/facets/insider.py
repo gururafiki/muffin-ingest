@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import html
 import io
 import math
 import re
@@ -194,6 +195,12 @@ def line_key(table: Table, ordinal: int) -> str:
     return f"{table}:{ordinal}"
 
 
+def _plain(text: str | None) -> str | None:
+    """What a filer typed, as a reader sees it. Some filing software escapes a title twice, so
+    `CEO &amp; COB` survives the XML parser and is in SEC's own data sets the same way."""
+    return html.unescape(text) if text else text
+
+
 def trade_key(security_id: str, accession: str, key: str) -> str:
     """`insider_trade.trade_key` (its primary key) for a line of a filing, per security."""
     return hashlib.sha256(f"{security_id}|{accession}|{key}".encode()).hexdigest()
@@ -289,15 +296,15 @@ def _filing_rows(
                 "line_key": key,
                 "filing_date": filing.filing_date,
                 "transaction_date": line.when,
-                "owner_name": owner.name if owner else None,
-                "owner_title": owner.title if owner else None,
+                "owner_name": _plain(owner.name) if owner else None,
+                "owner_title": _plain(owner.title) if owner else None,
                 "owner_cik": owner.cik if owner else None,
                 "issuer_cik": filing.issuer_cik,
                 "form_type": filing.form_type,
                 "transaction_code": line.code,
                 "transaction_type": codes[line.code],
                 "direction": direction,
-                "security_type": line.title,
+                "security_type": _plain(line.title),
                 "shares": line.shares,
                 "price": line.price,
                 "shares_owned_after": line.after,
