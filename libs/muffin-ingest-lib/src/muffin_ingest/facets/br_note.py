@@ -312,11 +312,45 @@ def open_notes(document: object) -> Notes:
     return Notes(texts, lambda i: pt.page_words(document, i))
 
 
+#: On a page whose words are broken, a gap no wider than this is inside one, in shares of the font
+#: size: Klabin's letters stand 0.15 of it apart and its words 0.27 or more.
+INSIDE = 0.22
+_OF_A_FIGURE = re.compile(r"^[\d.,()]+$")
+#: The words of one letter Portuguese has.
+_ONE_LETTER = frozenset("aeoyéàó")
+
+
+def whole_words(words: Sequence[pt.Word]) -> list[pt.Word]:
+    """THE WORDS OF A PAGE THAT BREAKS THEM, put together again: `Conv ersã o` and `3 .3 5 3 .4 07`
+    (Klabin's notes of 2017). Such a page is known by its pieces of one character, over a third of
+    its words there; no page of 42 other reports has over 14% (measured 2026-12-25). THE GAPS ALONE
+    DO NOT TELL: a third of those reports set whole words as close."""
+    alone = sum(1 for w in words if len(w.s) == 1 and w.s.isalnum() and w.s not in _ONE_LETTER)
+    if alone <= 0.2 * len(words):
+        return list(words)
+    out: list[pt.Word] = []
+    for w in words:
+        last = out[-1] if out else None
+        # Two pieces of a figure stand a little further apart, and two figures far more.
+        digits = last is not None and _OF_A_FIGURE.match(last.s) and _OF_A_FIGURE.match(w.s)
+        if (
+            last is not None
+            and abs(last.y - w.y) < 0.1 * w.size
+            and -0.1 * w.size < w.x0 - last.x1 <= (0.35 if digits else INSIDE) * w.size
+        ):
+            out[-1] = pt.Word(last.s + w.s, last.x0, w.x1, last.y, last.size)
+        else:
+            out.append(w)
+    return out
+
+
 def report_of(notes: Notes, year: int = 0, kind: type[NotesReport] = NotesReport) -> NotesReport:
     """The notes with figures and dates as an English report prints them (`plain`)."""
 
     def lines(i: int) -> list[list[pt.Line]]:
-        words = [pt.Word(plain(w.s), w.x0, w.x1, w.y, w.size) for w in notes.words_of(i)]
+        words = [
+            pt.Word(plain(w.s), w.x0, w.x1, w.y, w.size) for w in whole_words(notes.words_of(i))
+        ]
         return [pt.page_lines(c) for c in pt.page_columns(words)]
 
     report = kind([plain(text) for text in notes.texts], lines)

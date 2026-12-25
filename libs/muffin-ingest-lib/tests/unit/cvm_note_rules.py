@@ -92,7 +92,7 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
     ),
     (
         "label",
-        r"(?i)elimina[çc]|^desconsolida[çc]|^opera[çc][õo]es\s+descontinuadas|^empresas?\s+(?:proporciona|controladas?\s+em\s+conjunto)|^(?:ajustes?|reconcilia[çc][ãa]o|reclassifica[çc][õo]es|n[ãa]o\s+(?:alocad|distribu[íi])\w*|outros\s+ajustes)\b|\bn[ãa]o\s+alocad\w*",
+        r"(?i)\belim(?:inad[oa]s?|ina[çc]\w*)?\b|^desconsolida[çc]|^opera[çc][õo]es\s+descontinuadas|^empresas?\s+(?:proporciona|controladas?\s+em\s+conjunto)|^(?:ajustes?|reconcilia[çc][ãa]o|reclassifica[çc][õo]es|n[ãa]o\s+(?:alocad|distribu[íi])\w*|outros\s+ajustes)\b|\bn[ãa]o\s+alocad\w*",
         "adjustment",
         80,
     ),

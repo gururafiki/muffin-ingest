@@ -16,7 +16,8 @@ positions, as `br_note.open_notes` gave them on 2026-12-25, with the filing's ow
   - ISA, Engie, Sabesp, Vivo: sales by kind, then the taxes on them, then net revenue;
   - Totvs: years at two heights in one row;
   - Energisa: eliminations and business combinations in one column;
-  - Santander 2017: a bank's list of receivables beside its segment note.
+  - Santander 2017: a bank's list of receivables beside its segment note;
+  - Klabin 2017: words and figures broken into pieces.
 """
 
 from __future__ import annotations
@@ -204,6 +205,14 @@ def split(
                 "Holding e Serviços": 750.4,
             },
         ),
+        # Its PDF breaks every word and figure: `Conv ersã o`, `1 .6 3 7 .1 9 3`.
+        (
+            "klabin_2017",
+            "segments",
+            "revenue",
+            2017,
+            {"Florestal": 330.0, "Papéis": 2950.8, "Conversão": 2674.8, "Celulose": 2422.5},
+        ),
         # Net interest and the rest of its income, by segment: 97,530 + 33,939 for the first.
         (
             "banco_do_brasil_2025",
@@ -326,6 +335,12 @@ def test_a_bank_s_list_of_receivables_is_no_split_of_its_income() -> None:
 def test_the_company_s_own_columns_are_kept_and_say_so() -> None:
     tables = [t for t in read("caixa_seguridade_2025").note.printed if t.outcome != "read"]
     assert any("Controladora: Seguridade" in row for t in tables for row in t.rows)
+
+
+def test_whole_words_are_not_joined_because_they_stand_close() -> None:
+    # Ultrapar's words are 0.2 of their size apart, as a broken word's pieces are elsewhere.
+    line = [pt.Word("receita", 0, 30, 0, 10), pt.Word("de", 32, 40, 0, 10)] * 30
+    assert br_note.whole_words(line) == line
 
 
 # ── Sales before the taxes on them ─────────────────────────────────────────────────────────────
