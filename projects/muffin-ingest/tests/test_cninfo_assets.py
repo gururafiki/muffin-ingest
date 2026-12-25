@@ -688,6 +688,26 @@ def test_too_large_absent_and_unreadable_reports_are_marked_without_rows(
     assert marks(LONGI_FY25) == {"s-cn2": 21}
 
 
+def test_a_report_whose_document_raw_no_longer_holds_is_left_due(
+    tmp_path: Path, provider: Cninfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Answered once, its body gone: there is nothing to read and nothing settled, so it is counted,
+    never marked, and the reports beside it are read."""
+    body_of = cn.report_body
+
+    def without_fy25(documents: Sequence[Mapping[str, Any]], held: cn.Held) -> bytes | None:
+        if any(d["accession"] == FY25 for d in documents):
+            return None
+        return body_of(documents, held)
+
+    monkeypatch.setattr(cn, "report_body", without_fy25)
+    result = run(tmp_path, instance_with(YANGTZE), [YANGTZE])
+    assert result.success
+    s = meta(result, "cninfo_segment")
+    assert (s["not_held"], s["read"], s["filings"]) == (1, 1, 2)
+    assert marks(FY25) == {"s-cn1": None} and marks(FY24) == {"s-cn1": 20}
+
+
 def test_a_report_refused_for_its_size_is_asked_again_when_it_is_due_again(
     tmp_path: Path, provider: Cninfo
 ) -> None:

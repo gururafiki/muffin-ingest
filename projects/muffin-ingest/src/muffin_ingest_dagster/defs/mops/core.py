@@ -5,7 +5,9 @@ No provider call: a reader change re-reads files already on disk.
 
 import time
 from collections import Counter
+from collections.abc import Mapping, Sequence
 from datetime import date, timedelta
+from functools import partial
 from typing import Any
 
 import dagster as dg
@@ -13,6 +15,7 @@ from dagster import AssetExecutionContext
 from muffin_ingest.facets import cn_child, fx, segments
 from muffin_ingest.facets import cninfo as cn
 from muffin_ingest.facets import mops as fm
+from muffin_ingest.facets.cn_pdf import CnParseResult
 from muffin_ingest.writers import upsert
 
 from muffin_ingest_dagster.defs.mops.partitions import MOPS_FILERS_PER_RUN, mops_filers
@@ -20,6 +23,7 @@ from muffin_ingest_dagster.defs.mops.raw import MOPS_FILINGS
 from muffin_ingest_dagster.defs.segments.raw import FRESH_FLOOR
 from muffin_ingest_dagster.lib import segment_tables
 from muffin_ingest_dagster.lib.io_managers import RawStore
+from muffin_ingest_dagster.lib.readers import in_order
 from muffin_ingest_dagster.lib.resources import Postgres
 from muffin_ingest_dagster.lib.runtime import stop_at
 
@@ -133,7 +137,8 @@ def mops_segment(
     context: AssetExecutionContext, postgres: Postgres, raw_store: RawStore
 ) -> dg.MaterializeResult[None]:
     """Per filer: the newest list's annual reports into `security_filing`, then every due report raw
-    holds, read in its own child process (`cn_child`, the MOPS reader), one transaction per report.
+    holds, read in its own child process (`cn_child`, the MOPS reader), two at a time (`in_order`),
+    and written one transaction per report.
 
     A REPORT IS MARKED READ ONLY WHEN SOMETHING SETTLED HAPPENED TO IT: parsed, absent, too large or
     unreadable. A report stage 1 did not fetch is left due, and a refusal never reaches here.
@@ -149,6 +154,22 @@ def mops_segment(
         known = fx.known_currencies(conn)
         vocabulary = segments.vocabulary(conn, fm.REGULATOR)
         note = fm.note_vocabulary(conn)
+
+    def reading(
+        key: str, light: Sequence[Mapping[str, Any]], filing: fm.Filing
+    ) -> CnParseResult | cn_child.Unreadable | None:
+        """What a report's document says; None where raw holds no document to read, or no time is
+        left to read it."""
+        held = fm.held_report(light, filing.accession)
+        if time.time() >= stop or held is None or held.outcome != "answered":
+            return None
+        if note is None or filing.period_ending is None:
+            return None
+        documents = raw_store.stored_rows_where(MOPS_FILINGS, key, {"accession": filing.accession})
+        body = fm.report_body(documents, held)
+        if body is None:
+            return None
+        return cn_child.read(body, note=note, mops_period=filing.period_ending.isoformat())
 
     for key in keys:
         filer = found.get(key)
@@ -197,7 +218,7 @@ def mops_segment(
 
         with postgres.connect() as conn:
             revenue = cn.annual_revenue(conn, filer.security_ids) if due else {}
-            for filing in due:
+            for filing, result in in_order(partial(reading, key, light), due):
                 stats["filings"] += 1
                 if time.time() >= stop:
                     stats["unreached"] += 1
@@ -213,19 +234,9 @@ def mops_segment(
                     "no_link": "no_report",
                 }.get(held.outcome, held.outcome)
                 if held.outcome == "answered":
-                    if note is None or filing.period_ending is None:
+                    if result is None:
                         stats["not_held"] += 1
                         continue
-                    documents = raw_store.stored_rows_where(
-                        MOPS_FILINGS, key, {"accession": filing.accession}
-                    )
-                    body = fm.report_body(documents, held)
-                    if body is None:
-                        stats["not_held"] += 1
-                        continue
-                    result = cn_child.read(
-                        body, note=note, mops_period=filing.period_ending.isoformat()
-                    )
                     if isinstance(result, cn_child.Unreadable):
                         outcome = "unreadable"
                         context.log.warning(

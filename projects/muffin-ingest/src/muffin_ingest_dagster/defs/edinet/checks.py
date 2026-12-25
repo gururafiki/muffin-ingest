@@ -5,6 +5,8 @@ from collections import Counter
 from datetime import UTC, datetime
 
 import dagster as dg
+from dagster._core.storage.asset_check_execution_record import AssetCheckExecutionRecordStatus
+from dagster._core.storage.tags import ASSET_PARTITION_RANGE_START_TAG, PARTITION_NAME_TAG
 from muffin_ingest.facets import edinet as fe
 from muffin_ingest.facets import segments
 
@@ -68,6 +70,32 @@ def in_rotation(code: str, day: int) -> bool:
     return zlib.crc32(code.encode()) % ROTATION_DAYS == day % ROTATION_DAYS
 
 
+def todays_verdict(context: dg.AssetCheckExecutionContext, day: int) -> dg.AssetCheckResult | None:
+    """The tagged-split check's verdict of `day`, for a run of filers; None for the daily job, and
+    on a day nothing has judged yet. Its metadata names the run that judged (`judged_in`)."""
+    if not {ASSET_PARTITION_RANGE_START_TAG, PARTITION_NAME_TAG} & set(context.run.tags):
+        return None
+    key = dg.AssetCheckKey(EDINET_SEGMENT, "tagged_business_splits_agree")
+    # A run's own checks are recorded as planned before they start, so only finished ones are asked.
+    done = context.instance.event_log_storage.get_asset_check_execution_history(
+        key,
+        limit=1,
+        status={AssetCheckExecutionRecordStatus.SUCCEEDED, AssetCheckExecutionRecordStatus.FAILED},
+    )
+    event = done[0].event.dagster_event if done and done[0].event else None
+    if event is None:
+        return None
+    verdict = event.asset_check_evaluation_data
+    judged = verdict.metadata.get("day")
+    if judged is None or judged.value != day:
+        return None
+    return dg.AssetCheckResult(
+        passed=verdict.passed,
+        severity=verdict.severity,
+        metadata={"judged_in": done[0].run_id, **verdict.metadata},
+    )
+
+
 @dg.asset_check(asset=EDINET_SEGMENT, blocking=False)
 def tagged_business_splits_agree(
     context: dg.AssetCheckExecutionContext, postgres: Postgres, raw_store: RawStore
@@ -84,10 +112,15 @@ def tagged_business_splits_agree(
     the check fails above `DISPUTED_TRIPWIRE` and names the disputed reports either way. A check
     that compared nothing fails too: it verified nothing, and must never read as passing.
 
-    RUN DAILY WITH THE READ CHECK (`edinet_read_check`), not on the sensor's runs: a seventh of the
-    grid's newest archives took 32 s against production (2026-12-06), well inside that job's bound.
+    JUDGED ONCE A DAY, by the read check's own job (`edinet_read_check`) or by the day's first run
+    of filers. Dagster adds an asset's checks to every run that materialises it, so a backfill of
+    400 runs read the same seventh of the grid's archives 400 times: 47 s each beside 11 s of
+    reading reports (2026-12-25), all on the one `sql` slot. A run of filers takes the day's verdict
+    where there is one (`todays_verdict`); the daily job always judges.
     """
     day = datetime.now(UTC).date().toordinal()
+    if (verdict := todays_verdict(context, day)) is not None:
+        return verdict
     with postgres.connect() as conn:
         codes = [c for c in fe.all_filers(conn) if in_rotation(c, day)]
         newest = fe.newest_reports(conn, codes)
@@ -128,6 +161,7 @@ def tagged_business_splits_agree(
         passed=rate is not None and rate <= DISPUTED_TRIPWIRE,
         severity=dg.AssetCheckSeverity.ERROR if compared else dg.AssetCheckSeverity.WARN,
         metadata={
+            "day": day,
             "filers": len(codes),
             "reports": len(newest),
             "compared": compared,
