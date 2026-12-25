@@ -153,7 +153,8 @@ class FakeCursor:
                 self.rows = []
                 for key, sid in self._known.items():
                     kind, value = key.split(":", 1)
-                    self.rows.append((kind, value, _as_read(sid, uncast)))
+                    if f"'{kind}'" in text:  # the kinds the query names, and no other
+                        self.rows.append((kind, value, _as_read(sid, uncast)))
             else:
                 self.rows = []
         else:
@@ -403,6 +404,35 @@ def test_a_re_run_of_a_filed_filing_creates_nothing(
     upserted = {p for sql, ps in FakeCursor.writes if "into market.issuer " in sql for p in ps}
     assert set(offered_issuers) <= upserted, "every offered issuer is upserted in the same run"
     assert {"issuer_filled", "issuer_disagrees", "issuer_conflicting"} <= set(meta)
+
+
+def test_a_filing_naming_a_former_isin_finds_the_company_it_named(
+    tmp_path: Path,
+    instance: dg.DagsterInstance,
+) -> None:
+    """Merging two records keeps the replaced ISIN as `former_isin`. A fund filing dated before the
+    change still carries it, and must resolve to the company rather than mint it again."""
+    from muffin_ingest_dagster.defs.discovery import core as discovery_core
+    from muffin_ingest_dagster.defs.discovery import raw as discovery_raw
+
+    FakeCursor.writes.clear()
+    FakePostgres.known = {
+        (f"former_{key}" if key.startswith("isin:") else key): sid for key, sid in XLK_KNOWN.items()
+    }
+    instance.add_dynamic_partitions(discovery_partitions.NPORT_PARTITIONS, [XLK_KEY])
+    try:
+        result = materialise(
+            tmp_path,
+            [discovery_raw.raw_nport_filing, discovery_core.discovered_security],
+            XLK_KEY,
+            instance=instance,
+            provider=_serve,
+        )
+    finally:
+        FakePostgres.known = {}
+    events = result.asset_materializations_for_node(discovery_core.discovered_security.op.name)
+    meta: dict[str, Any] = {k: v.value for k, v in events[0].metadata.items()}
+    assert (meta["securities"], meta["identifiers"]) == (0, 0), meta
 
 
 def test_fund_holding_publishes_each_partition_s_own_snapshot(

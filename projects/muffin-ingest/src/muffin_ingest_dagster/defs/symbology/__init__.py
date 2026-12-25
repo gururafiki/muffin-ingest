@@ -22,4 +22,7 @@ RE-ASK IS AN AUTOMATION CONDITION, `ReAskAfter` in `conditions.py`: a materialis
 requested again once its miss is `REASK_AFTER_DAYS` old and the day is the subject's own day of a
 `REASK_SPREAD_DAYS` cycle, or once its held symbol dies. It used to DELETE the partition so the
 sensor re-seeded it, and that deleted from the price lane's grid as well (2026-09-20).
+
+`merged_security` (`derived.py`) reads what the ladder learnt: two records of one share class are
+one company, and are merged once a day.
 """
