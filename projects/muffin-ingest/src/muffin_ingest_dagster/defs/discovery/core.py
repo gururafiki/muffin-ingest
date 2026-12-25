@@ -32,13 +32,21 @@ def _known_identifiers(conn: Any) -> dict[str, str]:
     the lane's third production run (2026-09-26) died in `set_debt_terms` with `Object of type UUID
     is not JSON serializable` — AGG's bonds were all known, so every debt-term row carried a read
     id, while every test fed strings. Cast at the read, so one type flows through the lane.
+
+    A FORMER IDENTIFIER STILL NAMES THE COMPANY. A fund's quarter-old filing carries the ISIN the
+    company had then; `market.merge_security` keeps it as `former_isin`, and it is read here as the
+    kind it was, or that filing would make a second record of the company again.
     """
     with conn.cursor() as cur:
         cur.execute(
             "select kind_code, value, security_id::text from market.security_identifier "
-            "where kind_code in ('isin', 'cusip', 'figi', 'other')"
+            "where kind_code in ('isin', 'cusip', 'figi', 'other', "
+            "'former_isin', 'former_cusip', 'former_figi')"
         )
-        return {f"{kind}:{value}": security_id for kind, value, security_id in cur.fetchall()}
+        return {
+            f"{kind.removeprefix('former_')}:{value}": security_id
+            for kind, value, security_id in cur.fetchall()
+        }
 
 
 def _known_issuers(conn: Any) -> dict[str, str]:

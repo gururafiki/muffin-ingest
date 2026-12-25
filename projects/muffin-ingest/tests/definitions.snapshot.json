@@ -36,6 +36,10 @@
       "additional_deps": [],
       "blocking": false
     },
+    "merged_security:one_company_per_price_symbol": {
+      "additional_deps": [],
+      "blocking": false
+    },
     "mops_segment:every_mops_report_was_read": {
       "additional_deps": [],
       "blocking": false
@@ -705,6 +709,29 @@
         "kind": "dynamic",
         "name": "macro_indicator"
       },
+      "pools": [
+        "sql"
+      ],
+      "tags": {}
+    },
+    "merged_security": {
+      "automation_condition": null,
+      "backfill_policy": null,
+      "code_version": null,
+      "deps": {},
+      "execution_type": "MATERIALIZATION",
+      "freshness_policy": {
+        "fail_window_seconds": 259200.0,
+        "kind": "time_window",
+        "warn_window_seconds": null
+      },
+      "group_name": "universe",
+      "io_manager_key": "io_manager",
+      "kinds": [
+        "postgres"
+      ],
+      "owners": [],
+      "partitions": null,
       "pools": [
         "sql"
       ],
@@ -3150,6 +3177,13 @@
       "ops": [],
       "partitions": null
     },
+    "__anonymous_asset_job_merge_duplicate_companies": {
+      "assets": [
+        "merged_security"
+      ],
+      "ops": [],
+      "partitions": null
+    },
     "__anonymous_asset_job_new_currencies_need_history": {
       "assets": [
         "raw_fx_history"
@@ -3763,6 +3797,12 @@
       "default_status": "RUNNING",
       "execution_timezone": null,
       "job": "macro_daily"
+    },
+    "merge_duplicate_companies": {
+      "cron_schedule": "45 6 * * *",
+      "default_status": "RUNNING",
+      "execution_timezone": "UTC",
+      "job": "__anonymous_asset_job_merge_duplicate_companies"
     },
     "mops_filers_floor": {
       "cron_schedule": "35 9 * * *",

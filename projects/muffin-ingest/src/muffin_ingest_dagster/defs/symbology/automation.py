@@ -5,12 +5,14 @@ from typing import Any
 import dagster as dg
 from muffin_ingest.facets import symbology as sym
 
+from muffin_ingest_dagster.defs.symbology.derived import merged_security
 from muffin_ingest_dagster.defs.symbology.partitions import (
     SYMBOLOGY_PARTITIONS,
     symbology_subjects,
 )
 from muffin_ingest_dagster.defs.symbology.raw import raw_figi_ticker
 from muffin_ingest_dagster.lib.resources import Postgres
+from muffin_ingest_dagster.lib.runtime import SHORT_RUN
 
 
 #: WHY THIS ONE IS A SPEND DECISION AND THE DISCOVERY SENSORS WERE NOT.
@@ -74,3 +76,15 @@ def new_symbols_needed(context: dg.SensorEvaluationContext, postgres: Postgres) 
     )
     requests: list[Any] = [symbology_subjects.build_add_request(add)] if add else []
     return dg.SensorResult(run_requests=[], dynamic_partitions_requests=requests)
+
+
+#: ONCE A DAY, AT 06:45 UTC: after the price night and the company lane, whose runs are ranges over
+#: the grid this asset removes keys from, and before the day's other lanes read the universe.
+duplicates_merged = dg.ScheduleDefinition(
+    name="merge_duplicate_companies",
+    target=dg.AssetSelection.assets(merged_security),
+    cron_schedule="45 6 * * *",
+    execution_timezone="UTC",
+    default_status=dg.DefaultScheduleStatus.RUNNING,
+    tags=SHORT_RUN,
+)
