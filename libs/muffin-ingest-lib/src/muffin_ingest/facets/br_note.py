@@ -57,8 +57,11 @@ class Dfp:
 
 
 def _amount(text: str | None) -> float:
-    """`40.804.110`, `40804110`, `-27.122.477,50`."""
+    """`40.804.110`, `40804110`, `-27.122.477,50`, and `6896102.0000000000` as packed. A DOT BEFORE
+    THREE ZEROS IS NO DECIMAL POINT: Vibra's revenue is written `189.075.000`."""
     value = (text or "0").strip()
+    if re.fullmatch(r"-?\d+\.\d{10}", value):
+        return float(value)
     if "," in value or re.fullmatch(r"-?\d{1,3}(?:\.\d{3})+", value):
         value = value.replace(".", "").replace(",", ".")
     return float(value or 0)
@@ -83,6 +86,9 @@ def parse_dfp(body: bytes) -> Dfp:
     except zipfile.BadZipFile as exc:
         raise DfpUnreadable("not a ZIP") from exc
     named = [n for n in archive.namelist() if re.match(r"\d+DFP.*\.xml$", n)]
+    packed = [n for n in archive.namelist() if n.endswith(".dfp")]
+    if not named and packed:
+        return _parse_packed(archive.read(packed[0]))
     if not named:
         raise DfpUnreadable(f"no statements in it: {archive.namelist()[:6]}")
     root = ET.fromstring(archive.read(named[0]))
@@ -102,6 +108,41 @@ def parse_dfp(body: bytes) -> Dfp:
     for attached in root.iter("XmlDemonstracoesFinanceirasDadosDFPAnexoDocumento"):
         if attached.findtext("NumeroGrupoRelacionado") == NOTES:
             out.notes.append(base64.b64decode(attached.findtext("ImagemObjetoArquivoPdf") or ""))
+    return out
+
+
+def _parse_packed(body: bytes) -> Dfp:
+    """A DFP as CVM's earlier program packed it, a ZIP of tables in the ZIP: the same accounts under
+    the same chart, and the same notes."""
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(body))
+        document = ET.fromstring(archive.read("Documento.xml"))
+        lines = ET.fromstring(archive.read("InfoFinaDFin.xml"))
+        attached = ET.fromstring(archive.read("AnexoDocumento.xml"))
+    except (zipfile.BadZipFile, KeyError) as exc:
+        raise DfpUnreadable(f"its packed statements are not: {exc}") from exc
+    year, month, day = (
+        int(x) for x in str(document.findtext("DataReferenciaDocumento"))[:10].split("-")
+    )
+    #: By whose statements they are: the company's own (1), the group's (2).
+    of: dict[str, dict[str, tuple[str, list[float]]]] = {"1": {}, "2": {}}
+    company_type = ""
+    for line in lines:
+        code = line.findtext("PlanoConta/NumeroConta")
+        whose = line.findtext("PlanoConta/VersaoPlanoConta/CodigoTipoInformacaoFinanceira") or ""
+        company_type = company_type or str(next(line.iter("TipoEmpresa"), ET.Element("x")).text)
+        values = [_amount(line.findtext(f"ValorConta{n}")) for n in (1, 2, 3)]
+        if code and whose in of and any(values):
+            of[whose].setdefault(code, (line.findtext("DescricaoConta1") or "", values))
+    out = Dfp(
+        (year, month, day),
+        SCALES.get(str(document.findtext("CodigoEscalaMoeda")), 1e3),
+        company_type,
+        of["2"] if of["2"].get(TOTAL_ASSETS, ("", [0.0]))[1][0] else of["1"],
+    )
+    for one in attached:
+        if one.findtext("NumeroGrupoRelacionado") == NOTES:
+            out.notes.append(base64.b64decode(one.findtext("ImagemObjetoArquivoPdf") or ""))
     return out
 
 

@@ -56,6 +56,12 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
     ),
     (
         "label",
+        r"(?i)^(?:n[ãa]o\s+)?circulantes?$|^(?:curto|longo)\s+prazo$|^(?:at[ée]|acima\s+de|de)\s+\d+.*\b(?:dias|meses|anos?)$",
+        "skip",
+        118,
+    ),
+    (
+        "label",
         r"(?i)^(?:(?:transa[çc][õo]es|opera[çc][õo]es|vendas|receitas?)\s+)?(?:(?:entre|inter)[\s-]*segmentos)(?:\s*/.*)?$",
         "adjustment",
         115,

@@ -15,7 +15,8 @@ positions, as `br_note.open_notes` gave them on 2026-12-25, with the filing's ow
   - Motiva: gross revenue only, two years on two lines;
   - ISA, Engie, Sabesp, Vivo: sales by kind, then the taxes on them, then net revenue;
   - Totvs: years at two heights in one row;
-  - Energisa: eliminations and business combinations in one column.
+  - Energisa: eliminations and business combinations in one column;
+  - Santander 2017: a bank's list of receivables beside its segment note.
 """
 
 from __future__ import annotations
@@ -312,38 +313,19 @@ def test_a_sum_this_reader_makes_is_marked_and_not_printed() -> None:
     assert printed and not any(f.computed for f in printed)
 
 
+def test_a_bank_s_list_of_receivables_is_no_split_of_its_income() -> None:
+    # With no revenue to hold a list to, any list with a total would do: 54,527 of `other credits`.
+    facts = read("santander_2017").note.facts
+    assert {f.metric_code for f in facts} == {"total_income"}
+    assert split(read("santander_2017"), "segments", "total_income", 2017) == {
+        "Banco Comercial": 43142.7,
+        "Banco de Atacado Global": 5582.4,
+    }
+
+
 def test_the_company_s_own_columns_are_kept_and_say_so() -> None:
     tables = [t for t in read("caixa_seguridade_2025").note.printed if t.outcome != "read"]
     assert any("Controladora: Seguridade" in row for t in tables for row in t.rows)
-
-
-# ── The filing ─────────────────────────────────────────────────────────────────────────────────
-
-
-def account(code: str, *values: str) -> str:
-    names = ("UltimoExercicio", "PenultimoExercicio", "AntepenultimoExercicio")
-    cells = "".join(f"<{n}>{v}</{n}>" for n, v in zip(names, values, strict=True))
-    return (
-        f"<Conta><CodigoConta>{code}</CodigoConta><DescricaoConta>x</DescricaoConta>{cells}</Conta>"
-    )
-
-
-def a_filing(consolidated: str, own: str, *, notes: bytes = b"%PDF-1.7", scale: str = "2") -> bytes:
-    attached = base64.b64encode(notes).decode()
-    tag = "XmlDemonstracoesFinanceirasDadosDFPAnexoDocumento"
-    xml = (
-        f"<D><DadosDFP><DataReferencia>31/12/2025</DataReferencia><EscalaMoeda>{scale}</EscalaMoeda>"
-        f"<TipoEmpresa>1</TipoEmpresa></DadosDFP><DfConsolidadas>{consolidated}</DfConsolidadas>"
-        f"<DfIndividuais>{own}</DfIndividuais>"
-        f"<{tag}><NumeroGrupoRelacionado>1653</NumeroGrupoRelacionado></{tag}>"
-        f"<{tag}><NumeroGrupoRelacionado>412</NumeroGrupoRelacionado>"
-        f"<ImagemObjetoArquivoPdf>{attached}</ImagemObjetoArquivoPdf></{tag}></D>"
-    )
-    body = io.BytesIO()
-    with zipfile.ZipFile(body, "w") as archive:
-        archive.writestr("00541020251231401.pdf", b"")
-        archive.writestr("005410DFP31-12-2025v1.xml", xml)
-    return body.getvalue()
 
 
 # ── Sales before the taxes on them ─────────────────────────────────────────────────────────────
@@ -353,9 +335,9 @@ def table(*rows: tuple[str, str]) -> pt.Grid:
     return pt.Grid([""], [pt.Row(name, [cell] if cell else []) for name, cell in rows], [2025])
 
 
-def sales(*rows: tuple[str, str], net: int = 900) -> list[tuple[str, str]] | None:
+def sales(*rows: tuple[str, str], net: int = 900) -> list[tuple[str, ...]] | None:
     found = br_note.sales_part(table(*rows), {net: 0})
-    return found and [(row.label, *row.cells) for row in found[0].rows]  # type: ignore[return-value]
+    return found and [(row.label, *row.cells) for row in found[0].rows]
 
 
 def test_a_table_of_sales_is_cut_at_the_first_deduction_and_closed_by_its_total() -> None:
@@ -421,6 +403,96 @@ def test_other_tables_are_left_as_they_are(rows: list[tuple[str, str]]) -> None:
 def test_the_printed_table_is_kept_whole() -> None:
     printed = [row[0] for t in read("isa_2025").note.printed for row in t.rows]
     assert "COFINS" in printed and br_note.SALES_BY_KIND not in printed
+
+
+# ── The filing ─────────────────────────────────────────────────────────────────────────────────
+
+
+def account(code: str, *values: str) -> str:
+    names = ("UltimoExercicio", "PenultimoExercicio", "AntepenultimoExercicio")
+    cells = "".join(f"<{n}>{v}</{n}>" for n, v in zip(names, values, strict=True))
+    return (
+        f"<Conta><CodigoConta>{code}</CodigoConta><DescricaoConta>x</DescricaoConta>{cells}</Conta>"
+    )
+
+
+def a_filing(consolidated: str, own: str, *, notes: bytes = b"%PDF-1.7", scale: str = "2") -> bytes:
+    attached = base64.b64encode(notes).decode()
+    tag = "XmlDemonstracoesFinanceirasDadosDFPAnexoDocumento"
+    xml = (
+        f"<D><DadosDFP><DataReferencia>31/12/2025</DataReferencia><EscalaMoeda>{scale}</EscalaMoeda>"
+        f"<TipoEmpresa>1</TipoEmpresa></DadosDFP><DfConsolidadas>{consolidated}</DfConsolidadas>"
+        f"<DfIndividuais>{own}</DfIndividuais>"
+        f"<{tag}><NumeroGrupoRelacionado>1653</NumeroGrupoRelacionado></{tag}>"
+        f"<{tag}><NumeroGrupoRelacionado>412</NumeroGrupoRelacionado>"
+        f"<ImagemObjetoArquivoPdf>{attached}</ImagemObjetoArquivoPdf></{tag}></D>"
+    )
+    body = io.BytesIO()
+    with zipfile.ZipFile(body, "w") as archive:
+        archive.writestr("00541020251231401.pdf", b"")
+        archive.writestr("005410DFP31-12-2025v1.xml", xml)
+    return body.getvalue()
+
+
+def a_packed_filing(*lines: tuple[str, str, str, tuple[str, str, str]]) -> bytes:
+    """A filing as CVM's earlier program wrote it: a ZIP of tables inside the ZIP. Each line is
+    (whose statements, account, name, three years)."""
+
+    def line(whose: str, code: str, name: str, values: tuple[str, str, str]) -> str:
+        cells = "".join(
+            f"<ValorConta{n}>{v}.0000000000</ValorConta{n}>" for n, v in enumerate(values, 1)
+        )
+        return (
+            "<InfoFinaDFin><PeriodoDemonstracaoFinanceira><TipoEmpresa>1</TipoEmpresa>"
+            "</PeriodoDemonstracaoFinanceira><PlanoConta><VersaoPlanoConta>"
+            f"<CodigoTipoInformacaoFinanceira>{whose}</CodigoTipoInformacaoFinanceira>"
+            f"</VersaoPlanoConta><NumeroConta>{code}</NumeroConta></PlanoConta>"
+            f"<DescricaoConta1>{name}</DescricaoConta1>{cells}</InfoFinaDFin>"
+        )
+
+    notes = base64.b64encode(b"%PDF-1.5").decode()
+    tables = {
+        "Documento.xml": "<Documento><DataReferenciaDocumento>2017-12-31T00:00:00"
+        "</DataReferenciaDocumento><CodigoEscalaMoeda>2</CodigoEscalaMoeda></Documento>",
+        "InfoFinaDFin.xml": f"<A>{''.join(line(*x) for x in lines)}</A>",
+        "AnexoDocumento.xml": "<A><AnexoDocumento><NumeroGrupoRelacionado>1653"
+        "</NumeroGrupoRelacionado></AnexoDocumento><AnexoDocumento><NumeroGrupoRelacionado>412"
+        f"</NumeroGrupoRelacionado><ImagemObjetoArquivoPdf>{notes}</ImagemObjetoArquivoPdf>"
+        "</AnexoDocumento></A>",
+    }
+    inner, body = io.BytesIO(), io.BytesIO()
+    with zipfile.ZipFile(inner, "w") as archive:
+        for name, xml in tables.items():
+            archive.writestr(name, xml)
+    with zipfile.ZipFile(body, "w") as archive:
+        archive.writestr("005410201712310401.dfp", inner.getvalue())
+        archive.writestr("FormularioDemonstracaoFinanceiraDFP.xml", "<x/>")
+    return body.getvalue()
+
+
+def test_a_filing_packed_by_the_earlier_program_holds_the_same_things() -> None:
+    own = ("1", "3.01", "Receita", ("7", "7", "7")), ("1", "1", "Ativo", ("5", "5", "5"))
+    group = (
+        ("2", "3.01", "Receita", ("9523830", "9367008", "-1")),
+        ("2", "1", "Ativo", ("13985987", "13509331", "14261541")),
+        # Statements of changes in equity use the same codes with columns that are no years.
+        ("3", "3.01", "x", ("1", "1", "1")),
+    )
+    found = br_note.parse_dfp(a_packed_filing(*own, *group))
+    assert (found.year_end, found.scale, found.company_type) == ((2017, 12, 31), 1e3, "1")
+    assert found.accounts["3.01"] == ("Receita", [9523830.0, 9367008.0, -1.0])
+    assert found.notes == [b"%PDF-1.5"]
+    # The company's own, where it consolidates nothing.
+    assert br_note.parse_dfp(a_packed_filing(*own)).accounts["3.01"] == ("Receita", [7.0] * 3)
+
+
+def test_a_dot_before_three_zeros_is_no_decimal_point() -> None:
+    lines = account("1", "1", "1", "1") + account("3.01", "189.075.000", "40804110", "-27.122,50")
+    assert br_note.parse_dfp(a_filing(lines, "")).accounts["3.01"][1] == [
+        189_075_000.0,
+        40_804_110.0,
+        -27_122.5,
+    ]
 
 
 def test_the_filing_gives_its_figures_its_unit_and_its_notes() -> None:

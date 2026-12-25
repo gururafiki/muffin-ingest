@@ -1334,6 +1334,8 @@ def printed_totals(
                 add(line, printed, year, concept="" if line in _LEARNT else "ColumnTotal")
             continue
         metric = next((m for t in reversed(context[-3:]) if (m := _listed(t, vocabulary))), None)
+        if statement.unmeasured and metric in _LEARNT:
+            continue  # with no figure to hold it to, any list is revenue (a bank's receivables)
         if metric and block.rows and block.rows[-1].label == "Total":
             for cell, own in zip(block.rows[-1].cells, block.years, strict=True):
                 if cell not in parts:
