@@ -1594,6 +1594,16 @@ _BULLET = re.compile(r"[-\u2013\u2014\u2022\u25aa*]\s*|(?:[IVX]{1,5}|\d{1,2})[.)
 # ── Reading ────────────────────────────────────────────────────────────────────────────────────
 
 
+@dataclass(frozen=True, slots=True)
+class Stated:
+    """What a filing gives apart from the document (Brazil's DFP): its statement, its year end, and
+    pages of the segment note that do not say so themselves."""
+
+    statement: Statement
+    year_end: tuple[int, int, int]
+    pages: tuple[int, ...] = ()
+
+
 @dataclass(slots=True)
 class Read:
     note: sn.NoteRead
@@ -1733,15 +1743,16 @@ def read(
     axis_prefix: str,
     axes: dict[str, str],
     published: tuple[int, int, int] | None = None,
-    stated: tuple[Statement, tuple[int, int, int]] | None = None,
+    stated: Stated | None = None,
 ) -> Read:
-    """The report's splits. `stated` is its statement and year end where the filing gives them apart
-    from the document (Brazil's DFP): nothing is looked for in the pages then."""
-    statement, year_end = stated or (None, None)
+    """The report's splits. With `stated`, nothing is looked for in the pages but the note."""
     if stated is None:
         statement = find_statement(report)
         year_end = fiscal_year_end(report, statement, published)
-    pages = note_pages(report, statement)
+        pages = note_pages(report, statement)
+    else:
+        statement, year_end = stated.statement, stated.year_end
+        pages = sorted({*note_pages(report, statement), *stated.pages})
     unit = statement.unit if statement is not None else None
     if statement is not None and unit is not None and unit.currency is None:
         unit = statement.unit = Unit(_currency_of(report), unit.scale)

@@ -334,6 +334,15 @@ def _before_note(label: Sequence[Word]) -> Sequence[Word]:
     return label if at is None else label[:at]
 
 
+def _marks_alone(words: Sequence[Word]) -> bool:
+    """A line of footnote marks under the names they mark (Bradesco's `(1)` and `(2)`): numbered one
+    after another, which a line of small losses is not."""
+    if not all(_FOOTNOTE.match(w.s) for w in words):
+        return False
+    marks = [int(w.s[1:-1]) for w in words]
+    return all(b == a + 1 for a, b in pairwise(marks))
+
+
 def _figures_from(line: Line) -> int | None:
     """Where the line's closing run of figures starts, or None when it is no line of a table: a
     sentence can end in a number, so one figure alone has to stand apart from what precedes it."""
@@ -356,6 +365,8 @@ def _figures_from(line: Line) -> int | None:
         ):  # fmt: skip
             k = n + 1
             break
+    if _marks_alone(line.words):
+        return None
     alone = 0 < k == len(line.words) - 1 and _FOOTNOTE.match(line.words[k].s)
     if alone and len(line.phrases) > 3:
         return None
@@ -749,6 +760,24 @@ def _name_columns(
             grid.years[k] = int(part[:4])
         grid.names[k] = _joined([p for p in parts if not YEAR.match(p)])
     grid.stub = " ".join(stub)
+    _years_of_the_halves(grid)
+
+
+def _years_of_the_halves(grid: Grid) -> None:
+    """A YEAR OVER EACH HALF OF A TABLE THAT NAMES ITS COLUMNS TWICE is every column's of that half,
+    wherever it stands: Motiva sets `2024` a line above `2025`, over `(restated)`, and each year was
+    taken for the one column under it."""
+    half = len(grid.names) // 2
+    bare = [re.sub(r"\s*\([^)]*\)\s*", " ", name).strip() for name in grid.names]
+    sides = [{y for y in side if y is not None} for side in (grid.years[:half], grid.years[half:])]
+    if (
+        half > 1
+        and all(bare)
+        and bare[:half] == bare[half:]
+        and [len(side) for side in sides] == [1, 1]
+        and sides[0] != sides[1]
+    ):
+        grid.years = [y for side in sides for y in list(side) * half]
 
 
 _YEAR_WORD = re.compile(r"(?i)^(?:year|fy)$")

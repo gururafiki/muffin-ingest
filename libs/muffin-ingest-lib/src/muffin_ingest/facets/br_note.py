@@ -20,7 +20,7 @@ import io
 import re
 import xml.etree.ElementTree as ET
 import zipfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 
 from muffin_ingest.facets import en_note
@@ -120,10 +120,19 @@ def plain(text: str) -> str:
     return _FIGURE.sub(figure, _YEAR_END.sub(lambda m: f"20{m[1]}", text))
 
 
-#: A bank's note may state the two halves of its total income and not their sum (Banco do Brasil).
-_NET_INTEREST = re.compile(r"(?i)^receitas?\s+l[ií]quidas?\s+(?:de|com)\s+juros$")
+#: A BANK'S NOTE MAY STATE THE PARTS OF ITS TOTAL INCOME AND NOT THEIR SUM: net interest and the
+#: rest (Banco do Brasil), or net interest, the result of insurance and fees (Bradesco).
+_NET_INTEREST = re.compile(
+    r"(?i)^(?:receitas?\s+l[ií]quidas?\s+(?:de|com)\s+juros|margem\s+financeira)$"
+)
 _OTHER_INCOME = re.compile(r"(?i)^receitas?\s+n[ãa]o\s+de\s+juros$")
-TOTAL_INCOME = "Receita líquida de juros + receitas não de juros"
+_INCOME_LINE = re.compile(
+    r"(?i)^(?:resultado\s+(?:das|de)\s+opera[çc][õo]es\s+(?:de|com)\s+seguros"
+    r"|receitas?\s+(?:de|com)\s+presta[çc][ãa]o\s+de\s+servi[çc]os)"
+)
+_PRINTED_TOTAL = re.compile(r"(?i)^(?:produto\s+banc[áa]rio|total\s+d[ea]s?\s+receitas)$")
+#: What this reader calls the sum it makes.
+TOTAL_INCOME = "Margem financeira + demais receitas"
 
 
 #: The two sets of figures most tables print side by side: the company alone, and the group.
@@ -138,7 +147,7 @@ class NotesReport(en_note.Report):
         return [
             part
             for block in super().blocks(index)
-            for part in ([block] if isinstance(block, str) else _apart(block, self.year))
+            for part in ([block] if isinstance(block, str) else _apart(_unmarked(block), self.year))
         ]
 
     #: The year the notes are for: two pairs of columns under no year are it and the one before.
@@ -146,22 +155,39 @@ class NotesReport(en_note.Report):
 
 
 class BankReport(NotesReport):
-    """A bank's notes, a table stating net interest and other income given their sum as a line."""
+    """A bank's notes, a table stating the parts of its total income given their sum as a line."""
 
     def blocks(self, index: int) -> list[pt.Block]:
         out = super().blocks(index)
         for grid in out:
-            if isinstance(grid, str):
-                continue
-            halves = [
-                next((r.cells for r in grid.rows if r.cells and named.match(r.label)), None)
-                for named in (_NET_INTEREST, _OTHER_INCOME)
-            ]
-            if halves[0] is not None and halves[1] is not None:
+            if not isinstance(grid, str) and (parts := _income_parts(grid)):
                 grid.rows.append(
-                    pt.Row(TOTAL_INCOME, [_sum(a, b) for a, b in zip(*halves, strict=True)])
+                    pt.Row(TOTAL_INCOME, [_sum(cells) for cells in zip(*parts, strict=True)])
                 )
         return out
+
+
+def _income_parts(grid: pt.Grid) -> list[list[str]]:
+    """The rows whose sum is the table's total income, or none where it prints that itself."""
+
+    def rows(named: re.Pattern[str]) -> list[list[str]]:
+        return [r.cells for r in grid.rows if r.cells and named.match(r.label)]
+
+    interest = rows(_NET_INTEREST)[:1]
+    rest = rows(_OTHER_INCOME)[:1] or rows(_INCOME_LINE)
+    if not interest or not rest or rows(_PRINTED_TOTAL):
+        return []
+    return [*interest, *rest]
+
+
+_MARK = re.compile(r"\s*\((?:\d{1,2}|[a-z]|[ivx]+)\)(?=\s|$)")
+
+
+def _unmarked(grid: pt.Grid) -> pt.Grid:
+    """The table's names without the marks of its footnotes (`Outros (1) (2)`)."""
+    names = [_MARK.sub("", name).strip() for name in grid.names]
+    rows = [pt.Row(_MARK.sub("", r.label).strip() or r.label, r.cells) for r in grid.rows]
+    return replace(grid, names=names, rows=rows)
 
 
 def _apart(grid: pt.Grid, year: int) -> list[pt.Grid]:
@@ -196,29 +222,39 @@ def _apart(grid: pt.Grid, year: int) -> list[pt.Grid]:
     ]
 
 
-def _sum(a: str, b: str) -> str:
-    total = (pt.amount(a) or 0.0) + (pt.amount(b) or 0.0)
+def _sum(cells: Sequence[str]) -> str:
+    total = sum(pt.amount(cell) or 0.0 for cell in cells)
     return f"({-total:,.0f})" if total < 0 else f"{total:,.0f}"
 
 
-def open_notes(
-    document: object, year: int = 0, kind: type[NotesReport] = NotesReport
-) -> NotesReport:
+@dataclass(frozen=True)
+class Notes:
+    """The notes' PDF as this reader takes it: each page's text, and a page's words with their
+    places."""
+
+    texts: list[str]
+    words_of: Callable[[int], list[pt.Word]]
+
+
+def open_notes(document: object) -> Notes:
     texts = []
     for i in range(len(document)):  # type: ignore[arg-type]
         page = document[i]  # type: ignore[index]
         textpage = page.get_textpage()
-        texts.append(
-            plain(str(textpage.get_text_bounded()).replace("\r", "").replace("\u00a0", " "))
-        )
+        texts.append(str(textpage.get_text_bounded()).replace("\r", "").replace("\u00a0", " "))
         textpage.close()
         page.close()
+    return Notes(texts, lambda i: pt.page_words(document, i))
+
+
+def report_of(notes: Notes, year: int = 0, kind: type[NotesReport] = NotesReport) -> NotesReport:
+    """The notes with figures and dates as an English report prints them (`plain`)."""
 
     def lines(i: int) -> list[list[pt.Line]]:
-        words = [pt.Word(plain(w.s), w.x0, w.x1, w.y, w.size) for w in pt.page_words(document, i)]
+        words = [pt.Word(plain(w.s), w.x0, w.x1, w.y, w.size) for w in notes.words_of(i)]
         return [pt.page_lines(c) for c in pt.page_columns(words)]
 
-    report = kind(texts, lines)
+    report = kind([plain(text) for text in notes.texts], lines)
     report.year = year
     return report
 
@@ -249,6 +285,28 @@ def printed_scale(dfp: Dfp, texts: Sequence[str]) -> float:
 
 def _holds(text: str, figure: str) -> bool:
     return re.search(rf"(?<![\d,.]){re.escape(figure)}(?![\d,]*\d)", text) is not None
+
+
+#: The segment note's own heading, on a line of its own: `38) SEGMENTOS OPERACIONAIS`.
+_HEADING = re.compile(
+    r"(?im)^\W*(?:nota\s+)?\d{1,2}(?:\.\d{1,2})?\W{0,4}"
+    r"(?:informa[çc][õo]es\s+(?:por|dos|sobre\s+os)\s+segmentos?|segmentos?\s+(?:operaciona|de\s+neg))"
+    r"[^\n.]{0,60}$"
+)
+#: How many pages after its heading the note is looked for: Bradesco's tables stand on the two
+#: after.
+PAGES_AFTER = 2
+
+
+def pages_of_the_note(texts: Sequence[str]) -> tuple[int, ...]:
+    """The pages the segment note's heading opens. A table on the page after it may never say
+    `segmento` (Bradesco)."""
+    return tuple(
+        page
+        for i, text in enumerate(texts)
+        if _HEADING.search(text)
+        for page in range(i, min(i + PAGES_AFTER + 1, len(texts)))
+    )
 
 
 def is_financial(dfp: Dfp) -> bool:
@@ -285,35 +343,50 @@ def of_total_income(vocabulary: sn.NoteVocabulary, *, gross: bool) -> sn.NoteVoc
     )
 
 
-def read(
-    dfp: Dfp, vocabulary: sn.NoteVocabulary, *, axis_prefix: str, axes: dict[str, str]
-) -> en_note.Read:
-    import pypdfium2 as pdfium
+#: Revenue before sales taxes and returns, a tenth to a third above the statement's.
+_GROSS_REVENUE = sn.Label(
+    r"(?i)^receitas?\s+(?:operaciona(?:l|is)\s+)?brutas?(?:\s+(?:de|das|com|total)\b[^%]*)?$",
+    "revenue",
+)
 
+
+def of_gross_revenue(vocabulary: sn.NoteVocabulary) -> sn.NoteVocabulary:
+    """The vocabulary for a note that splits nothing net: its segments' gross revenue (Motiva), held
+    to the total its own table prints."""
+    return replace(vocabulary, labels=(_GROSS_REVENUE, *vocabulary.labels))
+
+
+def read(
+    dfp: Dfp,
+    notes: Notes,
+    vocabulary: sn.NoteVocabulary,
+    *,
+    axis_prefix: str,
+    axes: dict[str, str],
+) -> en_note.Read:
     financial = is_financial(dfp)
     vocabulary = replace(vocabulary, exact=True)
-    document = pdfium.PdfDocument(dfp.notes[0])
-    try:
-        report = open_notes(document, dfp.year_end[0], BankReport if financial else NotesReport)
-        scale = printed_scale(dfp, report.texts)
+    report = report_of(notes, dfp.year_end[0], BankReport if financial else NotesReport)
+    scale = printed_scale(dfp, report.texts)
+    stated = en_note.Stated(statement_of(dfp, scale), dfp.year_end, pages_of_the_note(report.texts))
 
-        def once(words: sn.NoteVocabulary) -> en_note.Read:
-            return en_note.read(
-                report,
-                words,
-                axis_prefix=axis_prefix,
-                axes=axes,
-                stated=(statement_of(dfp, scale), dfp.year_end),
-            )
+    def once(words: sn.NoteVocabulary) -> en_note.Read:
+        return en_note.read(
+            report,
+            words,
+            axis_prefix=axis_prefix,
+            axes=axes,
+            stated=stated,
+        )
 
-        if not financial:
-            return once(vocabulary)
-        # ITS TOTAL INCOME FIRST, ITS GROSS INTEREST WHERE THE NOTE SPLITS NOTHING ELSE (Bradesco).
-        found = once(of_total_income(vocabulary, gross=False))
-        en_note.add_missing(found.note, once(of_total_income(vocabulary, gross=True)).note, axes)
-        return _marked(found, scale)
-    finally:
-        document.close()
+    if not financial:
+        found = once(vocabulary)
+        en_note.add_missing(found.note, once(of_gross_revenue(vocabulary)).note, axes)
+        return found
+    # ITS TOTAL INCOME FIRST, ITS GROSS INTEREST WHERE THE NOTE SPLITS NOTHING ELSE.
+    found = once(of_total_income(vocabulary, gross=False))
+    en_note.add_missing(found.note, once(of_total_income(vocabulary, gross=True)).note, axes)
+    return _marked(found, scale)
 
 
 def _marked(found: en_note.Read, scale: float) -> en_note.Read:
@@ -340,7 +413,13 @@ def segment_facts_from_dfp(
     dfp = parse_dfp(body)
     if not dfp.notes:
         return CnParseResult([], None, "{:04d}-{:02d}-{:02d}".format(*dfp.year_end), "note", ())
-    found = read(dfp, vocabulary, axis_prefix=axis_prefix, axes=axes)
+    import pypdfium2 as pdfium
+
+    document = pdfium.PdfDocument(dfp.notes[0])
+    try:
+        found = read(dfp, open_notes(document), vocabulary, axis_prefix=axis_prefix, axes=axes)
+    finally:
+        document.close()
     return CnParseResult(
         found.note.facts,
         found.pages[0] + 1 if found.pages else None,
