@@ -22,8 +22,7 @@ STATEMENTS = frozenset(promotion.OUTCOMES) - {"unreadable"}
 
 @dg.asset(
     partitions_def=wave_weeks,
-    # EAGER: it follows its probe, in a run of its own on the `sql` pool, so the probe's ~25
-    # minutes on the `yfinance` pool never hold the database pool too.
+    # EAGER: it follows its probe, in a run of its own.
     automation_condition=dg.AutomationCondition.eager(),
     # A WAVE A WEEK, paused or not: a paused policy still materialises the week with its reason, so
     # a stale wave means the schedule stopped, not that nothing was due.

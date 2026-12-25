@@ -14,7 +14,7 @@ from muffin_ingest_dagster.lib.runtime import SHORT_RUN
     group_name="platform",
     description="The database answers from inside a run. Proves the daemon, the run queue, a "
     "subprocess and the database connection add up to a working orchestrator.",
-    # NO POOL: THE CANARY MUST NOT QUEUE BEHIND THE WORK IT WATCHES. On `sql` at run granularity it
+    # NO POOL: THE CANARY MUST NOT QUEUE BEHIND THE WORK IT WATCHES. On `sql` it once
     # started 111 s late behind the day lane (2026-09-17) and sat QUEUED behind a 40-minute
     # recovery run, so any multi-hour run would turn its 3-hour window red and read as a dead
     # daemon. It is one round trip, not a writer.

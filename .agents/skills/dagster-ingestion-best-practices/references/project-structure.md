@@ -32,7 +32,7 @@ muffin-ingest/
       defs/<family>/
         partitions.py                   PartitionsDefinitions and constants the family shares
         raw.py                          stage 1 assets (pool = the provider)
-        core.py                         stage 2 assets (pool = sql)
+        core.py                         stage 2 assets (pool = sql, or the PDF readers')
         derived.py                      stage 3 assets
         checks.py                       asset checks
         automation.py                   jobs, schedules, sensors

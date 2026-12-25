@@ -35,6 +35,11 @@ from muffin_ingest_dagster.lib import runtime
 from tests import loaded_defs
 
 
+def _work(run: dict[str, str]) -> float:
+    """What a limit leaves for the work itself, with the time a run may wait for slots taken off."""
+    return float(run[MAX_RUNTIME_SECONDS_TAG]) - runtime.SLOT_WAIT_SECONDS
+
+
 def _limits() -> dict[str, str | None]:
     repo = loaded_defs().get_repository_def()
     limits: dict[str, str | None] = {}
@@ -108,51 +113,33 @@ def test_the_two_sweeps_get_room_for_their_work_and_the_rest_are_short() -> None
     }
     assert limits["cninfo_filers_floor"] == runtime.CNINFO_RUN[MAX_RUNTIME_SECONDS_TAG]
     assert limits["cninfo_retention"] == runtime.CNINFO_RUN[MAX_RUNTIME_SECONDS_TAG]
-    assert float(runtime.CNINFO_RUN[MAX_RUNTIME_SECONDS_TAG]) >= 2 * CninfoRun().budget_seconds, (
-        "below 2x the budget"
-    )
+    assert _work(runtime.CNINFO_RUN) >= 2 * CninfoRun().budget_seconds, "below 2x the budget"
     assert limits["dart_corp_codes"] == runtime.DART_RUN[MAX_RUNTIME_SECONDS_TAG]
     assert limits["dart_filers_floor"] == runtime.DART_RUN[MAX_RUNTIME_SECONDS_TAG]
-    assert float(runtime.DART_RUN[MAX_RUNTIME_SECONDS_TAG]) >= 2 * DartRun().budget_seconds, (
-        "below 2x the budget"
-    )
-    assert float(runtime.DART_RUN[MAX_RUNTIME_SECONDS_TAG]) > 3 * 346, "below 3x the registry"
+    assert _work(runtime.DART_RUN) >= 2 * DartRun().budget_seconds, "below 2x the budget"
+    assert _work(runtime.DART_RUN) > 3 * 346, "below 3x the registry"
     assert limits["nse_filers_floor"] == runtime.NSE_RUN[MAX_RUNTIME_SECONDS_TAG]
-    assert float(runtime.NSE_RUN[MAX_RUNTIME_SECONDS_TAG]) >= 2 * NseRun().budget_seconds, (
-        "below 2x the budget"
-    )
+    assert _work(runtime.NSE_RUN) >= 2 * NseRun().budget_seconds, "below 2x the budget"
     assert limits[EDINET_DAILY] == runtime.EDINET_RUN[MAX_RUNTIME_SECONDS_TAG]
     edinet_budget = max(EdinetDayRun().budget_seconds, EdinetFilingRun().budget_seconds)
-    assert float(runtime.EDINET_RUN[MAX_RUNTIME_SECONDS_TAG]) >= 2 * edinet_budget, (
-        "below 2x the budget"
-    )
+    assert _work(runtime.EDINET_RUN) >= 2 * edinet_budget, "below 2x the budget"
     assert limits["esef_filers_floor"] == runtime.XBRL_ORG_RUN[MAX_RUNTIME_SECONDS_TAG]
-    assert float(runtime.XBRL_ORG_RUN[MAX_RUNTIME_SECONDS_TAG]) >= 2 * EsefRun().budget_seconds, (
-        "below 2x the budget"
-    )
+    assert _work(runtime.XBRL_ORG_RUN) >= 2 * EsefRun().budget_seconds, "below 2x the budget"
     assert limits["mops_filers_floor"] == runtime.MOPS_RUN[MAX_RUNTIME_SECONDS_TAG]
-    assert float(runtime.MOPS_RUN[MAX_RUNTIME_SECONDS_TAG]) >= 2 * MopsRun().budget_seconds, (
-        "below 2x the budget"
-    )
+    assert _work(runtime.MOPS_RUN) >= 2 * MopsRun().budget_seconds, "below 2x the budget"
     assert limits[AFTER_REPORT_SCHEDULE] == runtime.COMPANY_RUN[MAX_RUNTIME_SECONDS_TAG]
-    assert (
-        float(runtime.COMPANY_RUN[MAX_RUNTIME_SECONDS_TAG]) >= 2 * AfterReportRun().budget_seconds
-    ), "below 2x the budget"
+    assert _work(runtime.COMPANY_RUN) >= 2 * AfterReportRun().budget_seconds, "below 2x the budget"
     assert limits[dagster_event_log_schedule.name] == runtime.EVENT_LOG_RUN[MAX_RUNTIME_SECONDS_TAG]
-    assert float(runtime.EVENT_LOG_RUN[MAX_RUNTIME_SECONDS_TAG]) >= 2 * EventLogRun().max_seconds, (
-        "below 2x the budget"
-    )
+    assert _work(runtime.EVENT_LOG_RUN) >= 2 * EventLogRun().max_seconds, "below 2x the budget"
     others = {name: limit for name, limit in limits.items() if name not in long_lanes}
     assert set(others.values()) == {runtime.SHORT_RUN[MAX_RUNTIME_SECONDS_TAG]}, others
-    assert float(runtime.PRICE_RUN[MAX_RUNTIME_SECONDS_TAG]) >= 3 * 579, "below 3x the slowest run"
+    assert _work(runtime.PRICE_RUN) >= 3 * 579, "below 3x the slowest run"
     budget = CompanyRun().budget_seconds
-    assert float(runtime.COMPANY_RUN[MAX_RUNTIME_SECONDS_TAG]) >= 2 * budget, "below 2x the budget"
+    assert _work(runtime.COMPANY_RUN) >= 2 * budget, "below 2x the budget"
     probe_budget = ProbeRun().budget_seconds
-    assert float(runtime.PROMOTION_RUN[MAX_RUNTIME_SECONDS_TAG]) > probe_budget, "below the budget"
+    assert _work(runtime.PROMOTION_RUN) > probe_budget, "below the budget"
     form4_budget = Form4Run().budget_seconds
-    assert float(runtime.SEC_RUN[MAX_RUNTIME_SECONDS_TAG]) >= 2 * form4_budget, (
-        "below 2x the budget"
-    )
+    assert _work(runtime.SEC_RUN) >= 2 * form4_budget, "below 2x the budget"
 
 
 def test_a_plain_schedule_s_tags_reach_its_run_request() -> None:

@@ -820,7 +820,8 @@ def test_a_date_cursor_is_drained_and_then_replaced_by_a_storage_id() -> None:
 
 def test_a_filer_run_has_room_for_its_budget() -> None:
     budget = sec_raw.SecFilerRun().budget_seconds
-    assert float(runtime.SEC_RUN[MAX_RUNTIME_SECONDS_TAG]) >= 2 * budget
+    limit = float(runtime.SEC_RUN[MAX_RUNTIME_SECONDS_TAG]) - runtime.SLOT_WAIT_SECONDS
+    assert limit >= 2 * budget
 
 
 # --- the checks ----------------------------------------------------------------------------------

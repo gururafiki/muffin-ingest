@@ -781,8 +781,7 @@ def test_news_and_yahoo_earnings_ride_the_company_rotation() -> None:
     weekly visit, in the run that stores its summary. Outside the job, nothing schedules either:
     the news lane would stop as the edge's did on 2026-10-01, with every check still green.
 
-    And no new pool: a run claims every pool its steps use, so a new one would hold the whole
-    company run behind an unrelated lane.
+    And no new pool: Yahoo has one slot, whichever lane asks it.
     """
     job = company_automation.yahoo_companies_job
     graph = loaded_defs().resolve_asset_graph()
