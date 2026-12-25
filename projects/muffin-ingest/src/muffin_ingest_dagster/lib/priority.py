@@ -35,4 +35,13 @@ COMPANY_LANE: dict[str, str] = {PRIORITY_TAG: "1"}
 #: waited two hours behind it. Below an untagged run (0), so anything scheduled goes first; the
 #: floors queue among themselves in creation order. Set on the floors' run requests, not on their
 #: jobs, so an operator's run of the same job keeps whatever priority it is launched with.
-FLOOR_LANE: dict[str, str] = {PRIORITY_TAG: "-1"}
+#:
+#: AND IT MAY FILL AT MOST TWO RUN SLOTS. `dagster.yaml` (muffin-deployment) lets two runs carrying
+#: `BACKGROUND_TAG` be in flight at once, of four. Priority orders the QUEUE and says nothing once a
+#: run has started, and a started run waits for its next step's slot. On 2026-12-25, the first
+#: hour pools were held per step, three CNINFO runs held all three run slots, two of them waiting
+#: ten minutes for the one PDF reader, while 116 runs of higher priority were queued. The tag has
+#: to be ours: Dagster stores the pools a run needs as `.dagster/pool/*` tags and hides them from
+#: the limit (driven on 1.13.22).
+BACKGROUND_TAG = "muffin/background"
+FLOOR_LANE: dict[str, str] = {PRIORITY_TAG: "-1", BACKGROUND_TAG: "true"}

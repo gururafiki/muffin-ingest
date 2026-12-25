@@ -23,8 +23,8 @@ import dagster as dg
 # Dagster renamed the tag, and would then limit nothing, silently.
 from dagster._core.storage.tags import MAX_RUNTIME_SECONDS_TAG
 
-#: HOW LONG A STARTED RUN MAY WAIT FOR SLOTS, on top of its own work. At most three runs are
-#: started at once, so a step waits for at most two others'. The longest step on `sql` in the two
+#: HOW LONG A STARTED RUN MAY WAIT FOR SLOTS, on top of its own work. At most four runs are
+#: started at once, so a step waits for at most three others'. The longest step on `sql` in the two
 #: days to 2026-12-25 took 388 s (`security_return`), and a re-derivation has taken 836 s; on the
 #: readers' pool the longest took 1,546 s, before it had one of its own.
 SLOT_WAIT_SECONDS = 1800
