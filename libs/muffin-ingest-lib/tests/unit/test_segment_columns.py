@@ -951,7 +951,7 @@ def test_a_fallback_split_is_measured_by_its_lines_not_by_the_total_it_was_given
     # insurance revenue, which has two of them, was placed against the whole of 4,923 m.
     premiums = {"x:AmericasMember": 60, "x:CentralMember": 25, "x:EasternMember": 15}
     fallback = ConceptSpec("revenue", "InsuranceRevenue", 55)
-    held = ConceptSpec("premiums", "Premiums", 100)
+    held = ConceptSpec("cost_of_revenue", "Premiums", 100)  # any metric but revenue
     vocabulary = Vocabulary(tuple(WITH_GEO), (*CONCEPTS, held), (), 21, (fallback,))
     document = instance(
         [
@@ -965,7 +965,7 @@ def test_a_fallback_split_is_measured_by_its_lines_not_by_the_total_it_was_given
     )
     out = segment_facts(document, vocabulary)
     assert split([f for f in out if f.metric_code == "revenue"], GEO) == {}
-    assert split([f for f in out if f.metric_code == "premiums"], GEO) == premiums
+    assert split([f for f in out if f.metric_code == "cost_of_revenue"], GEO) == premiums
 
 
 def test_a_metric_whose_split_misses_a_figure_takes_the_company_s_column() -> None:
