@@ -240,6 +240,7 @@ def read_report(body: bytes, vocabulary: Vocabulary) -> ReportRead:
             own_scale=unit,
             elsewhere=stated,
             parts_only=True,
+            spreads=True,
         )
 
     # A NOTE TAGGED AS A CONVERTED PAGE holds no table, only positioned spans (Novo Nordisk, most

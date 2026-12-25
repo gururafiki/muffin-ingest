@@ -1,6 +1,6 @@
 """ESEF: splits a table adds up itself, and pages whose layout only their classes state.
 
-Twenty real reports from filings.xbrl.org, cut 2026-12-24 to what `read_report` reads: the
+Thirty-one real reports from filings.xbrl.org, cut 2026-12-24 to what `read_report` reads: the
 segment-note blocks and every non-dimensional monetary fact. The reader placed none of the splits
 asserted here before; each report is one shape the read over 3,697 held reports found.
 """
@@ -360,3 +360,152 @@ def test_the_bridge_rule_is_europe_s_alone() -> None:
 
     assert partitions(False) == {1}
     assert partitions(True) == {0}
+
+
+# ── Two facing pages, and headers that hide the years ─────────────────────────────────────────
+
+
+def test_a_table_set_across_two_pages_is_one_table() -> None:
+    """Orange prints four segments on the left page, and two more, the eliminations and the total
+    on the right, whose rows have no names and whose header is three rows taller."""
+    splits = _splits("orange_2024-12-31.json.gz")
+    assert splits[("segments", "2024", "revenue")] == {
+        "France": 17_137.0, "Europe (hors Espagne)": 7_030.0, "Afrique et Moyen-Orient": 7_566.0,
+        "Orange Business": 7_436.0, "Totem": 284.0,
+        "Opérateurs Internationaux et Services Partagés": 807.0,
+    }  # fmt: skip
+    assert splits[("segments", "2022", "revenue")]["France"] == 17_267.0
+
+
+def test_a_second_page_may_repeat_every_row_s_name() -> None:
+    """Mapfre: five regions, then its assistance, risks and reinsurance units and the only total."""
+    split = _splits("mapfre_2025-12-31.json.gz")[("segments", "2025", "revenue")]
+    assert split["IBERIA"] == 7_808.6 and split["REASEGURO"] == 6_571.6
+    assert sum(split.values()) == pytest.approx(26_352.4)
+
+
+def test_last_year_s_table_is_not_the_second_page() -> None:
+    """Chemring's 2024 table follows its 2025 one with the row names left out: the same columns."""
+    splits = _splits("chemring_2025-10-31.json.gz")
+    assert splits[("segments", "2025", "revenue")]["Countermeasures & Energetics"] == 322.7
+
+
+def _cells(rows: list[list[str]]) -> str:
+    body = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>" for r in rows)
+    return f"<table>{body}</table>"
+
+
+LEFT = [["", "France", "Europe"], ["Sales", "60", "20"], ["Costs", "30", "10"], ["Staff", "9", "4"]]
+
+
+def _pages(right: list[list[str]], left: list[list[str]] = LEFT) -> int:
+    return len(sn._spreads_joined(sn.tables(_cells(left) + _cells(right), inline=True)))
+
+
+def test_what_is_and_is_not_a_second_page() -> None:
+    right = [["Africa", "Total"], ["15", "95"], ["5", "45"], ["1", "14"]]
+    assert _pages(right) == 1
+    assert _pages(right[:-1]) == 2  # A row short: which figure is whose cannot be told.
+    assert _pages([["France", "Europe"], *right[1:]]) == 2  # The same columns: another year.
+    assert _pages(right, [["", "France", "Total"], *LEFT[1:]]) == 2  # The first adds up alone.
+    named = [
+        ["", "Africa", "Total"],
+        ["Sales", *right[1]],
+        ["Costs", *right[2]],
+        ["Staff", *right[3]],
+    ]
+    assert _pages(named) == 1
+    assert _pages([["", "Africa", "Asia"], *named[1:]]) == 2  # Neither holds the total.
+    assert _pages([*named[:3], ["Rent", *right[3]]]) == 2  # Not the same rows.
+
+
+def _years(rows: list[list[str]], caption: str = "") -> list[int | None]:
+    width = max(map(len, rows))
+    over = f"<tr><td colspan='{width}'>{caption}</td></tr>" if caption else ""
+    body = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>" for r in rows)
+    table = sn.tables(f"<table>{over}{body}</table>", inline=True)[0]
+    return [part.year for part in sn._year_tables(table)]
+
+
+def test_years_are_found_behind_a_heading_a_caption_and_a_month() -> None:
+    figures = ["Sales", "6", "5", "", "3", "2"]
+    # Unipol heads its column of names `Voci`, on the row of dates.
+    dates = ["", "Voci", "31/12/2025", "31/12/2024", "", "31/12/2025", "31/12/2024"]
+    assert _years([dates, ["1", *figures]]) == [2025, 2024]
+    months = ["", "Dec '25 (a)", "Dec '24", "", "Dec '25", "Dec '24"]
+    assert _years([months, figures]) == [2025, 2024]
+    pairs = [["", "2025", "2024", "", "2025", "2024"], figures]
+    assert _years(pairs, "Caption over every column") == [2025, 2024]  # CaixaBank
+    # A column of its own between the groups is no caption, and neither is an uneven pair.
+    assert _years([pairs[0], ["Sales", "6", "5", "note", "3", "2"]]) == [None]
+    assert _years([["", "2025", "2025", "", "2025", "2024"], figures], "Caption") == [None]
+
+
+def test_a_row_s_number_is_not_its_first_figure() -> None:
+    """Unipol numbers its lines: `1 | Ricavi assicurativi … | 9.294 | 773 | 10.067`."""
+    rows = [
+        ["", "Voci", "Danni", "Vita", "Totale"],
+        ["3.1", "Ricavi assicurativi", "60", "40", "100"],
+    ]
+    line = sn._lines(sn.tables(_cells(rows), inline=True)[0], VOCABULARY.note)[0][0]
+    assert line.label == "Ricavi assicurativi" and line.stated == [("Danni", 60.0), ("Vita", 40.0)]
+    # A row without a name keeps its small figure.
+    kept = sn.tables(_cells([rows[0][2:], ["3", "n/a", "3"]]), inline=True)[0]
+    assert sn._lines(kept, VOCABULARY.note)[0][0].stated[0] == ("Danni", 3.0)
+
+
+def test_a_lone_child_is_folded_only_where_nothing_else_adds_up() -> None:
+    """A row equal to the one above it may be its only country (CaixaBank's `BPI`) or the next
+    business: folded first, `Cards` would be lost under `Loans` and 28 never reached."""
+    rows = [("Retail", 20.0), ("Deposits", 12.0), ("Loans", 8.0), ("Cards", 8.0)]
+    line = sn.Line(label="Revenue", members=rows, stated=rows, total=28.0, total_name="Total")
+    whole = sn._whole_of(line, 1.0)
+    assert whole is not None and whole[0] == [("Retail", 20.0), ("Cards", 8.0)]
+
+
+# ── Words, and lines that reach one total twice ───────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("name", "key", "member", "value"),
+    [
+        # A business with a single country under it, and years under a caption.
+        ("caixabank_2025-12-31", ("segments", "2025", "revenue"), "BPI", 1_704.0),
+        # `Segments total` is the only total the table prints.
+        ("edpr_2025-12-31", ("geography", "2025", "revenue"), "North America", 987.4),
+        ("lottomatica_2025-12-31", ("segments", "2024", "revenue"), "Online", 780.2),
+        # `Hyresintäkter`: a landlord's rent.
+        ("sagax_2025-12-31", ("segments", "2025", "revenue"), "Finland", 1_749.0),
+        ("sydbank_2024-12-31", ("segments", "2024", "total_income"), "Bankaktiviteter", 6_654.0),
+        # Under `The Company has no customers that account for more than 10% …`.
+        ("arcadis_2025-12-31", ("segments", "2025", "revenue"), "Places", 1_640.0),
+        # `Clientes`, not the whole revenue less 18,866 m bought from itself.
+        ("repsol_2025-12-31", ("segments", "2025", "revenue"), "Industrial", 25_489.0),
+    ],
+)
+def test_a_report_s_own_words(
+    name: str, key: tuple[str, str, str], member: str, value: float
+) -> None:
+    assert _splits(f"{name}.json.gz")[key][member] == value
+
+
+def test_a_central_loss_does_not_make_the_income_statement_the_split() -> None:
+    """UniCredit's 23,844 m of 2023 is reached by its businesses, one of them below zero, and by its
+    interest, dividends and fees, none of them."""
+    split = _splits("unicredit_2023-12-31.json.gz")[("segments", "2023", "revenue")]
+    assert split["Retail"] == 12_025.0 and split["Corporates"] == 12_524.0
+    assert not any("nteress" in name or "ommission" in name for name in split)
+
+
+def test_a_skipped_table_is_read_only_by_a_line_named_revenue_that_is_the_tagged_one() -> None:
+    anchor = sn.Anchor("ifrs-full:Revenue", 100e6, "2025-01-01", "2025-12-31", None, "EUR")
+
+    def lines(rows: list[list[str]]) -> int:
+        table = sn.tables(_cells(rows), inline=True)[0]
+        return len(sn._own_lines(table, [anchor], VOCABULARY.note, 1e6, named_only=True))
+
+    head = ["2025", "Alpha", "Beta", "Total"]
+    assert lines([head, ["Revenue", "60", "40", "100"]]) == 1
+    assert lines([head, ["Revenue", "50", "40", "90"]]) == 0  # Not the tagged revenue.
+    assert lines([head, ["Purchases", "60", "40", "100"]]) == 0
+    assert lines([["2025", "Customer A", "Other", "Total"], ["Revenue", "60", "40", "100"]]) == 0

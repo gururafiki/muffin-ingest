@@ -752,6 +752,9 @@ class Line:
     closed: tuple[str, float, int] | None = None
     #: A name with no figure stands over the first member (`Nordamerika`, then `USA`).
     headed: bool = False
+    #: The first subtotal (`Segments total`), as `closed`: what a table that prints no other total
+    #: adds up to. EDP Renováveis' four regions, before its other segments and eliminations.
+    subtotal: tuple[str, float, int] | None = None
 
 
 #: A printed table is bounded, as everything the app renders is: nothing a note legitimately
@@ -1122,6 +1125,85 @@ def _page_joined(found: list[Table]) -> list[Table]:
     return out
 
 
+def _data_rows(table: Table) -> tuple[int, list[tuple[list[str], bool]]]:
+    """The header's height, and the rows under it that hold anything, each with whether it holds a
+    figure."""
+    height = _header_height(table.rows)
+    rows = [row for row in table.rows[height:] if any(cell.strip() for cell in row)]
+    return height, [(row, any(number(cell) is not None for cell in row)) for row in rows]
+
+
+def _texts(row: Sequence[str]) -> list[str]:
+    """A row's cells that hold words, spaces taken out: its names, in as many columns as it has."""
+    return [re.sub(r"\s", "", c) for c in row if c.strip() and number(c) is None]
+
+
+def _ends_total(name: str) -> bool:
+    """A column's name, spaces taken out, that is a total or ends in one (`HeadofficeTotal`)."""
+    return bool(re.search(r"(?i)(^(sub)?(total\w*|totaal|summa)$|total(e|t)?$)", name))
+
+
+def _spread(first: Table, second: Table) -> Table | None:
+    """A TABLE SET ACROSS TWO FACING PAGES (Europe), as one; None where the second is a table of its
+    own. Orange prints France, Europe, Africa and Business on the left page, and Totem, its
+    international carriers, the eliminations and the total on the right, whose rows have no names.
+    Neither half adds up. The second continues the first where, row for row with figures:
+      - it names no row, and has exactly as many; or
+      - it repeats every name (Mapfre) under columns the first has none of, and holds the total.
+    """
+    one = in_convention(first, convention_of(first))
+    two = in_convention(second, convention_of(second))
+    h1, d1 = _data_rows(one)
+    h2, d2 = _data_rows(two)
+    figures1, figures2 = [r for r, f in d1 if f], [r for r, f in d2 if f]
+    if len(figures1) < 3 or len(figures1) != len(figures2) or not h1 or not h2:
+        return None
+    if 2 * sum(bool(_texts(row)) for row in figures1) < len(figures1):
+        return None
+    heads1 = {c for row in one.rows[:h1] for c in _texts(row) if _column_year(c) is None}
+    heads2 = {c for row in two.rows[:h2] for c in _texts(row) if _column_year(c) is None}
+    # THE NEXT TABLE MAY BE LAST YEAR'S, its names left out (Chemring): it repeats the first's
+    # columns, and the first has its own total. Orange's halves share a group header.
+    if 2 * len(heads1 & heads2) > min(len(heads1), len(heads2)) or any(map(_ends_total, heads1)):
+        return None
+    if not any(_texts(row) for row in figures2):
+        cut = 0
+    elif [_texts(row) for row, _ in d1] == [_texts(row) for row, _ in d2] and any(
+        map(_ends_total, heads2)
+    ):
+        cut = min(next(i for i, c in enumerate(row) if number(c) is not None) for row in figures2)
+    else:
+        return None
+    height = max(h1, h2)
+    w1, w2 = len(one.rows[0]), len(two.rows[0]) - cut
+    header = [
+        [*(one.rows[i - height + h1] if i >= height - h1 else [""] * w1),
+         *(two.rows[i - height + h2][cut:] if i >= height - h2 else [""] * w2)]
+        for i in range(height)
+    ]  # fmt: skip
+    right = iter(figures2)
+    data = [[*row, *(next(right)[cut:] if holds else [""] * w2)] for row, holds in d1]
+    copies = None
+    if one.copies is not None and two.copies is not None:
+        copies = [
+            [*(one.copies[i - height + h1] if i >= height - h1 else [False] * w1),
+             *(two.copies[i - height + h2][cut:] if i >= height - h2 else [False] * w2)]
+            for i in range(height)
+        ] + [[False] * (w1 + w2) for _ in data]  # fmt: skip
+    return Table(rows=[*header, *data], before=first.before, copies=copies)
+
+
+def _spreads_joined(found: list[Table]) -> list[Table]:
+    out: list[Table] = []
+    for table in found:
+        joined = _spread(out[-1], table) if out else None
+        if joined is None:
+            out.append(table)
+        else:
+            out[-1] = joined
+    return out
+
+
 def _stacks(first: Table, second: Table) -> bool:
     """`second` is `first`'s body, the table cut ABOVE its figures rather than beside them: J-Oil
     Mills (E00434) prints its unit row, its header and its body as three HTML tables, each as
@@ -1191,6 +1273,17 @@ _COLUMN_YEAR = re.compile(r"^((?:19|20)\d\d)(?:\s?[\d¹²³⁴⁵⁶⁷⁸⁹*]{
 
 #: A date heading one: Generali sets `31/12/2025 | 31/12/2024` under each segment.
 _COLUMN_DATE = re.compile(r"^\d{1,2}(?:[./]\d{1,2}[./]|\.?\s[^\W\d_]+\s)((?:19|20)\d\d)$")
+#: Lottomatica's `Dec '25 (a)`.
+_COLUMN_MONTH = re.compile(r"^[A-Z][a-z]{2} ?['\u2019](\d\d)(?: ?\([a-z]\))?$")
+
+
+def _column_year(cell: str) -> str | None:
+    """The year a header cell states, or None."""
+    m = _COLUMN_YEAR.match(cell) or _COLUMN_DATE.match(cell)
+    if m is not None:
+        return m.group(1)
+    month = _COLUMN_MONTH.match(cell)
+    return f"20{month.group(1)}" if month is not None else None
 
 
 def _year_tables(table: Table) -> list[Table]:
@@ -1218,25 +1311,36 @@ def _year_tables(table: Table) -> list[Table]:
             cell = rows[r][c].strip()
             if not cell:
                 continue
-            m = _COLUMN_YEAR.match(cell) or _COLUMN_DATE.match(cell)
-            if m is None:
+            stated = _column_year(cell)
+            if stated is None and not years:
+                continue  # The name column's own heading: Unipol's `Voci | 31/12/2025 | …`.
+            if stated is None:
                 other = True
                 break
-            years[c] = m.group(1)
+            years[c] = stated
         if other or len(years) < 4 or len(set(years.values())) < 2:
             continue
         first = min(years)
         groups: list[list[int]] = []
+        spanned_over = False
         for c in range(first, width):
             if c not in years:
                 if any(row[c].strip() for row in rows):
-                    return [table]
+                    # Only a caption or a footnote running over every column, as CaixaBank's.
+                    if table.copies is None or any(
+                        row[c].strip() and not copied[c]
+                        for row, copied in zip(rows, table.copies, strict=True)
+                    ):
+                        return [table]
+                    spanned_over = True
                 continue
             if not groups or years[c] in {years[g] for g in groups[-1]}:
                 groups.append([c])
             else:
                 groups[-1].append(c)
         if len(groups) < 2 or max(len(g) for g in groups) < 2:
+            return [table]
+        if spanned_over and len({tuple(years[c] for c in g) for g in groups}) > 1:
             return [table]
         label = list(range(first))
 
@@ -1390,6 +1494,10 @@ def _column_names(
 _CONTINUED = re.compile(r"^[a-zà-ÿ]")
 
 
+_OUTLINE = re.compile(r"^\d{1,2}(\.\d{1,2})*\.?$")
+_WORDS = re.compile(r"[^\W\d_]{4}")
+
+
 def _lines(table: Table, vocabulary: NoteVocabulary) -> tuple[list[Line], list[Line]]:
     """The table read both ways: members as COLUMNS (one line per data row) and members as ROWS
     (one line per numeric column). Header rows are the leading rows holding no number.
@@ -1419,6 +1527,11 @@ def _lines(table: Table, vocabulary: NoteVocabulary) -> tuple[list[Line], list[L
         values: list[tuple[int, float]] = []
         for c, cell in enumerate(row):
             n = number(cell)
+            if spaced and n is not None and not values and not label_parts and _OUTLINE.match(cell):
+                # A row's number in the statement (Unipol's `3.1`), its name in the next column.
+                following = next((x for x in row[c + 1 :] if x.strip()), "")
+                if _WORDS.search(following):
+                    continue
             if n is None or (not values and cell in _NIL and not label_parts and c == 0):
                 if not values and cell and (not label_parts or label_parts[-1] != cell):
                     label_parts.append(cell)
@@ -1447,12 +1560,15 @@ def _lines(table: Table, vocabulary: NoteVocabulary) -> tuple[list[Line], list[L
         total: float | None = None
         total_name = ""
         closed: tuple[str, float, int] | None = None
+        subtotal: tuple[str, float, int] | None = None
         for c, value in values:
             name = headers[c] if c < len(headers) else ""
             if closed is None and len(members) >= 2 and _YEAR.match(name.strip()):
                 # A column headed by the year alone, after the segments, is the company's (Reply).
                 closed = (name.strip(), value, len(members))
             role = header_roles[c] if c < len(header_roles) else None
+            if role == "subtotal" and subtotal is None and len(members) >= 2:
+                subtotal = (name, value, len(members))
             if role == "total" or _total_named(name, spaced):
                 total = value  # the last one: 連結 after 合計 after 計
                 total_name = name
@@ -1466,7 +1582,7 @@ def _lines(table: Table, vocabulary: NoteVocabulary) -> tuple[list[Line], list[L
             Line(label=label, members=_merged(members), total=total,
                  adjustment=_adjustment(adjustments), periods=_side_by_side(members),
                  adjustments=_merged(adjustments), stated=members, total_name=total_name,
-                 closed=closed)
+                 closed=closed, subtotal=subtotal)
         )  # fmt: skip
 
     closing = [cell for cell in rows[head - 1] if cell.strip()] if head else []
@@ -1882,6 +1998,8 @@ _SAYS_OTHER = re.compile(
 #: revenue beside their whole income, and the smaller line was read first (the gate, 2026-12-24).
 _OWN_REVENUE = re.compile(
     r"(?i)^(cifra de ventas|ingresos (a|de) clientes externos|ingresos de explotación|ricavi totali"
+    r"|ingresos (de las actividades )?ordinari[oa]s( procedentes de clientes)?"
+    r"|clientes( externos)?|hyresintäkter|gross rental income"
     r"|ricavi e proventi|ricavi settore|(external gross|net) revenue"
     r"|net external revenue from ordinary activities"
     r"|(adjusted (\w )?)?revenue from external customers"
@@ -1894,7 +2012,8 @@ _OWN_REVENUE = re.compile(
 )
 _OWN_INCOME = re.compile(
     r"(?i)^(margine d.\s?intermediazione|proventi operativi|external income"
-    r"|(total )?underlying income(,? net.*)?|reported operating income)(\s*\(?\d\)?|\*+)?$"
+    r"|(total )?underlying income(,? net.*)?|reported operating income|indtjening i alt)"
+    r"(\s*\(?\d\)?|\*+)?$"
 )
 
 
@@ -1908,6 +2027,7 @@ def _own_role(label: str, vocabulary: NoteVocabulary) -> str | None:
         return role
     # Generali numbers its lines: `1 Ricavi assicurativi derivanti dai contratti … emessi`.
     name = re.sub(r"^\d{1,2}(\.\d{1,2})*\s+(?=\D)", "", member_name(label, True))
+    name = re.sub(r"\s*\([+-]\)$", "", name)  # Mapfre signs its lines: `INGRESOS … (+)`.
     return (
         "revenue" if _OWN_REVENUE.match(name)
         else "total_income" if _OWN_INCOME.match(name)
@@ -1932,12 +2052,16 @@ _SAYS_TOTAL = re.compile(r"(?i)\b(sub)?(total\w*|summa|yhteensä|samlet|insgesam
 
 
 def _folded(
-    rows: list[tuple[str, float]], scale: float, below: bool, named: bool = False
+    rows: list[tuple[str, float]],
+    scale: float,
+    below: bool,
+    named: bool = False,
+    least: int = 2,
 ) -> list[tuple[str, float]]:
     """The rows with every subtotal's parts folded into it: the run of two or more rows straight
     `below` it (BNP's `Global Markets` and its sisters under `Corporate & Institutional Banking`)
     or straight above (Accor's three activities over `Premium, Mid. & Eco.`), innermost first.
-    `named`: only into a sum that says it is one."""
+    `named`: only into a sum that says it is one. `least`: the fewest parts a whole may have."""
     rows = list(rows)
     again = True
     while again:
@@ -1950,7 +2074,7 @@ def _folded(
             for k in range(i + 1, len(rows)) if below else range(i - 1, -1, -1):
                 summed += rows[k][1]
                 parts += bool(rows[k][1])
-                if parts >= 2 and _close(summed * scale, whole * scale, scale * (parts + 1)):
+                if parts >= least and _close(summed * scale, whole * scale, scale * (parts + 1)):
                     rows = rows[: i + 1] + rows[k + 1 :] if below else rows[:k] + rows[i:]
                     again = True
                     break
@@ -1981,6 +2105,9 @@ def _whole_of(line: Line, scale: float) -> tuple[list[tuple[str, float]], float,
     offered += [
         (rows[:i], v, m) for i, (m, v) in enumerate(rows) if i > 1 and _SAYS_TOTAL.search(m)
     ]
+    if line.subtotal is not None:
+        name, value, n = line.subtotal
+        offered.append((rows[:n], value, name))
     for parts, whole, name in offered:
         if whole <= 0 or (not name and whole < max(v for _, v in parts)):
             continue
@@ -1992,6 +2119,8 @@ def _whole_of(line: Line, scale: float) -> tuple[list[tuple[str, float]], float,
             parts,
             _folded(parts, scale, True),
             _folded(parts, scale, False, named=line.headed),
+            # A business with one country under it: CaixaBank's `BPI`, then `Portugal/España`.
+            _folded(parts, scale, True, least=1),
         ]
         for members in readings:
             if len({m for m, _ in members}) < len(members):
@@ -2008,6 +2137,7 @@ def _whole_of(line: Line, scale: float) -> tuple[list[tuple[str, float]], float,
 #: and trading income a bank's revenue is made of, down the rows of its own table.
 _INCOME_LINE = re.compile(
     r"(?i)\b(interest|fees?|commissions?|trading|gains?|premiums?|dividends?|intérêts?|intereses"
+    r"|interesse netto"
     r"|comisiones|interessi|commissioni|dividendi|räntenetto|provisionsnetto|provisioner"
     r"|nettoresultat|rente(netto|inntekter)?|renteinntekter|gebyr\w*|provisjon\w*|margen|margine"
     r"|sales? of goods|(rendering|provision) of services|ventes de biens|prestations? de services?"
@@ -2064,8 +2194,20 @@ def _demoted(facts: list[SegmentFact]) -> list[SegmentFact]:
     ]
 
 
+_EXTERNAL = re.compile(r"(?i)\b(clientes|extern\w*|third part\w*|terceros|terzi)\b")
+#: A period or a customer: a revenue split of a SKIPPED table made of these is what it was skipped
+#: for (`_own_lines`, `named_only`).
+_NO_SEGMENT = re.compile(
+    r"(?i)\b(q[1-4]|h[12]|quarter|customers?|client[es]?|kund(er)?|klant(en)?)\b"
+)
+
+
 def _own_lines(
-    table: Table, anchors: Sequence[Anchor], vocabulary: NoteVocabulary, scale: float | None
+    table: Table,
+    anchors: Sequence[Anchor],
+    vocabulary: NoteVocabulary,
+    scale: float | None,
+    named_only: bool = False,
 ) -> list[tuple[Line, Anchor, float]]:
     """The lines a table adds up itself, one a year: the line, its total as an anchor, its scale.
 
@@ -2082,7 +2224,11 @@ def _own_lines(
         its two divisions, 4,237 of 6,451 m SEK; and within a quarter where only a phrase names
         the line.
     Of several such lines (BT's segment revenue, then its revenue from external customers) the one
-    nearest the tagged figure is the company's."""
+    nearest the tagged figure is the company's.
+
+    `named_only`, for a table skipped by the prose over it: only a line LABELLED revenue whose
+    printed total is the tagged one. Arcadis says no customer exceeds 10% of its revenue, then gives
+    its four segments."""
     by_column, by_row = _lines(table, vocabulary)
     table_year = _own_year(table)
     scale = _stated_scale(table) or scale
@@ -2101,7 +2247,13 @@ def _own_lines(
             # `third party` column under `revenue 2025` prints 23,077 m, its members nested in
             # larger regions, so nothing but the total says what they are.
             members, total, _ = whole
-            tag = next((a for a in revenues if abs(total * scale - a.value) < scale), None)
+            # (To the unit: a report may round its table and its tag apart.)
+            tag = next((a for a in revenues if abs(total * scale - a.value) <= scale), None)
+            if named_only and (
+                _own_role(line.label, vocabulary) not in LEARNS_FROM
+                or any(_NO_SEGMENT.search(m) for m, _ in members)
+            ):
+                continue
             if tag is not None and not _no_split(members):
                 metric = _metric("", [tag], vocabulary)
                 own = Line(
@@ -2114,6 +2266,8 @@ def _own_lines(
                 if key not in best or far < best[key][0]:
                     best[key] = (far, own, replace(tag, concept="", value=total * scale), scale)
                 continue
+        if named_only:
+            continue
         years = set(_ONE_YEAR.findall(line.label))
         year = years.pop() if len(years) == 1 else None if years else str(table_year or "")
         if not year:
@@ -2159,6 +2313,11 @@ def _own_lines(
             if named is None or (strong is None and not tagged and not dated):
                 continue
             far = min((abs(math.log(total * unit / v)) for v in tagged), default=0.0)
+            # REPSOL REACHES ONE TOTAL TWICE: by its whole revenue, less 18,866 m of its own
+            # purchases under `Corporación y otros`, and by what it sold to `Clientes`. (By the
+            # label, not by a member below zero: UniCredit's businesses end in a central loss, and
+            # its interest, fees and dividends reach the same total with none.)
+            far += 0.0 if _EXTERNAL.search(line.label) else 1e-9
             near = min((abs(math.log(total * unit / v)) for v in others), default=0.0)
             if far > math.log(1.35 if strong else 1.25) or (not tagged and near > math.log(1.6)):
                 # With no figure tagged for the year, another year's: D'Ieteren's 2023 segments,
@@ -2214,6 +2373,7 @@ def read_note(
     own_scale: float | None = None,
     elsewhere: Set[SplitKey] = frozenset(),
     parts_only: bool = False,
+    spreads: bool = False,
 ) -> NoteRead:
     """Every split a note's tables state, as `SegmentFact`s.
 
@@ -2234,7 +2394,8 @@ def read_note(
 
     `own_totals` (ESEF) adds a last pass over the lines a table adds up itself (`_own_lines`), at
     `own_scale` where a table states no unit, and never into a split `elsewhere` holds. `parts_only`
-    (ESEF) leaves a split that names no part of the company unplaced (`_demoted`).
+    (ESEF) leaves a split that names no part of the company unplaced (`_demoted`), and `spreads`
+    (ESEF) joins a table set across two facing pages (`_spread`).
     """
     out = NoteRead()
     kind: str | None = None
@@ -2245,6 +2406,7 @@ def read_note(
     #: Tables that placed a split of profit and none of revenue: Randstad's `third party` column
     #: holds countries nested in larger regions, and only its own total tells which are which.
     partly: list[tuple[Table, str, float | None, str | None, int]] = []
+    skipped: list[tuple[Table, str, float | None, str | None, int]] = []
     held: list[list[SegmentFact]] = []
 
     def attempt_one(
@@ -2440,6 +2602,8 @@ def read_note(
     previous: tuple[str | None, str | None, set[str]] = (None, None, set())
     previous_skip: set[str] = set()
     previous_skip_year: str | None = None
+    if spreads:
+        found = _spreads_joined(found)
     for table in found if vocabulary.spaced else _page_joined(found):
         out.tables += 1
         seen = _printed(table, out.tables - 1)
@@ -2548,6 +2712,8 @@ def read_note(
         if table_kind == "skip" or table_kind not in axes:
             out.skipped_kind += 1
             record("skipped_kind", table_kind, scale)
+            if own_totals:
+                skipped.append((table, "business", scale, None, len(out.printed) - 1))
             continue
         if scale is None and not infer_scale:
             out.no_unit += 1
@@ -2607,14 +2773,17 @@ def read_note(
         out.facts = [f for f in out.facts if f.partition_id or _figure(f) not in now] + facts
     # A TABLE'S OWN TOTAL, the last resort in Europe: only for a table every other reading left, and
     # only for a year no table placed (`_own_lines`).
-    for table, table_kind, scale, hint, at in (*later, *placeless, *partly) if own_totals else ():
+    last = (*later, *placeless, *partly, *skipped) if own_totals else ()
+    for table, table_kind, scale, hint, at in last:
         left = out.printed[at].outcome
         if left == "read" and not any(table is t for t, *_ in partly):
             continue
-        if left not in ("read", "no_anchor", "no_kind"):
+        if left not in ("read", "no_anchor", "no_kind", "skipped_kind"):
             continue
         for part in [y for t in _year_tables(table) for y in _years_down(t)]:
-            for line, anchor, unit in _own_lines(part, anchors, vocabulary, scale or own_scale):
+            for line, anchor, unit in _own_lines(
+                part, anchors, vocabulary, scale or own_scale, named_only=left == "skipped_kind"
+            ):
                 place = _kinds_of_line(line, table_kind, vocabulary)
                 facts, _ = _read_lines(
                     [line], [anchor], vocabulary, unit, hint,
@@ -2630,6 +2799,7 @@ def read_note(
                     out.read += 1
                     out.no_anchor -= left == "no_anchor"
                     out.no_kind -= left == "no_kind"
+                    out.skipped_kind -= left == "skipped_kind"
                     out.printed[at] = replace(out.printed[at], outcome="read")
     return out
 
