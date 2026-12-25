@@ -12,7 +12,10 @@ positions, as `br_note.open_notes` gave them on 2026-12-25, with the filing's ow
   - Caixa Seguridade: the company's table beside the group's;
   - Cosan: a joint venture reported as a segment and taken out again;
   - Cemig: a footnote mark at the end of a line of names;
-  - Motiva: gross revenue only, two years on two lines.
+  - Motiva: gross revenue only, two years on two lines;
+  - ISA, Engie, Sabesp, Vivo: sales by kind, then the taxes on them, then net revenue;
+  - Totvs: years at two heights in one row;
+  - Energisa: eliminations and business combinations in one column.
 """
 
 from __future__ import annotations
@@ -49,9 +52,7 @@ def filed(name: str) -> tuple[br_note.Dfp, br_note.Notes]:
 
 def read(name: str) -> en_note.Read:
     dfp, notes = filed(name)
-    return br_note.read(
-        dfp, notes, VOCABULARY.note, axis_prefix="cvm:", axes=dict(VOCABULARY.axes)
-    )
+    return br_note.read(dfp, notes, VOCABULARY.note, axis_prefix="cvm:", axes=dict(VOCABULARY.axes))
 
 
 def split(
@@ -119,6 +120,88 @@ def split(
             "revenue",
             2024,
             {"Florestal": 587.8, "Celulose": 6034.9, "Papéis": 6455.2, "Embalagens": 6608.6},
+        ),
+        # SALES BEFORE TAXES, where the list comes down to the audited revenue: 10,574 for 9,411.
+        (
+            "isa_2025",
+            "products",
+            "revenue",
+            2025,
+            {
+                "Receita de infraestrutura": 6330.0,
+                "Ganho (perda) de eficiência na implementação de infraestrutura": -10.5,
+                "Remuneração dos ativos da concessão": 2949.2,
+                "Operação e Manutenção": 1264.9,
+                "Receita de aluguéis e prestação de serviços": 40.5,
+            },
+        ),
+        # Three kinds of sale are listed under the taxes, because none is taken from them.
+        (
+            "engie_2025",
+            "products",
+            "revenue",
+            2024,
+            {
+                "Ambiente de Contratação Regulado": 4456.9,
+                "Ambiente de Contratação Livre": 4305.1,
+                "Transações de energia no mercado de curto prazo": 532.9,
+                "Operações de trading": 314.8,
+                "Serviços prestados": 270.3,
+                "Indenizações": 286.6,
+                "Outras receitas": 32.6,
+                "Receita de construção de infraestrutura de transmissão": 499.5,
+                "Remuneração de ativo de contrato": 934.6,
+                "Remuneração de ativo financeiro de concessão": 498.8,
+            },
+        ),
+        # No total of the sales is printed: their sum less the deductions is the revenue.
+        (
+            "sabesp_2025",
+            "products",
+            "revenue",
+            2025,
+            {
+                "Receita de serviços de saneamento": 24761.1,
+                "Receita de construção": 14437.4,
+                "FAUSP": -966.2,
+                "Ativo financeiro (indenização)": 1676.4,
+            },
+        ),
+        # Each deduction is split into the same two kinds under its own total.
+        (
+            "vivo_2025",
+            "products",
+            "revenue",
+            2025,
+            {"Serviços": 74099.4, "Mercadorias": 8265.8},
+        ),
+        (
+            "totvs_2025",
+            "segments",
+            "revenue",
+            2025,
+            {"TOTVS Gestão": 5118.4, "RD Station": 653.5, "TOTVS Techfin": 271.0},
+        ),
+        (
+            "totvs_2025",
+            "segments",
+            "revenue",
+            2024,
+            {"TOTVS Gestão": 4356.0, "RD Station": 558.8, "TOTVS Techfin": 223.3},
+        ),
+        (
+            "energisa_2025",
+            "segments",
+            "revenue",
+            2025,
+            {
+                "Distribuição de energia elétrica": 31365.6,
+                "Transmissão de energia elétrica": 1109.1,
+                "Geração Hidráulica, solar e distribuída": 672.7,
+                "Comercialização": 1771.6,
+                "Distribuição de Gás Canalizado": 795.6,
+                "Holding e Serviços": 750.4,
+            },
         ),
         # Net interest and the rest of its income, by segment: 97,530 + 33,939 for the first.
         (
@@ -225,9 +308,7 @@ def test_a_sum_this_reader_makes_is_marked_and_not_printed() -> None:
     assert income and all(f.computed for f in income)
     assert not [r for t in found.printed for r in t.rows if r and r[0] == br_note.TOTAL_INCOME]
     # BB Seguridade prints its own.
-    printed = [
-        f for f in read("bb_seguridade_2025").note.facts if f.metric_code == "total_income"
-    ]
+    printed = [f for f in read("bb_seguridade_2025").note.facts if f.metric_code == "total_income"]
     assert printed and not any(f.computed for f in printed)
 
 
@@ -242,7 +323,9 @@ def test_the_company_s_own_columns_are_kept_and_say_so() -> None:
 def account(code: str, *values: str) -> str:
     names = ("UltimoExercicio", "PenultimoExercicio", "AntepenultimoExercicio")
     cells = "".join(f"<{n}>{v}</{n}>" for n, v in zip(names, values, strict=True))
-    return f"<Conta><CodigoConta>{code}</CodigoConta><DescricaoConta>x</DescricaoConta>{cells}</Conta>"
+    return (
+        f"<Conta><CodigoConta>{code}</CodigoConta><DescricaoConta>x</DescricaoConta>{cells}</Conta>"
+    )
 
 
 def a_filing(consolidated: str, own: str, *, notes: bytes = b"%PDF-1.7", scale: str = "2") -> bytes:
@@ -261,6 +344,83 @@ def a_filing(consolidated: str, own: str, *, notes: bytes = b"%PDF-1.7", scale: 
         archive.writestr("00541020251231401.pdf", b"")
         archive.writestr("005410DFP31-12-2025v1.xml", xml)
     return body.getvalue()
+
+
+# ── Sales before the taxes on them ─────────────────────────────────────────────────────────────
+
+
+def table(*rows: tuple[str, str]) -> pt.Grid:
+    return pt.Grid([""], [pt.Row(name, [cell] if cell else []) for name, cell in rows], [2025])
+
+
+def sales(*rows: tuple[str, str], net: int = 900) -> list[tuple[str, str]] | None:
+    found = br_note.sales_part(table(*rows), {net: 0})
+    return found and [(row.label, *row.cells) for row in found[0].rows]  # type: ignore[return-value]
+
+
+def test_a_table_of_sales_is_cut_at_the_first_deduction_and_closed_by_its_total() -> None:
+    printed = [("Produtos", "700"), ("Serviços", "300"), ("Receita bruta", "1,000")]
+    assert sales(*printed, ("ICMS", "(100)"), ("Receita líquida", "900")) == [
+        ("Produtos", "700"),
+        ("Serviços", "300"),
+        ("Total", "1,000"),
+    ]
+    # The total over its parts, and unnamed: the same list.
+    over = [printed[2], *printed[:2]]
+    assert sales(*over, ("Impostos", "(100)"), ("Receita líquida", "900")) == [
+        ("Produtos", "700"),
+        ("Serviços", "300"),
+        ("Total", "1,000"),
+    ]
+    unnamed = [*printed[:2], ("", "1,000")]
+    assert sales(*unnamed, ("PIS", "(60)"), ("COFINS", "(40)"), ("Receita líquida", "900"))
+
+
+def test_sales_with_no_printed_total_must_come_down_to_the_revenue() -> None:
+    parts = [("Produtos", "700"), ("Serviços", "300")]
+    assert sales(*parts, ("PIS", "(60)"), ("ICMS", "(40)"), ("", "(100)"), ("Líquida", "900"))
+    # 1,000 less 60 is not 900: a line of this table is not understood, so none of it is read.
+    assert sales(*parts, ("PIS", "(60)"), ("Receita líquida", "900")) is None
+
+
+def test_a_sale_listed_under_the_closed_deductions_is_one_of_the_sales() -> None:
+    rows = [("Energia", "700"), ("Serviços", "100"), ("", "800"), ("PIS", "(60)"), ("ICMS", "(40)")]
+    assert sales(*rows, ("", "(100)"), ("Construção", "200"), ("Receita líquida", "900")) == [
+        ("Energia", "700"),
+        ("Serviços", "100"),
+        ("Construção", "200"),
+        ("Total", "1,000"),
+    ]
+    # Among the deductions, a positive line gives some of them back: it is no sale.
+    back = ("RGR diferido", "20")
+    assert sales(
+        ("Energia", "700"), ("Serviços", "300"), ("", "1,000"), ("PIS", "(120)"), back,
+        ("", "(100)"), ("Receita líquida", "900"),
+    ) == [("Energia", "700"), ("Serviços", "300"), ("Total", "1,000")]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        # One line of sales splits nothing (Ambev).
+        [("Receita bruta", "1,000"), ("Tributos", "(100)"), ("Receita líquida", "900")],
+        # Costs under the revenue come to it from below.
+        [("Pessoal", "(300)"), ("Energia", "(200)"), ("", "(500)"), ("Impostos", "(40)"),
+         ("Receita líquida", "900")],
+        # Nothing is taken from these: the ordinary reading has them.
+        [("Produtos", "600"), ("Serviços", "300"), ("Receita líquida", "900")],
+        # The table never reaches the audited revenue.
+        [("Produtos", "700"), ("Serviços", "300"), ("ICMS", "(90)"), ("Líquida", "910")],
+    ],
+    ids=["one_line", "costs", "no_deduction", "another_figure"],
+)  # fmt: skip
+def test_other_tables_are_left_as_they_are(rows: list[tuple[str, str]]) -> None:
+    assert sales(*rows) is None
+
+
+def test_the_printed_table_is_kept_whole() -> None:
+    printed = [row[0] for t in read("isa_2025").note.printed for row in t.rows]
+    assert "COFINS" in printed and br_note.SALES_BY_KIND not in printed
 
 
 def test_the_filing_gives_its_figures_its_unit_and_its_notes() -> None:
@@ -334,5 +494,12 @@ def test_the_unit_is_the_one_the_notes_print_the_statements_in() -> None:
 
 
 def test_the_pages_after_the_note_s_heading_are_read() -> None:
-    texts = ["Sumário\n38) SEGMENTOS OPERACIONAIS.......235", "x", "38)SEGMENTOS OPERACIONAIS\nTodas", "", "", ""]
+    texts = [
+        "Sumário\n38) SEGMENTOS OPERACIONAIS.......235",
+        "x",
+        "38)SEGMENTOS OPERACIONAIS\nTodas",
+        "",
+        "",
+        "",
+    ]
     assert br_note.pages_of_the_note(texts) == (2, 3, 4)

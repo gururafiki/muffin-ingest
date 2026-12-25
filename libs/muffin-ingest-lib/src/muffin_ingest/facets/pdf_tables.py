@@ -716,6 +716,7 @@ def _name_columns(
     grid: Grid, header: Sequence[Line], bounds: Sequence[float], rights: Sequence[float]
 ) -> None:
     n = len(grid.names)
+    header = _one_line_of_years(header, bounds[0])
     names: list[list[str]] = [[] for _ in range(n)]
     stub: list[str] = []
     years = [_years_over(line, bounds) for line in header]
@@ -761,6 +762,27 @@ def _name_columns(
         grid.names[k] = _joined([p for p in parts if not YEAR.match(p)])
     grid.stub = " ".join(stub)
     _years_of_the_halves(grid)
+
+
+def _one_line_of_years(header: Sequence[Line], left: float) -> list[Line]:
+    """YEARS SET AT TWO HEIGHTS IN ONE ROW are one line of years: a year with `(restated)` under it
+    stands half a line above its neighbours (Totvs), and alone names only its own columns."""
+    out: list[Line] = []
+    for line in header:
+        over = [w for w in line.words if (w.x0 + w.x1) / 2 >= left]
+        before = [w for w in out[-1].words if (w.x0 + w.x1) / 2 >= left] if out else []
+        if (
+            over
+            and before
+            and all(YEAR.match(w.s) for w in (*over, *before))
+            and abs(out[-1].y - line.y) < line.size
+            and not any(a.x0 < b.x1 and b.x0 < a.x1 for a in over for b in before)
+        ):
+            words = sorted((*out[-1].words, *line.words), key=lambda w: w.x0)
+            out[-1] = Line(line.y, line.size, words, line.space)
+        else:
+            out.append(line)
+    return out
 
 
 def _years_of_the_halves(grid: Grid) -> None:

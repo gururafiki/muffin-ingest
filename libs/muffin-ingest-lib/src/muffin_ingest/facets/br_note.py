@@ -16,12 +16,14 @@ What differs from an English report:
 from __future__ import annotations
 
 import base64
+import copy
 import io
 import re
 import xml.etree.ElementTree as ET
 import zipfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from types import MappingProxyType
 
 from muffin_ingest.facets import en_note
 from muffin_ingest.facets import pdf_tables as pt
@@ -144,6 +146,8 @@ class NotesReport(en_note.Report):
     """A company's notes, its tables told apart where one prints the company beside the group."""
 
     def blocks(self, index: int) -> list[pt.Block]:
+        if index in self.instead:
+            return copy.deepcopy(self.instead[index])
         return [
             part
             for block in super().blocks(index)
@@ -152,6 +156,8 @@ class NotesReport(en_note.Report):
 
     #: The year the notes are for: two pairs of columns under no year are it and the one before.
     year: int = 0
+    #: Pages read as something other than printed (`of_sales`).
+    instead: Mapping[int, list[pt.Block]] = MappingProxyType({})
 
 
 class BankReport(NotesReport):
@@ -183,12 +189,17 @@ def _income_parts(grid: pt.Grid) -> list[list[str]]:
 _OWNER = re.compile(
     r"(?i)^(controladora|consolidado)\s+(?!ifrs|cont[áa]bil|gerencial|total|\d)(?=\w)"
 )
-_MARK = re.compile(r"\s*\((?:\d{1,2}|[a-z]|[ivx]+)\)(?=\s|$)")
+_MARK = re.compile(
+    r"\s*\((?:\d{1,2}|[a-z]|[ivx]+|(?i:re-?\s?(?:apresentad|classificad)\s?[oa]s?))\)(?=\s|$)"
+)
+#: The end of a word a narrow column broke with no hyphen (`Comercializa ção`, Energisa).
+_BROKEN = re.compile(r"(?<=[a-zà-ú])\s(?=(?:ção|ções|zação|mento|mentos|dade|dades)\b)")
 
 
 def _unmarked(grid: pt.Grid) -> pt.Grid:
-    """The table's names without the marks of its footnotes (`Outros (1) (2)`)."""
-    names = [_MARK.sub("", name).strip() for name in grid.names]
+    """The table's names without the marks of its footnotes (`Outros (1) (2)`) and the word that a
+    year is restated (`(Reapresentado)`)."""
+    names = [_BROKEN.sub("", _MARK.sub("", name).strip()) for name in grid.names]
     rows = [pt.Row(_MARK.sub("", r.label).strip() or r.label, r.cells) for r in grid.rows]
     # WHOSE FIGURES THEY ARE, set in the middle of the columns, runs into the name under it
     # (`Consolidado Outros`, Copasa): it stands over them all.
@@ -358,7 +369,8 @@ def of_total_income(vocabulary: sn.NoteVocabulary, *, gross: bool) -> sn.NoteVoc
 
 #: Revenue before sales taxes and returns, a tenth to a third above the statement's.
 _GROSS_REVENUE = sn.Label(
-    r"(?i)^receitas?\s+(?:operaciona(?:l|is)\s+)?brutas?(?:\s+(?:de|das|com|total)\b[^%]*)?$",
+    r"(?i)^(?:total\s+d[ae]s?\s+)?receitas?\s+(?:operaciona(?:l|is)\s+)?brutas?"
+    r"(?:\s+(?:de|das|com|total)\b[^%]*)?$",
     "revenue",
 )
 
@@ -367,6 +379,117 @@ def of_gross_revenue(vocabulary: sn.NoteVocabulary) -> sn.NoteVocabulary:
     """The vocabulary for a note that splits nothing net: its segments' gross revenue (Motiva), held
     to the total its own table prints."""
     return replace(vocabulary, labels=(_GROSS_REVENUE, *vocabulary.labels))
+
+
+#: A line that takes sales down to net revenue: a tax on them, a return or discount, or one of the
+#: levies on the sale of power.
+DEDUCTION = re.compile(
+    r"(?i)^(?:\(\s*[-\u2013]\s*\)|(?:pis|cofins|icms|iss(?:qn)?|ipi|inss|cprb)\b|programa\s+de\s+integra"
+    r"|contribui[çc][ãa]o\s+(?:para|social)|(?:impostos?|tributos?|dedu[çc][õo]es|devolu[çc][õo]es"
+    r"|cancelamentos?|abatimentos|descontos)\b|encargos?\s+(?:setoriais|regulat|do\s+consumidor)"
+    r"|quotas?\s+para\b|taxa\s+de\s+(?:fiscaliza|regula))"
+)
+_SALES = re.compile(r"(?i)\b(?:receitas?|vendas)\b.*\bbrutas?\b")
+
+
+def sales_part(grid: pt.Grid, net: Mapping[int, int]) -> tuple[pt.Grid, dict[int, float]] | None:
+    """THE SALES A TABLE STARTS FROM, WHERE IT COMES DOWN TO THE STATEMENT'S REVENUE: most Brazilian
+    companies list their sales by kind, then the taxes on them, then the net figure. Its rows down
+    to the first deduction, closed by their total, and that total by how many years back.
+
+    THE TABLE PROVES THE TOTAL: it is printed, or it is the sum that less every deduction comes to
+    the audited revenue (Sabesp prints none). `net` is that revenue, by figure."""
+    values = [[pt.amount(cell) or 0.0 for cell in row.cells] for row in grid.rows]
+    end = next((i for i, row in enumerate(values) if any(round(v) in net for v in row)), None)
+    first = next((i for i, row in enumerate(grid.rows[:end]) if DEDUCTION.match(row.label)), None)
+    if end is None or first is None:
+        return None
+    rows = list(grid.rows[:first])
+    at = next((i for i, row in enumerate(rows) if row.cells and _SALES.search(row.label)), None)
+    if at is None and rows and rows[-1].cells and not rows[-1].label:
+        at = len(rows) - 1
+    printed = rows.pop(at).cells if at is not None else None
+    total = printed or _column_sums(rows)
+    years = {k: net[round(v)] for k, v in enumerate(values[end]) if round(v) in net}
+    for k in years:
+        start = pt.amount(total[k]) or 0.0 if k < len(total) else 0.0
+        steps = [
+            (grid.rows[i].label, values[i][k] if values[i] else 0.0) for i in range(first, end)
+        ]
+        left, more = _come_down(start, steps)
+        proven = abs(left - values[end][k]) <= end
+        if not proven and (printed is None or start < values[end][k]):
+            return None
+        if proven and more and k == min(years, key=lambda c: years[c]):
+            # SALES NOT TAXED ARE LISTED UNDER THE TAXES (Engie's concession income).
+            rows += [grid.rows[first + i] for i in more]
+            total = _column_sums([pt.Row("", total), *(grid.rows[first + i] for i in more)])
+    figures = {back: pt.amount(total[k]) or 0.0 for k, back in years.items()}
+    # Sales less their deductions are never more than the sales: a table of costs comes to the
+    # revenue as well, from below (RaiaDrogasil's margin).
+    if any(v < values[end][k] for v, k in zip(figures.values(), years, strict=False)):
+        return None
+    if sum(1 for row in rows if row.cells) < 2:
+        return None
+    return replace(grid, rows=[*rows, pt.Row("Total", total)]), figures
+
+
+def _column_sums(rows: Sequence[pt.Row]) -> list[str]:
+    return [_sum(cells) for cells in zip(*(r.cells for r in rows if r.cells), strict=False)]
+
+
+def _come_down(start: float, steps: Sequence[tuple[str, float]]) -> tuple[float, list[int]]:
+    """What is left of `start` after a column's lines, and which of them add sales: those listed
+    once the deductions are closed by their total. A total of the lines above it takes nothing."""
+    left, run, closed, more = start, 0.0, False, []
+    for i, (label, value) in enumerate(steps):
+        if not value:
+            continue
+        if run and (abs(value - run) < 2 or abs(value - left) < 2):
+            run, closed = 0.0, True
+            continue
+        run += value
+        left += value
+        if closed and value > 0 and not DEDUCTION.match(label):
+            more.append(i)
+    return left, more
+
+
+#: Set over a list of sales, whose own heading may be the segment note's or none: it is by kind.
+SALES_BY_KIND = "Composição da receita"
+
+
+def of_kinds_of_sales(vocabulary: sn.NoteVocabulary) -> sn.NoteVocabulary:
+    """The vocabulary for those lists: every line over the total is a kind of sale, whatever a line
+    of that name means elsewhere (`Receita de serviços`, Sabesp)."""
+    structure = {"total", "subtotal", "adjustment", "skip", "subset"}
+    return replace(vocabulary, labels=tuple(x for x in vocabulary.labels if x.role in structure))
+
+
+def of_sales(
+    report: NotesReport, statement: en_note.Statement
+) -> tuple[NotesReport, en_note.Statement, tuple[int, ...]] | None:
+    """The report with those tables cut to their sales, the statement holding what they add up to,
+    and the pages they stand on. None where no table comes down to the revenue."""
+    net = {round(v): back for concept, v, back in statement.figures if concept == en_note.REVENUE}
+    figures: dict[int, float] = {}
+    instead: dict[int, list[pt.Block]] = {}
+    for page, text in enumerate(report.texts):
+        if not any(_holds(text, f"{v:,}") for v in net):
+            continue
+        blocks: list[pt.Block] = []
+        for block in report.blocks(page):
+            found = None if isinstance(block, str) else sales_part(block, net)
+            blocks.append(block if found is None else replace(found[0], stub=SALES_BY_KIND))
+            if found is not None:
+                figures = {**found[1], **figures}
+                instead[page] = blocks
+    if not figures:
+        return None
+    cut = copy.copy(report)
+    cut.instead = instead
+    stated = [(en_note.REVENUE, v, back) for back, v in sorted(figures.items())]
+    return cut, replace(statement, figures=stated), tuple(sorted(instead))
 
 
 def read(
@@ -395,6 +518,16 @@ def read(
     if not financial:
         found = once(vocabulary)
         en_note.add_missing(found.note, once(of_gross_revenue(vocabulary)).note, axes)
+        if (sales := of_sales(report, stated.statement)) is not None:
+            cut, statement, pages = sales
+            again = en_note.read(
+                cut,
+                of_kinds_of_sales(vocabulary),
+                axis_prefix=axis_prefix,
+                axes=axes,
+                stated=replace(stated, statement=statement, pages=(*stated.pages, *pages)),
+            )
+            en_note.add_missing(found.note, again.note, axes)
         return found
     # ITS TOTAL INCOME FIRST, ITS GROSS INTEREST WHERE THE NOTE SPLITS NOTHING ELSE.
     found = once(of_total_income(vocabulary, gross=False))
