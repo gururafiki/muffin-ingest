@@ -318,7 +318,8 @@ A PDF lane's stage 2 is one core reading documents, with a write between them. `
 reads two at a time and hands them back in order, so what is written does not change. Measured on 24
 CNINFO reports on a busy node: 75 s one at a time, 52 s two at a time. **And profile the reader first:**
 the CNINFO one placed every character of the same ninety pages twice, once per table form, for the
-reports that needed the second.
+reports that needed the second. **And measure a saving on a random draw:** 16 reports taken from one
+end of the grid said 43%, 300 drawn at random said 16%.
 
 ## Do not put several provider questions in one run that can partly fail
 

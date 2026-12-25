@@ -2200,10 +2200,11 @@ def segment_facts_from_pdf(
     import pypdfium2 as pdfium
 
     itemise = items_of or page_items
-    #: EACH PAGE IS ITEMISED ONCE. Placing every character of a page takes 24 ms, and a report the
-    #: current forms do not read was itemised twice over its first ninety pages, by them and then by
-    #: the older forms, and again by the note where the two overlap: 10 of 16 reports sampled
-    #: across the grid, 43% of the time the sample took (2026-12-25).
+    #: EACH PAGE IS ITEMISED ONCE. Placing every character of a page takes about 20 ms, and a report
+    #: the current forms do not read was itemised twice over its first ninety pages, by them and then
+    #: by the older forms, and again by the note where the two overlap. Over 300 reports drawn at
+    #: random it was 16% of the time (572 s of processor against 480), and no report read
+    #: differently (2026-12-25).
     itemised: dict[int, list[TextItem]] = {}
 
     def read_items(document: object, index: int) -> list[TextItem]:
