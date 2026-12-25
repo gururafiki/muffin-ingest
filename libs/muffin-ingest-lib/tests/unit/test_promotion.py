@@ -86,26 +86,26 @@ def test_every_verdict_is_an_outcome_the_table_accepts() -> None:
 
 
 @pytest.mark.parametrize(
-    ("ticker", "provider_symbol", "country", "suffixes", "want"),
+    ("ticker", "provider_symbol", "suffixes", "want"),
     [
         # KOSDAQ: the KS composite's spelling first, then Yahoo's other Korean suffix.
-        ("177900", "177900.KS", "KR", [".KS", ".KQ"], ["177900.KS", "177900.KQ"]),
+        ("177900", "177900.KS", [".KS", ".KQ"], ["177900.KS", "177900.KQ"]),
         # Hong Kong: four digits, never the directory's `883.HK`.
-        ("883", "883.HK", "HK", [".HK"], ["0883.HK"]),
-        ("8495", "8495.HK", "HK", [".HK"], ["8495.HK"]),
+        ("883", "883.HK", [".HK"], ["0883.HK"]),
+        ("8495", "8495.HK", [".HK"], ["8495.HK"]),
         # Canada: Bloomberg's share-class slash, then every Canadian suffix.
-        ("BEK/B", "BEK/B.TO", "CA", [".TO", ".V"], ["BEK-B.TO", "BEK-B.V"]),
+        ("BEK/B", "BEK/B.TO", [".TO", ".V"], ["BEK-B.TO", "BEK-B.V"]),
         # A country with no suffix listed: the directory's own spelling alone.
-        ("ABC", "ABC.ZZ", "ZZ", [], ["ABC.ZZ"]),
+        ("ABC", "ABC.ZZ", [], ["ABC.ZZ"]),
         # Padding is Hong Kong's alone: a short Australian number keeps its digits.
-        ("360", "360.AX", "AU", [".AX"], ["360.AX"]),
+        ("360", "360.AX", [".AX"], ["360.AX"]),
     ],
     ids=["kosdaq", "hk-padded", "hk-four-digits", "ca-slash", "no-suffixes", "au-not-padded"],
 )
 def test_a_line_is_asked_under_each_spelling_its_country_uses(
-    ticker: str, provider_symbol: str, country: str, suffixes: list[str], want: list[str]
+    ticker: str, provider_symbol: str, suffixes: list[str], want: list[str]
 ) -> None:
-    assert promotion.spellings(ticker, provider_symbol, country, suffixes) == want
+    assert promotion.spellings(ticker, provider_symbol, suffixes) == want
 
 
 @pytest.mark.parametrize(

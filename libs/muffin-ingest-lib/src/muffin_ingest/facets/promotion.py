@@ -82,42 +82,20 @@ def fresh(newest: date, fetched_at: datetime) -> bool:
     return fetched_at.date() - newest <= FRESH_FOR
 
 
-#: TICKERS YAHOO WRITES WITH A FIXED NUMBER OF DIGITS. OpenFIGI's Hong Kong ticker `883` is Yahoo's
-#: `0883.HK`: measured 2026-10-26, 325 of the 1,584 Hong Kong candidates had 1-3 digits, and the
-#: tracked ones already hold `0016.HK`.
-PAD_NUMERIC = {"HK": 4}
-
-
-def yahoo_ticker(ticker: str, country: str | None) -> str:
-    """The directory's ticker as Yahoo writes it.
-
-    Bloomberg's share-class `/` is Yahoo's `-` (`BEK/B` is `BEK-B.TO`; measured, `BRK/B` 400s and
-    `BRK-B` answers). Over the 9,031 candidates of 2026-10-26, 293 Canadian and 6 Australian tickers
-    carried one. A Hong Kong number is padded to four digits.
-    """
-    spelt = ticker.replace("/", "-")
-    width = PAD_NUMERIC.get(country or "")
-    if width and spelt.isdigit():
-        spelt = spelt.zfill(width)
-    return spelt
-
-
 def spellings(
     ticker: str | None,
     provider_symbol: str | None,
-    country: str | None,
     suffixes: Sequence[str],
 ) -> list[str]:
     """The symbols to ask Yahoo about one directory line, in the order asked, without repeats.
 
-    Each suffix the country uses (`market.yahoo_spelling`), on the ticker as Yahoo writes it: Korea
-    is `.KS` then `.KQ`, because the KS composite files KOSDAQ lines with KOSPI's and Yahoo spells
-    them `.KQ`. A country with no suffix listed is asked under the directory's own spelling only.
+    Each suffix the country uses (`market.yahoo_spelling`), as `yahoo_chart.listing` writes it:
+    Korea is `.KS` then `.KQ`, because the KS composite files KOSDAQ lines with KOSPI's and Yahoo
+    spells them `.KQ`. A country with no suffix listed is asked under the directory's own spelling.
     These are CANDIDATES: Yahoo verifies each, and nothing is adopted that it did not price.
     """
     if ticker and suffixes:
-        base = yahoo_ticker(ticker, country)
-        return list(dict.fromkeys(base + suffix for suffix in suffixes))
+        return list(dict.fromkeys(yahoo_chart.listing(ticker, suffix) for suffix in suffixes))
     return [provider_symbol] if provider_symbol else []
 
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 
+from muffin_ingest_dagster.lib.priority import FLOOR_LANE
 from muffin_ingest_dagster.lib.readers import READERS_POOL
 from tests import loaded_defs
 
@@ -69,3 +70,10 @@ def test_only_the_pdf_readers_read_beside_the_writers() -> None:
     by_pool = _assets_by_pool()
     assert by_pool[READERS_POOL] == {"cninfo_segment", "mops_segment", "hkex_segment"}
     assert {"sec_segment", "sec_filing"} <= by_pool["sql"]
+
+
+def test_a_background_run_says_so_in_the_words_the_instance_limits() -> None:
+    """muffin-deployment's `dagster.yaml` lets two runs tagged `muffin/background` be in flight at
+    once. The key is spelled in both repos and nothing else joins them: renamed here alone, the
+    limit would bind nothing, and three PDF runs could hold every run slot again."""
+    assert FLOOR_LANE["muffin/background"] == "true"

@@ -86,7 +86,9 @@ class FakeCursor:
                     and self._state.dead_symbols[sid] == self._state.held_symbols.get(sid)
                 ]
             return
-        if "from market.exchange" in text:
+        if "from market.abroad_venue" in text:
+            self.rows = [("FP", ".PA", None)]
+        elif "from market.exchange" in text:
             self.rows = [("US", "US", "")]
         elif "join market.security_identifier i on i.kind_code = %s and i.value = p.value" in text:
             self.rows = list(self._state.duplicate_classes)  # one_security_per_share_class

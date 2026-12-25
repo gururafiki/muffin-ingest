@@ -760,7 +760,7 @@ def test_above_the_bound_the_sensor_still_asks_for_the_filers_with_a_recent_fili
     requests = result.run_requests or []
     assert [r.run_key for r in requests] == [f"1:{grid[0]}"], "only the chunk with a new filing"
     # Mostly history, so it yields to every scheduled lane.
-    assert all(r.tags.get(PRIORITY_TAG) == FLOOR_LANE[PRIORITY_TAG] for r in requests)
+    assert all(r.tags.items() >= FLOOR_LANE.items() for r in requests)
 
     # A filing filed exactly `RECENT_DAYS` ago still counts; one day older does not.
     edge = (date.today() - timedelta(days=sec_segments.RECENT_DAYS)).isoformat()

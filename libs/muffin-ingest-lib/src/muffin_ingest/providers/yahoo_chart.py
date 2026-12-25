@@ -57,6 +57,25 @@ REAL_ORIGIN = "https://query2.finance.yahoo.com"
 #: Yahoo refuses a bare python-httpx UA on this endpoint often enough that it reads as an outage.
 BROWSER_UA = "Mozilla/5.0 (compatible; muffin-market-data)"
 
+#: SUFFIXES WHOSE NUMERIC TICKERS YAHOO WRITES WITH A FIXED NUMBER OF DIGITS. OpenFIGI's Hong Kong
+#: ticker `883` is Yahoo's `0883.HK`: measured 2026-10-26, 325 of 1,584 Hong Kong candidates had
+#: one to three digits, and `6.HK` answers nothing while `0006.HK` does.
+PAD_NUMERIC = {".HK": 4}
+
+
+def listing(ticker: str, suffix: str) -> str:
+    """OpenFIGI's ticker on one venue, as Yahoo writes it.
+
+    OpenFIGI spells tickers Bloomberg's way. Its share-class `/` is Yahoo's `-` (`BEK/B` is
+    `BEK-B.TO`; `BRK/B` 400s and `BRK-B` answers), and Yahoo drops the `*` that ends a Mexican one
+    (`WALMEX*` is `WALMEX.MX`). A Hong Kong number is padded to four digits.
+    """
+    spelt = ticker.replace("/", "-").rstrip("*")
+    width = PAD_NUMERIC.get(suffix)
+    if width and spelt.isdigit():
+        spelt = spelt.zfill(width)
+    return spelt + suffix
+
 
 def path_segment(symbol: str) -> str:
     """A symbol as ONE path segment of a Yahoo URL: `/` is sent as `%2F`, and nothing else changes.

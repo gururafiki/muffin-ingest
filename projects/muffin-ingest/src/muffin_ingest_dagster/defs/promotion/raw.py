@@ -129,9 +129,7 @@ def raw_promotion_probe(
             for country, suffix in cur.fetchall():
                 suffixes.setdefault(str(country), []).append(str(suffix))
             for figi, ticker, provider_symbol, country in lines:
-                spelt = promotion.spellings(
-                    ticker, provider_symbol, country, suffixes.get(str(country), [])
-                )
+                spelt = promotion.spellings(ticker, provider_symbol, suffixes.get(str(country), []))
                 if spelt:
                     asked.append((str(figi), spelt))
     if config.limit is not None:
