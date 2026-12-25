@@ -22,11 +22,12 @@ from __future__ import annotations
 import datetime as dt
 import json
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass, replace
 from typing import Any, Literal
 
-from muffin_ingest.facets import positioned, segments
+from muffin_ingest.facets import lined, positioned, segments
 from muffin_ingest.facets import segment_note as sn
 from muffin_ingest.providers import xbrl_org
 
@@ -144,6 +145,23 @@ def anchors_of(facts: Mapping[str, Mapping[str, Any]]) -> list[sn.Anchor]:
     return out
 
 
+def stated_unit(facts: Mapping[str, Mapping[str, Any]]) -> float | None:
+    """The unit the report states its figures in, from the precision its tags carry: a report in
+    millions tags `decimals: -6`, or -5 where it prints one decimal. None where no precision holds
+    for most of its figures."""
+    found: Counter[int] = Counter()
+    for fact in facts.values():
+        dims = fact.get("dimensions") or {}
+        decimals = fact.get("decimals")
+        if str(dims.get("unit") or "").startswith("iso4217:") and isinstance(decimals, int):
+            found[decimals] += 1
+    if not found:
+        return None
+    decimals, n = found.most_common(1)[0]
+    unit = {-6: 1e6, -5: 1e6, -3: 1e3, -2: 1e3, 0: 1.0}.get(decimals)
+    return unit if 2 * n > sum(found.values()) else None
+
+
 def blocks_of(
     facts: Mapping[str, Mapping[str, Any]], patterns: Sequence[str]
 ) -> list[tuple[str, str]]:
@@ -207,14 +225,10 @@ def read_report(body: bytes, vocabulary: Vocabulary) -> ReportRead:
         if vocabulary.bank_note is not None and is_bank(anchors, vocabulary.bank_signals)
         else vocabulary.note
     )
-    first: ReportRead | None = None
-    head: ReportRead | None = None
-    for concept, text in blocks_of(facts, vocabulary.blocks):
-        # A NOTE TAGGED AS A CONVERTED PAGE holds no table, only positioned spans (Novo Nordisk,
-        # most of Denmark and Norway): rebuilt as tables, it is read like any other.
-        if positioned.is_positioned(text):
-            text = positioned.rebuild(text)
-        note = sn.read_note(
+    unit = stated_unit(facts)
+
+    def note_of(text: str, own: bool, stated: Set[sn.SplitKey] = frozenset()) -> sn.NoteRead:
+        return sn.read_note(
             text,
             anchors,
             note_vocabulary,
@@ -222,7 +236,27 @@ def read_report(body: bytes, vocabulary: Vocabulary) -> ReportRead:
             axes=dict(vocabulary.axes),
             detect_numbers=True,
             infer_scale=True,
+            own_totals=own,
+            own_scale=unit,
+            elsewhere=stated,
+            parts_only=True,
+            spreads=True,
         )
+
+    # A NOTE TAGGED AS A CONVERTED PAGE holds no table, only positioned spans (Novo Nordisk, most
+    # of Denmark and Norway): rebuilt as tables, it is read like any other.
+    blocks = [(concept, _as_tables(text)) for concept, text in blocks_of(facts, vocabulary.blocks)]
+    # WHAT ANY BLOCK STATES AGAINST A TAGGED FIGURE COMES BEFORE WHAT ANOTHER ADDS UP ITSELF.
+    # Bekaert's first block holds its sales by country, whose total only the table prints, and its
+    # second the split by industry that adds up to the tagged revenue (the gate, 2026-12-24).
+    stated: set[sn.SplitKey] = set()
+    if len(blocks) > 1:
+        for _, text in blocks:
+            stated |= {sn.split_key(f) for f in note_of(text, own=False).facts if f.partition_id}
+    first: ReportRead | None = None
+    head: ReportRead | None = None
+    for concept, text in blocks:
+        note = note_of(text, own=True, stated=stated)
         read = ReportRead(concept, note)
         if not any(f.partition_id for f in note.facts):
             first = first or read
@@ -233,15 +267,19 @@ def read_report(body: bytes, vocabulary: Vocabulary) -> ReportRead:
     return head or first or ReportRead(None, sn.NoteRead())
 
 
+def _as_tables(text: str) -> str:
+    """The block, with a page converted from PDF rebuilt as tables: by the distances its style
+    states, or by its lines where only classes place them."""
+    if positioned.is_positioned(text):
+        return positioned.rebuild(text)
+    return lined.rebuild(text) if lined.is_lined(text) else text
+
+
 def _with_later_block(note: sn.NoteRead, later: sn.NoteRead) -> sn.NoteRead:
     """`note` with the splits `later` states on keys `note` has not placed."""
 
-    def key(f: segments.SegmentFact) -> tuple[str, str, str, str]:
-        metric = "revenue" if f.metric_code == sn.REVENUE_INCLUDING_INTERSEGMENT else f.metric_code
-        return (f.axis, metric, f.period_type, f.period_ending)
-
-    placed_keys = {key(f) for f in note.facts if f.partition_id}
-    added = [f for f in later.facts if key(f) not in placed_keys]
+    placed_keys = {sn.split_key(f) for f in note.facts if f.partition_id}
+    added = [f for f in later.facts if sn.split_key(f) not in placed_keys]
     if not any(f.partition_id for f in added):
         return note
     offset = len(note.printed)

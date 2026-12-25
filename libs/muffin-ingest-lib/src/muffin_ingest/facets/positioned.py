@@ -28,8 +28,18 @@ from dataclasses import dataclass, field
 from html.parser import HTMLParser
 
 #: A length in a style attribute. The lookbehind stops `margin-left: 0px` reading as `left`.
-_PX = re.compile(r"(?<![\w-])(left|top|width|font-size)\s*:\s*(-?[\d.]+)px")
-_POSITION = re.compile(r"position\s*:\s*(absolute|relative)")
+_PX = re.compile(r"(?<![\w-])(left|top|bottom|width|font-size)\s*:\s*(?:calc\(\s*)?(-?[\d.]+)px")
+#: A position may be a variable with a default: `position:var(--position-0, relative)`.
+_POSITION = re.compile(r"(?<![\w-])position\s*:\s*(?:var\([^,()]*,\s*)?(absolute|relative)")
+#: How far a span's glyphs are stretched: `scale:0.944 1`.
+_SCALE = re.compile(r"(?<![\w-])scale\s*:\s*([\d.]+)")
+#: A style placing its element by its distances alone, with no word on its position (its class says
+#: `absolute`, and the block does not carry the stylesheet).
+_PLACED = re.compile(
+    r"(?<![\w-])left\s*:\s*-?[\d.]+px\s*;[^\"]*?(?<![\w-])(?:top|bottom)\s*:\s*-?[\d.]+px"
+)
+#: Lines of one run of siblings this far (px) above the line before them are the next page's.
+PAGE_UP = 300.0
 #: A gap under this share of the font size is a kern inside a word.
 KERN = 0.25
 #: A gap under this share of the font size is a space between words; wider, a break between cells.
@@ -140,6 +150,8 @@ _AMOUNT = re.compile(
 #: A figure cell, a dash standing for nothing included.
 _FIGURE = re.compile(r"^\(?[-\u2013\u2212]?\s*\d[\d.,\s\u00a0]*\)?%?$|^[-\u2013\u2014]$")
 _YEAR = re.compile(r"^(19|20)\d\d$")
+#: The number of a titled section: `4.2`, `33.`.
+_NUMBERED = re.compile(r"^\d{1,2}(\.\d{1,2})*\.?$")
 #: One footnote marker ending a run: `1)` after a space or a letter or alone (`Revenue goods 1)`,
 #: `Biologics1)`), so the `12)` of `(12)` is never one; or a superscript (`Biologics¹⁾`). Stripped
 #: one at a time by `_strip_footnotes`, which keeps the pattern free of nested repetition.
@@ -153,12 +165,16 @@ def is_positioned(html: str) -> bool:
     """A block is a converted page when it holds no table and many absolutely positioned spans."""
     if "<table" in html:
         return False
-    return len(re.findall(r"position\s*:\s*absolute", html)) > POSITIONED
+    return max(_absolute(html), len(_PLACED.findall(html))) > POSITIONED
+
+
+def _absolute(html: str) -> int:
+    return len(re.findall(r"position\s*:\s*absolute", html))
 
 
 def rebuild(html: str) -> str:
     """The block with every positioned container rebuilt as paragraphs and tables."""
-    tree = _Tree()
+    tree = _Tree(implied=_absolute(html) <= POSITIONED)
     tree.feed(html)
     out: list[str] = []
     _walk(tree.root, out)
@@ -180,18 +196,27 @@ class _Node:
 class _Tree(HTMLParser):
     VOID = frozenset({"br", "img", "hr", "meta", "input", "col", "wbr"})
 
-    def __init__(self) -> None:
+    def __init__(self, implied: bool = False) -> None:
         super().__init__(convert_charrefs=True)
+        #: Whether an element placed by its distances alone counts as absolute.
+        self.implied = implied
         self.root = _Node("root", {}, None, False)
         self.stack = [self.root]
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         style = dict(attrs).get("style") or ""
         position = _POSITION.search(style)
+        lengths = {k: float(v) for k, v in _PX.findall(style)}
+        if "bottom" in lengths and "top" not in lengths:
+            # A page measured from its foot (Airbus, Ageas): further up is a smaller `top`.
+            lengths["top"] = -lengths["bottom"]
+        if (scale := _SCALE.search(style)) is not None:
+            lengths["scale"] = float(scale.group(1))
+        placed = "left" in lengths and "top" in lengths
         node = _Node(
             tag,
-            {k: float(v) for k, v in _PX.findall(style)},
-            position.group(1) if position else None,
+            lengths,
+            position.group(1) if position else "absolute" if self.implied and placed else None,
             tag in _BLOCK_TAGS or "clear:left" in style.replace(" ", ""),
         )
         self.stack[-1].children.append(node)
@@ -227,10 +252,31 @@ def _walk(node: _Node | str, out: list[str]) -> None:
         return
     if node.block:
         out.append("<p>")
+    page: list[_Node | str] = []
     for child in node.children:
+        # CONSECUTIVE PLACED LINES WITH NO CONTAINER ARE ONE PAGE, not a page each (Ageas sets every
+        # line of thirty pages side by side), until a line far above the one before starts the next.
+        if isinstance(child, _Node) and child.position == "absolute":
+            last = next((c for c in reversed(page) if isinstance(c, _Node)), None)
+            if last is not None and _top(child) < _top(last) - PAGE_UP:
+                out.append(_container(_Node("div", {}, "relative", True, page)))
+                page = []
+            page.append(child)
+            continue
+        if page and isinstance(child, str) and not child.strip():
+            continue
+        if page:
+            out.append(_container(_Node("div", {}, "relative", True, page)))
+            page = []
         _walk(child, out)
+    if page:
+        out.append(_container(_Node("div", {}, "relative", True, page)))
     if node.block:
         out.append("</p>")
+
+
+def _top(node: _Node) -> float:
+    return node.style.get("top", 0.0)
 
 
 # ── Lines and runs ─────────────────────────────────────────────────────────────────────────────
@@ -300,7 +346,11 @@ def _line(node: _Node) -> _Line:
     kept = [(str(t), float(b), float(i)) for t, b, i in runs if str(t).strip()]  # type: ignore[arg-type]
     texts = [re.sub(r"\s+", " ", _strip_footnotes(t)).strip() for t, _, _ in kept]
     spacers = sum(b + i for _, b, i in kept)
-    per = max(node.style.get("width", 0.0) - spacers, 0.0) / (sum(map(_weight, texts)) or 1.0)
+    if "width" in node.style:
+        per = max(node.style["width"] - spacers, 0.0) / (sum(map(_weight, texts)) or 1.0)
+    else:
+        # No stated width: Helvetica's, at the span's own size and stretch.
+        per = size / 1000.0 * node.style.get("scale", 1.0)
     x = node.style.get("left", 0.0)
     out: list[_Run] = []
     for (_, before, inside), clean in zip(kept, texts, strict=True):
@@ -343,13 +393,13 @@ def _split_amounts(run: _Run, per: float) -> list[_Run]:
     return out
 
 
-def _is_figure(text: str) -> bool:
+def is_figure(text: str) -> bool:
     return bool(_FIGURE.match(text.strip()))
 
 
 def _data_row(row: list[_Run]) -> bool:
     """A row holding a figure that is not a bare year. A row of years places no column."""
-    return any(_is_figure(r.text) and not _YEAR.match(r.text) for r in row)
+    return any(is_figure(r.text) and not _YEAR.match(r.text) for r in row)
 
 
 # ── Containers ─────────────────────────────────────────────────────────────────────────────────
@@ -382,7 +432,7 @@ def _container(node: _Node) -> str:
     def flush() -> None:
         if not block:
             return
-        if any(_is_figure(r.text) for row in block for r in row):
+        if any(is_figure(r.text) for row in block for r in row):
             out.append(_table(block))
         else:
             out.extend(f"<p>{htmllib.escape(' '.join(r.text for r in row))}</p>" for row in block)
@@ -394,10 +444,24 @@ def _container(node: _Node) -> str:
             for top, size, row in rows
         ]
     )
+    prose = _prose_above(joined)
     margin = min((r.x0 for row in joined for r in row), default=0.0)
     extent = max((r.x1 for row in joined for r in row), default=0.0) - margin
     for i, row in enumerate(joined):
-        if len(row) > 1 or any(_is_figure(r.text) for r in row):
+        if i < prose:
+            out.append(f"<p>{htmllib.escape(' '.join(r.text for r in row))}</p>")
+            continue
+        if (
+            len(row) == 2
+            and _NUMBERED.match(row[0].text)
+            and re.search(r"[^\W\d_]{3}", row[1].text)
+        ):
+            # A NUMBERED TITLE set as two spans (Forvia's `4.2` and `Chiffres significatifs`) is a
+            # heading, not a row of the table under it.
+            flush()
+            out.append(f"<p>{htmllib.escape(' '.join(r.text for r in row))}</p>")
+            continue
+        if len(row) > 1 or any(is_figure(r.text) for r in row):
             block.append(row)
             continue
         text = row[0].text
@@ -414,6 +478,19 @@ def _container(node: _Node) -> str:
     return "".join(out)
 
 
+def _prose_above(rows: list[list[_Run]]) -> int:
+    """How many rows at the top of a page are text set in two columns (Eiffage describes its five
+    segments that way, bullet by bullet, over its table): every row down to the last one above the
+    first figures that holds a run too long for a header, or that ends a clause. Two such rows at
+    least: a header may be long once, and Schouw's ends in `eliminering mv.`."""
+    first = next((i for i, row in enumerate(rows) if _data_row(row)), 0)
+    prose = [
+        i for i, row in enumerate(rows[:first])
+        if len(row) > 1 and any(len(r.text) > PROSE_CHARS or r.text.endswith(";") for r in row)
+    ]  # fmt: skip
+    return prose[-1] + 1 if len(prose) > 1 else 0
+
+
 def _pair_labels(rows: list[tuple[float, float, list[_Run]]]) -> list[list[_Run]]:
     """A LABEL SET A LITTLE ABOVE OR BELOW ITS FIGURES is their row's label. GN Store Nord centres
     each region's name in a taller row than its figures, so `Europe` is a line of its own just
@@ -422,10 +499,10 @@ def _pair_labels(rows: list[tuple[float, float, list[_Run]]]) -> list[list[_Run]
     adjacent row of figures with no label, within one line height."""
 
     def unlabelled(row: list[_Run]) -> bool:
-        return bool(row) and _is_figure(row[0].text) and _data_row(row)
+        return bool(row) and is_figure(row[0].text) and _data_row(row)
 
     def label_only(row: list[_Run]) -> bool:
-        return len(row) == 1 and not _is_figure(row[0].text)
+        return len(row) == 1 and not is_figure(row[0].text)
 
     taken: dict[int, int] = {}  # figure row -> label row
     for j, (top, size, row) in enumerate(rows):
@@ -500,7 +577,7 @@ class _Built:
 
 def _table(rows: list[list[_Run]]) -> str:
     """Rows of runs as one HTML table. Columns are the right edges of the data rows' figures."""
-    edges = sorted(r.x1 for row in rows if _data_row(row) for r in row if _is_figure(r.text))
+    edges = sorted(r.x1 for row in rows if _data_row(row) for r in row if is_figure(r.text))
     clusters: list[list[float]] = []
     for e in edges:
         if clusters and e - clusters[-1][-1] <= COLUMN:
@@ -510,14 +587,14 @@ def _table(rows: list[list[_Run]]) -> str:
     cols = [sum(c) / len(c) for c in clusters]
     if not cols:
         return ""
-    first = min(r.x0 for row in rows if _data_row(row) for r in row if _is_figure(r.text))
+    first = min(r.x0 for row in rows if _data_row(row) for r in row if is_figure(r.text))
     # A column's centre is where its figures sit; it owns the stretch between the midpoints to its
     # neighbours' centres.
     placed: list[list[float]] = [[] for _ in cols]
     for row in rows:
         if _data_row(row):
             for r in row:
-                if _is_figure(r.text):
+                if is_figure(r.text):
                     placed[_nearest(cols, r.x1)].append((r.x0 + r.x1) / 2)
     centres = [sum(v) / len(v) if v else c - 10.0 for v, c in zip(placed, cols, strict=True)]
     stretches = [
@@ -533,7 +610,7 @@ def _table(rows: list[list[_Run]]) -> str:
         if _data_row(row):
             # A DATA ROW'S LABEL IS WHAT COMES BEFORE ITS OWN FIRST FIGURE: a long label can reach
             # past another row's first figure.
-            k = next(i for i, r in enumerate(row) if _is_figure(r.text))
+            k = next(i for i, r in enumerate(row) if is_figure(r.text))
             split.append((" ".join(r.text for r in row[:k]), row[k:], True))
         else:
             label = " ".join(r.text for r in row if r.x1 < first - 2.0)
@@ -544,7 +621,7 @@ def _table(rows: list[list[_Run]]) -> str:
         cells: list[list[str]] = [[] for _ in cols]
         spans: dict[int, int] = {}
         for r in rest:
-            if data or _is_figure(r.text):
+            if data or is_figure(r.text):
                 cells[_nearest(cols, r.x1)].append(r.text)
             else:
                 _place_header(r, cells, spans, centres, stretches, groups.get(n, 0))
