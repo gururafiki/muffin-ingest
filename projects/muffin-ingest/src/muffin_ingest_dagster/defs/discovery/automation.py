@@ -5,7 +5,7 @@ from datetime import timedelta
 import dagster as dg
 from muffin_ingest import settings
 from muffin_ingest.facets import nport
-from muffin_ingest.providers import sec_nport
+from muffin_ingest.providers import sec_edgar, sec_nport
 
 from muffin_ingest_dagster.defs.discovery.core import _tracked_funds
 from muffin_ingest_dagster.defs.discovery.partitions import (
@@ -84,6 +84,10 @@ def _directory_map() -> dict[str, tuple[str, str]]:
 #: not exist.
 
 
+#: This many searches refused with none answered: SEC's search is down, and the rest is not asked.
+UNANSWERED_ENOUGH = 4
+
+
 @dg.sensor(
     target=raw_nport_filing,
     minimum_interval_seconds=6 * 3600,
@@ -99,6 +103,11 @@ def new_nport_filings(context: dg.SensorEvaluationContext, postgres: Postgres) -
     Until then a new filing only became VISIBLE, and nothing ever fetched one: the lane had never
     run. The accession is fetched so the key can carry the directory CIK, which the Archives path
     needs and the accession alone cannot supply.
+
+    ONE REFUSED SEARCH COSTS ITS OWN FUND ONLY, AND ONLY UNTIL THE NEXT TICK. SEC's search answers
+    about one request in 70 with HTTP 500 (2026-12), a different fund each time, and a tick asks 74
+    times: one refusal used to discard the other 73 answers, so 34 of the 40 ticks to 2026-12-26
+    queued nothing. A tick no search answered fails, and so does one SEC throttles (403, 429).
     """
     import datetime as _dt
 
@@ -108,6 +117,8 @@ def new_nport_filings(context: dg.SensorEvaluationContext, postgres: Postgres) -
     directory = _directory_map()
     existing = set(context.instance.get_dynamic_partitions(NPORT_PARTITIONS))
     add: list[str] = []
+    answered = 0
+    refused: list[str] = []
     today = _dt.date.today().isoformat()
     start = (_dt.date.today() - timedelta(days=310)).isoformat()
     for fund in funds:
@@ -120,7 +131,17 @@ def new_nport_filings(context: dg.SensorEvaluationContext, postgres: Postgres) -
             if not resolved:
                 continue
             cik, series = resolved
-        doc = sec_nport.search_index(series, start=start, end=today)
+        try:
+            doc = sec_nport.search_index(series, start=start, end=today)
+        except (sec_edgar.SecRefused, sec_edgar.SecTransport) as exc:
+            if isinstance(exc, sec_edgar.SecRefused) and not exc.server_error:
+                raise
+            if not answered and len(refused) >= UNANSWERED_ENOUGH:
+                raise
+            context.log.warning("%s was not searched: %s", fund["symbol"], exc)
+            refused.append(fund["symbol"])
+            continue
+        answered += 1
         refs = nport.filing_refs(doc.body, cik)
         if not refs:
             # A HITLESS SEARCH IS AN ABSENCE, NOT A FAILURE — a fund whose last filing predates the
@@ -129,7 +150,11 @@ def new_nport_filings(context: dg.SensorEvaluationContext, postgres: Postgres) -
         newest = refs[-1]
         if newest.key not in existing:
             add.append(newest.key)
-    context.log.info("%s funds, %s new filings queued", len(funds), len(add))
+    if refused and not answered:
+        raise RuntimeError(f"SEC's search answered for none of {len(refused)} funds")
+    context.log.info(
+        "%s funds, %s new filings queued, %s not searched", len(funds), len(add), len(refused)
+    )
     return dg.SensorResult(
         run_requests=[],
         dynamic_partitions_requests=[nport_filings.build_add_request(add)] if add else [],
