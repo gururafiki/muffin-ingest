@@ -2159,7 +2159,9 @@ _BRIDGE = re.compile(
     r"|(dis)?continu(ed|ing)|(core|reported) results|(non-)?recurring"
     r"|(reporting|reportable) segments?"
     r"|parent company|moderselskabet?|inter-?se[cg]\w*|intra-?group|extern\w*|terceros"
-    r"|otros segmentos|third part\w*|excluding|included in|hedging|subsidiaries|years?)\b"
+    r"|otros segmentos|third part\w*|excluding|included in|hedging|subsidiaries|years?"
+    # Land Securities' and British Land's two columns, and when revenue is recognised.
+    r"|underlying|epra earnings|and other items|(point in|over) time)\b"
 )
 
 
@@ -2377,6 +2379,7 @@ def read_note(
     elsewhere: Set[SplitKey] = frozenset(),
     parts_only: bool = False,
     spreads: bool = False,
+    unnamed: str = "business",
 ) -> NoteRead:
     """Every split a note's tables state, as `SegmentFact`s.
 
@@ -2398,7 +2401,8 @@ def read_note(
     `own_totals` (ESEF) adds a last pass over the lines a table adds up itself (`_own_lines`), at
     `own_scale` where a table states no unit, and never into a split `elsewhere` holds. `parts_only`
     (ESEF) leaves a split that names no part of the company unplaced (`_demoted`), and `spreads`
-    (ESEF) joins a table set across two facing pages (`_spread`).
+    (ESEF) joins a table set across two facing pages (`_spread`). `unnamed` (ESEF) is the kind of a
+    table whose heading names none: a segment note lists segments, a revenue note products.
     """
     out = NoteRead()
     kind: str | None = None
@@ -2666,7 +2670,7 @@ def read_note(
                 # YEAR: a Spanish filer's segment table repeats the segment names of a skipped
                 # table beside it, for the same year, and is no twin (the gate, 2026-12-21).
                 own = "skip"
-        kind = (own or "business") if vocabulary.spaced else (own or kind)
+        kind = (own or unnamed) if vocabulary.spaced else (own or kind)
         # THE WHOLE HEADER, NOT ITS FIRST THREE ROWS: E03693 states `(百万円)` under each column in
         # its fourth header row, and every one of its tables was refused for want of a unit.
         head = table.rows[: max(3, _header_height(table.rows))]

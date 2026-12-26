@@ -12,6 +12,7 @@ over the nine captured reports (2026-11-28), never from a dictionary.
 """
 
 from muffin_ingest.facets import esef
+from tests.unit.esef_countries import COUNTRY_NAMES
 
 
 def _any(flags: str, *alternatives: str) -> str:
@@ -34,6 +35,10 @@ def _group(before: str, after: str, *alternatives: str) -> str:
 RULES: tuple[tuple[str, str, str, int], ...] = (
     ("block", "^DisclosureOfEntitysReportableSegmentsExplanatory$", "consolidated", 100),
     ("block", "^DisclosureOfOperatingSegmentsExplanatory$", "consolidated", 90),
+    # The revenue note, read only where the segment note states no split (H&M, Moncler).
+    ("block", "^DisclosureOfDisaggregationOfRevenueFromContractsWithCustomers", "revenue", 80),
+    ("block", "^DisclosureOfRevenueFromContractsWithCustomers", "revenue", 70),
+    ("block", "^DisclosureOfRevenueExplanatory$", "revenue", 60),
     (
         "heading",
         _any(
@@ -548,6 +553,8 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
     # Read in the gate of 2026-11-28 over every held report: DCC's `Ireland, UK, Southern
     # Europe`, a Swedish filer's `Amerika2`.
     ("member", "(?i)^(uk|ireland|southern europe|amerika)\\b", "geography", 100),
+    # A name alone: `Georgia` or `Jordan` within a longer one is no country.
+    ("revenue_member", f"(?i)^({COUNTRY_NAMES})$", "geography", 100),
 )
 AXES = (
     ("business", "esef:segments"),
