@@ -31,7 +31,7 @@ import json
 import math
 import re
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -548,6 +548,8 @@ class _Candidate:
     #: Every dimension beyond the axis and parent, as `SegmentFact.qualifiers` spells them: what
     #: the fact is stored under when another fact of the same member takes its place in the split.
     rest: str = ""
+    #: A sum of ours over cells of ONE row or column of a grid: that row, as (axis, member).
+    within: tuple[str, str] | None = None
 
 
 def _member_key(c: _Candidate, axis: str | None, member: str) -> str:
@@ -1222,13 +1224,27 @@ def segment_facts_from(
         # revenue of 111,661 m for pulp, added up over regions that contain one another, against
         # 50,116 m in all (served until 2026-12-26). One that falls short is a part of the company
         # the filer chose to state (Dine Brands' franchises and restaurants, without its rents).
-        unproven = {
-            key
-            for key, cands in by_bucket.items()
-            if cands[0].metric_code in _ADDS_UP
-            and (total := target_by_bucket.get(key)) is not None
-            and _add_up(c.value for c in cands if mapped(c) == 1) - total > _tolerance(total)
-        }
+        #
+        # UNLESS THE FILING STATES AS MUCH FOR THE ROW THE SUM WAS TAKEN OVER: then it counts each
+        # cell once, and exceeds the company's revenue by what the segments sell each other.
+        # Snap-on's three segments sold 4,237.3 m of products in 2017, which is the total of their
+        # own column, against a revenue of 4,000.3 m.
+        unproven: set[str] = set()
+        for key, cands in by_bucket.items():
+            of_all = target_by_bucket.get(key)
+            if cands[0].metric_code not in _ADDS_UP or of_all is None:
+                continue
+            of_ours = [c for c in cands if mapped(c) == 1]
+            ours = _add_up(c.value for c in of_ours)
+            if ours - of_all <= _tolerance(of_all):
+                continue
+            row_figures = _figures_of_its_row(of_ours, stated_at)
+            if not any(ours - v <= _tolerance(v) for v in row_figures):
+                unproven.add(key)
+            for v in row_figures:
+                if abs(ours - v) <= _tolerance(v):
+                    target_by_bucket[key] = v
+                    break
 
         for c in group:
             inherited = mapped(c)
@@ -1304,6 +1320,16 @@ def _kept_row(c: _Candidate) -> SegmentFact:
 def _under_concept(c: _Candidate) -> str:
     """The qualifiers of a figure whose key another concept's figure takes."""
     return f"{c.rest};concept={c.concept}" if c.rest else f"concept={c.concept}"
+
+
+def _figures_of_its_row(
+    split: Sequence[_Candidate], stated_at: Mapping[str, Sequence[float]]
+) -> Sequence[float]:
+    """What the filing states, in each of its columns, for the one row these sums were taken over;
+    nothing where they are not all sums of ours over one and the same."""
+    rows = {c.within for c in split}
+    row = next(iter(rows)) if len(rows) == 1 else None
+    return stated_at.get(_member_key(split[0], *row), ()) if row else ()
 
 
 def _adds_up(cands: Sequence[_Candidate], split: dict[str, int], total: float | None) -> bool:
@@ -1664,10 +1690,12 @@ def _marginals(
         """The members of an axis by one reading, or the other axis's by the same cells."""
         stated = {f.member_code for f in flat.get(key, [])} if not by_other else set()
         out: dict[tuple[str, str | None], _Candidate] = {}
+        rows: set[tuple[str, str]] = set()
         for member, over, other, c in crossed[key]:
             name, axis = (other, over) if by_other else (member, key[0])
             if name in stated or not reading.takes(over, other):
                 continue
+            rows.add((over, other))
             line = name, over if reading.largest else None
             if line in out:
                 out[line].value += c.value
@@ -1679,6 +1707,8 @@ def _marginals(
         for (name, _), c in out.items():
             if name not in most or abs(c.value) > abs(most[name].value):
                 most[name] = c
+        for c in most.values():
+            c.within = next(iter(rows)) if len(rows) == 1 else None
         return list(most.values())
 
     def bears_out(key: Bucket, reading: _Reading) -> tuple[bool, int]:

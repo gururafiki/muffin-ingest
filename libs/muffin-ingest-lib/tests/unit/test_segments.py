@@ -1072,6 +1072,53 @@ def test_a_sum_of_ours_above_the_total_is_no_split_of_it(
     assert len([f for f in out if f.metric_code == "revenue" and f.parent_member]) == 4
 
 
+@pytest.mark.parametrize(
+    ("column", "reconciled_to"),
+    [
+        (4237, 4237),  # what the filing states for that very row and column
+        (4700, 4000),  # more than the three: one more line sells there, so each is counted once
+        (None, None),  # nothing says the three do not contain one another
+    ],
+)
+def test_segments_before_their_sales_to_each_other_may_exceed_the_revenue(
+    column: float | None, reconciled_to: float | None
+) -> None:
+    """Snap-on FY2017: three segments sold 4,237 m of products, 550 m of it to each other, and the
+    company's revenue is 4,000 m. The filing states the 4,237 as that column's total."""
+    gross = "us-gaap:OperatingSegmentsMember"
+    column_of = {PROD: "x:Products", "srt:ConsolidationItemsAxis": gross}
+    segments = {"x:Commercial": 1265, "x:Repair": 1347, "x:Tools": 1625}
+    facts = [
+        fact(REV, 4000, **YEAR),
+        fact(REV, 3687, {PROD: "x:Products"}, **YEAR),
+        fact(COST, 300, **YEAR),
+        *(fact(COST, 100, {BIZ: m}, **YEAR) for m in segments),
+        *(fact(REV, v, {BIZ: m, **column_of}, **YEAR) for m, v in segments.items()),
+    ]
+    if column is not None:
+        facts.append(fact(REV, column, column_of, **YEAR))
+    out = segment_facts_from(instance(facts), AXES, WITH_COST)
+    assert served_split(out, BIZ) == (segments if reconciled_to else {})
+    assert {
+        f.reconciled_to for f in out if f.member_code in segments and f.metric_code == "revenue"
+        and f.parent_member is None
+    } == ({reconciled_to} if reconciled_to else set())  # fmt: skip
+
+
+def test_the_figure_of_one_row_proves_no_sum_over_several() -> None:
+    """Suzano's rows contain one another: no single row's figure bears out a sum over them."""
+    grid = {"x:Pulp": {"x:All": 300, "x:Abroad": 210}, "x:Paper": {"x:All": 70, "x:Abroad": 30}}
+    facts = [
+        fact(REV, 300, **YEAR),
+        fact(REV, 900, {PROD: "x:All"}, **YEAR),
+        fact(COST, 300, **YEAR),
+        fact(COST, 200, {BIZ: "x:Pulp"}, **YEAR),
+        fact(COST, 100, {BIZ: "x:Paper"}, **YEAR),
+        *crossed(REV, BIZ, PROD, grid),
+    ]
+    assert served_split(segment_facts_from(instance(facts), AXES, WITH_COST), BIZ) == {}
+
+
 def crossed(
     concept: str, axis: str, other: str, grid: dict[str, dict[str, float]]
 ) -> list[dict[str, Any]]:
