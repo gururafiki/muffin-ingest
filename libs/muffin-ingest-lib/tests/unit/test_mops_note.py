@@ -259,9 +259,10 @@ def test_a_dash_is_no_part_of_a_member_s_name() -> None:
 
 
 def test_regions_as_segments_take_their_adjustment_column_by_its_name() -> None:
-    # `調節沖銷` stands between `小計` and `總計`: depreciation adds up only less it.
+    # `調節沖銷` stands between `小計` and `總計`: depreciation adds up only less it. The note
+    # splits its sales by place as well, so its segments, regions too, are read as its segments.
     result = read("unimicron")
-    assert sum(split(result, "地區別", "depreciation", "2025-12-31").values()) == 18_712_654
+    assert sum(split(result, "部門", "depreciation", "2025-12-31").values()) == 18_712_654
 
 
 def test_revenue_over_two_years_beside_two_balance_dates_is_read() -> None:
@@ -676,3 +677,58 @@ def test_only_the_same_figure_of_the_same_year_names_a_metric() -> None:
     assert mops_note._metric_stating("625", 1.0, "2021-12-31", stated) == "淨收益"
     assert mops_note._metric_stating("624", 1.0, "2021-12-31", stated) is None
     assert mops_note._metric_stating("625", 1.0, "2020-12-31", stated) is None
+
+
+def test_a_page_number_and_dashes_beside_a_column_are_no_columns() -> None:
+    # Darfon FY2024: the `69` of `〜69〜` at the page's foot stands under its first segment's dashes,
+    # and `智能產品` was cut after `智能產`. U-Ming's dashes end a point left of its shorter figures.
+    table = _page(
+        [("智能產品", 274), ("租賃部門", 381), ("合計", 501)],
+        [("外部收入", 110), ("15,311,853", 274), ("7,962", 391), ("15,319,815", 480)],
+        [("部門間收入", 110), ("-", 296), ("-", 380), ("15,319,815", 480)],
+        [("利息費用", 110), ("-", 296), ("-", 380), ("15,319,815", 480)],
+        [("收入合計", 110), ("15,311,853", 274), ("7,962", 391), ("15,319,815", 480)],
+        [("〜", 284), ("69", 292), ("〜", 308)],
+    )
+    columns = mops_note._figure_columns(table[0][1], 0)
+    assert [round(left) for left, _ in columns] == [274, 391, 480]
+
+
+def _segments_that_are_regions(*after: list[tuple[str, float]]) -> cn_note.NoteResult:
+    pages = _page(
+        [("(二)營運部門資訊", 60)],
+        [("114年度", 60)],
+        [("大陸中心", 200), ("台灣中心", 280), ("調整及銷除", 350), ("合計", 450)],
+        [("外部收入", 60), ("502", 210), ("9,065", 280), ("-", 380), ("9,567", 440)],
+        [("稅前淨利", 60), ("22", 210), ("99", 296), ("-", 380), ("121", 450)],
+        *after,
+    )
+    return mops_note.read_page_lines(pages, "-12-31", rules.vocabulary(), default_scale=1e6)
+
+
+def test_segments_that_are_regions_stand_beside_the_customers_countries() -> None:
+    """Lite-On IT's segments are three operating centres, and a table after them splits its sales by
+    country. Read as geography for their names, the centres took the countries' place."""
+    by_country: list[list[tuple[str, float]]] = [
+        [("(三)地區別資訊", 60)],
+        [("來自外部客戶收入:", 60)],
+        [("地區", 60), ("114年度", 260), ("113年度", 380)],
+        [("中國大陸", 60), ("3,443", 260), ("3,703", 380)],
+        [("泰國", 60), ("6,124", 260), ("4,437", 380)],
+        [("合計", 60), ("9,567", 260), ("8,140", 380)],
+    ]
+    both = _segments_that_are_regions(*by_country)
+    assert split(both, "部門", "revenue", "2025-12-31") == {
+        "大陸中心": 502_000,
+        "台灣中心": 9_065_000,
+    }
+    assert split(both, "地區別", "revenue", "2025-12-31") == {
+        "中國大陸": 3_443_000,
+        "泰國": 6_124_000,
+    }
+    # With no other split by place, they are the company's geography, as before.
+    alone = _segments_that_are_regions()
+    assert split(alone, "地區別", "revenue", "2025-12-31") == {
+        "大陸中心": 502_000,
+        "台灣中心": 9_065_000,
+    }

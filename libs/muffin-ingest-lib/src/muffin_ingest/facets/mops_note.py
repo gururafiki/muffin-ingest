@@ -46,7 +46,7 @@ import datetime as dt
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass, replace
 
 from muffin_ingest.facets import cn_note
@@ -269,6 +269,10 @@ _CORNER = re.compile(r"(?:業務|部門|產品|地區)別|項目")
 _HEADER_PAD = 8.0
 
 
+#: A page's number at its foot: Darfon's `〜69〜` stands under its first segment's dashes.
+_FOLIO = re.compile(r"^[\W_]*\d{1,3}[\W_]*$")
+
+
 def _is_year_line(line: Sequence[Item]) -> bool:
     """A short line naming a year, any digits in it its year's: `113年度`, or Uni-President's
     `113` `年` `度` spread across the page, whose `113` alone reads as a figure."""
@@ -296,7 +300,7 @@ def _figure_columns(
             if seen:
                 break
             continue
-        if not _has_figures(line):
+        if not _has_figures(line) or _FOLIO.match(text_of(line)):
             if _HEADING_LINE.match(text_of(line)):
                 break
             continue
@@ -313,11 +317,12 @@ def _figure_columns(
         for c in clusters
         if len(c) >= 2
     ]
-    # Fubon centres its dashes, 20 pt short of the figures' edge: no column of their own.
+    # Fubon centres its dashes, 20 pt short of the figures' edge, and U-Ming sets them a point left
+    # of the column's shorter figures: no column of their own.
     return [
         (left, right)
         for left, right, nil in spans
-        if not (nil and any(a <= left and right <= b for a, b, other in spans if not other))
+        if not (nil and any(a - 6 <= right and left <= b + 6 for a, b, other in spans if not other))
     ]
 
 
@@ -945,6 +950,39 @@ def _implied(texts: Sequence[str], vocabulary: sn.NoteVocabulary) -> str | None:
     return next((name for name in ("淨收益", "收入") if name in joined), None)
 
 
+def _regions_as_segments(
+    read: Sequence[tuple[int, list[SegmentFact]]], segments: Collection[int]
+) -> list[tuple[int, list[SegmentFact]]]:
+    """The tables read, each segment table whose segments are regions back under its heading where
+    the note also splits the group by place. Its members made it geography, and Lite-On IT's three
+    operating centres then stood in place of its customers' countries. Both of its years move: the
+    other table states only the newest, and the year before is last year's report's to split."""
+    regions, business = AXES["geography"], AXES["business"]
+    others = [f for n, (_, facts) in enumerate(read) if n not in segments for f in facts]
+    if not any(f.axis == regions and f.partition_id for f in others):
+        return list(read)
+    of_segments = {
+        (f.period_ending, f.metric_code)
+        for _, facts in read
+        for f in facts
+        if f.axis == business and f.partition_id
+    }
+    return [
+        (
+            index,
+            [
+                replace(f, axis=business)
+                if n in segments
+                and f.axis == regions
+                and (f.period_ending, f.metric_code) not in of_segments
+                else f
+                for f in facts
+            ],
+        )
+        for n, (index, facts) in enumerate(read)
+    ]
+
+
 def read_page_lines(
     pages: Sequence[tuple[int, list[list[Item]]]],
     month_day: str,
@@ -972,6 +1010,7 @@ def read_page_lines(
     headings: list[tuple[int, str]] = []
     carried, stated_at = default_scale, 0
     read: list[tuple[int, list[SegmentFact]]] = []
+    segments: set[int] = set()
     stated: list[sn.Anchor] = []
     previous: int | None = None
     for index, rows in pages:
@@ -1076,6 +1115,9 @@ def read_page_lines(
                     facts += _read(table, vocabulary, scale, period)
             if facts:
                 read.append((index, facts))
+                if columns is not None and sn.kind_of_headings(texts, vocabulary) == "business":
+                    segments.add(len(read) - 1)
+    read = _regions_as_segments(read, segments)
     last: dict[tuple[str, str, str], int] = {}
     for n, (_, facts) in enumerate(read):
         for f in facts:
