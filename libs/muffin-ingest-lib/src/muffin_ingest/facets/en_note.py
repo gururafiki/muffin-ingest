@@ -1089,7 +1089,7 @@ def _lines_over_their_parts(
         whole = grid.rows[n]
         n += 1
         cells = [pt.amount(c) or 0.0 for c in whole.cells]
-        if not whole.label or _is_total(whole.label, vocabulary):
+        if not whole.label or _is_total(whole.label, vocabulary) or _ADDED_UP.match(whole.label):
             continue
         if any(abs(v - total) <= 1 for v in cells for total in revenues):
             continue
@@ -1115,9 +1115,16 @@ def _lines_over_their_parts(
     return out
 
 
+#: `Subtotal from main operation` (AK Medical) says what it is.
+_ADDED_UP = re.compile(r"(?i)^sub-?\s?totals?\b")
+
+
 def _figures_across(grid: pt.Grid, vocabulary: sn.NoteVocabulary) -> bool:
-    """Whether the columns are figures (`Revenue`, `Operating profit`) and so the rows segments."""
-    return any(sn.role_of(n, vocabulary) not in (None, *sn.STRUCTURAL) for n in grid.names if n)
+    """Whether the columns are figures (`Revenue`, `Operating profit`) and so the rows segments.
+    `Total net revenues` alone, after Sands China's casinos, rooms and malls, is their total."""
+    roles = [sn.role_of(n, vocabulary) for n in grid.names if n]
+    figures = sum(1 for r in roles if r not in (None, *sn.STRUCTURAL))
+    return figures > 0 and 2 * figures >= sum(1 for r in roles if r not in sn.STRUCTURAL)
 
 
 def _taken_out(row: pt.Row, vocabulary: sn.NoteVocabulary) -> pt.Row:
@@ -1217,11 +1224,15 @@ def _read_as(
         if block == pt.ONE_LIST or (n and blocks[n - 1] == pt.ONE_LIST):
             if folded and isinstance(block, pt.Grid):
                 above = headed.get(id(block.groups), over)
+                # `An analysis of the Group's revenue is as follows` ends what is said before it
+                # (SY Holdings' `Information about major customers`).
+                said = [n for n, t in enumerate(above) if _OF_REVENUE.search(t)]
+                above = above[said[-1] :] if said else above
                 if sn.kind_of_headings(above, vocabulary) == "skip" and not any(
-                    map(_HOW.search, above)
+                    _HOW.search(t) or _TIMING.search(t) for t in above
                 ):
                     # Swire's `Expenses by Nature`. A list under `Timing of revenue recognition` is
-                    # of what is recognised (TravelSky's services).
+                    # of what is recognised (TravelSky's services, Poly Property's).
                     continue
                 after.extend([DOWN_THE_ROWS, block])
                 if _states(block, revenues):
@@ -1757,9 +1768,12 @@ def _of_recognition(grid: pt.Grid) -> bool:
     if any(grid.names):
         return any(_HOW.search(n) for n in grid.names)
     others = [m for m in members if not _HOW.search(m)]
+    # One such line among eight is a line of the list: Haichang's sales of 2017 are listed under its
+    # `Revenue from contracts with customers` of 2018.
+    how = sum(1 for m in others if _RECOGNITION.search(m))
     return (
         bool(_only_when(members))
-        or any(_RECOGNITION.search(m) for m in others)
+        or (how > 0 and 2 * how >= len(others))
         or (sum(1 for m in members if _BALANCE.search(m)) >= 2)
     )
 
@@ -1781,6 +1795,13 @@ _BALANCE = re.compile(
     r"(?i)^(?:inventories|property,\s+plant|right-of-use|goodwill|trade\s+(?:and\s+other\s+)?"
     r"(?:receivables|payables)|prepayments?|cash\s+and|bank\s+balances|investment\s+properties"
     r"|intangible|other\s+(?:receivables|intangible)|borrowings|deferred\s+tax)"
+)
+
+
+_TIMING = re.compile(r"(?i)\btiming\s+of\s+(?:revenue\s+)?recognition\b")
+_OF_REVENUE = re.compile(
+    r"(?i)\b(?:analysis|breakdown|disaggregation)\s+of\s+(?:the\s+)?(?:group\W{0,2}s\s+)?revenue\b"
+    r".*\bfollows\b"
 )
 
 

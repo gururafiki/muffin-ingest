@@ -214,6 +214,8 @@ def page_columns(words: Sequence[Word]) -> list[list[Word]]:
         return sides
     if sum(1 for ln in page_lines(sides[1]) if _figures_alone(ln)) >= 4:
         return [list(words)]  # a table across the page, its labels on the left (Greentown)
+    if sum(1 for ln in page_lines(words) if _named_across(ln, at, sides[0])) >= 3:
+        return [list(words)]  # and one of two years beside prose (Haidilao, its Chinese left out)
     if any(sum(1 for w in side if is_figure(w.s)) > 0.5 * len(side) for side in sides):
         return [list(words)]  # the figures of a table fill one side; its long labels, the other
     for side in sides:
@@ -230,6 +232,21 @@ def page_columns(words: Sequence[Word]) -> list[list[Word]]:
 
 def _figures_alone(line: Line) -> bool:
     return len(line.words) >= 3 and all(is_figure(w.s) or w.s in _DASHES for w in line.words)
+
+
+def _named_across(line: Line, at: float, side: Sequence[Word]) -> bool:
+    """A row whose name stands left of `at`, short of filling that side as prose does, and whose
+    figures alone stand right of it."""
+    name = [w for w in line.words if (w.x0 + w.x1) / 2 < at]
+    figures = line.words[len(name) :]
+    if not name or len(figures) < 2 or not all(is_figure(w.s) or w.s in _DASHES for w in figures):
+        return False
+    extent = max(w.x1 for w in side) - min(w.x0 for w in side)
+    return (
+        name[-1].x1 - name[0].x0 < 0.75 * extent
+        and re.search(r"[A-Za-z]{2}", " ".join(w.s for w in name)) is not None
+        and not any(is_figure(w.s) for w in name)
+    )
 
 
 def _labelled_lines(side: Sequence[Word]) -> int:
@@ -1181,6 +1198,9 @@ def by_section(grid: Grid) -> list[Block]:
             ):
                 # The same service `over time` and `at a point in time` (Sunac Services) is one.
                 lines = [("", r) for r in _merged([r for _, r in lines])]
+            if len(lines) > 1 and all(h and _TIMING_LINE.search(r.label) for h, r in lines):
+                # And so is one heading over `Over time` and `At a point in time` (Poly Property).
+                lines = [("", r) for r in _merged([Row(h.rstrip(": "), r.cells) for h, r in lines])]
             crossed = len({r.label for _, r in lines}) < len(lines)
             if crossed:
                 # `Casino`, `Rooms` ... under `Wynn Palace:` and again under `Wynn Macau:`.
@@ -1220,6 +1240,13 @@ def by_section(grid: Grid) -> list[Block]:
 _SUBTOTAL = re.compile(r"(?i)^sub[- ]?total\b")
 _INCLUDING = re.compile(r"(?i)^(?:including|incl\.|of which)\b")
 _TIMING = re.compile(r"(?i)\bover\s+time\b|\bpoint\s+(?:in|of)\s+time\b")
+
+
+#: A line that says when alone, and not of what.
+_TIMING_LINE = re.compile(
+    r"(?i)^\W*(?:(?:recogni[sz]ed|transferred|satisfied|rendered)\s+)?"
+    r"(?:over\s+(?:time|the\s+lease(?:\s+terms?)?)|(?:at\s+)?(?:a\s+)?point\s+(?:in|of)\s+time)\W*$"
+)
 
 
 def _merged(rows: Sequence[Row]) -> list[Row]:
