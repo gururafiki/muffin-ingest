@@ -1921,7 +1921,10 @@ def _marginals(
         WHAT THE SAME ROW STATES AND IS LEFT OUT SAYS SO, where it is more than the line replaced:
         Teva's generics in Europe, 4,044 m. H&R Block's nine services stand in for `Service`, and
         what is left out of their row is less than it; Trinity's three kinds of leasing for
-        `Railcar leasing and services`, and its railcars are in another row."""
+        `Railcar leasing and services`, and its railcars are in another row.
+
+        NOT WHERE THE SUMS REACH MORE than its own lines do: UPS states its two package segments and
+        what they come to, and its supply chain only in parts."""
         own = [c for c in flat.get(key, []) if c.value]
         (complete, _), members = judged(own) if len(own) > 1 else ((False, 0), frozenset())
         if not complete or any(c.member_code not in members for c in own):
@@ -1938,7 +1941,9 @@ def _marginals(
         whole = _add_up(c.value for c in own)
         replaced = _add_up(c.value for c in own if c.member_code not in mixture)
         stand_in = _add_up(c.value for c in ours if c.member_code in mixture)
-        return abs(stand_in - replaced) > _tolerance(whole) or any(
+        if stand_in - replaced > _tolerance(whole):
+            return False
+        return replaced - stand_in > _tolerance(whole) or any(
             replaced + _tolerance(whole) < c.value < whole - _tolerance(whole)
             and not used.isdisjoint(rows.get(c.member_code, ()))
             for c in ours

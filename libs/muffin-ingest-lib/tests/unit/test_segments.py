@@ -1430,6 +1430,25 @@ def test_what_stands_in_for_a_line_comes_to_it() -> None:
     assert served_split(out, BIZ) == mines
 
 
+def test_a_line_stated_only_in_parts_joins_the_lines_that_come_to_a_subtotal() -> None:
+    """UPS FY2025 states its two package segments, what they come to, and its supply chain only by
+    kind of service."""
+    supply = {"x:Supply chain": {"x:Forwarding": 3000, "x:Logistics": 6500, "x:Other": 1066}}
+    facts = [
+        fact(REV, 88661, **YEAR),
+        fact(REV, 78095, {"srt:ConsolidationItemsAxis": "x:Packages"}, **YEAR),
+        *(
+            fact(REV, value, {BIZ: line, "srt:ConsolidationItemsAxis": "x:Packages"}, **YEAR)
+            for line, value in {"x:Domestic": 59519, "x:International": 18576}.items()
+        ),
+        *crossed(REV, BIZ, PROD, supply),
+    ]
+    out = segment_facts_from(instance(facts), AXES, CONCEPTS)
+    assert served_split(out, BIZ) == {
+        "x:Domestic": 59519, "x:International": 18576, "x:Supply chain": 10566,
+    }  # fmt: skip
+
+
 def test_a_line_s_parts_stand_in_for_it_beside_another_row_s() -> None:
     """Trinity FY2025 states manufacturing (952 m) and railcar leasing and services (1,205 m), and
     what the leasing segment's revenue is made of. The other segment's railcars, 1,303 m, are more
