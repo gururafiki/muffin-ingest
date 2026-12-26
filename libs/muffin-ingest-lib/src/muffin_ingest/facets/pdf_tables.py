@@ -647,6 +647,15 @@ def _boundaries(
     out = []
     for k in range(len(rights)):
         lo, hi = (rights[k - 1], lefts[k]) if k else (min(label_right, lefts[0] - size), lefts[0])
+        # A NAME BETWEEN ONE COLUMN'S RIGHT EDGE AND THE NEXT'S IS THE NEXT'S, so the boundary
+        # stands before it: CITIC's went through the gap in `Hong Kong`, which left the column
+        # without a name.
+        hi = min(
+            [
+                hi,
+                *(p[0].x0 for p, _ in phrases if k and lo <= p[0].x0 and p[-1].x1 <= rights[k] + 1),
+            ]
+        )
         lo, hi = min(lo, hi - 0.5), max(hi, lo + 0.5)
         steps = [lo + (hi - lo) * n / 24 for n in range(25)]
         cuts = [sum(1 for w in words if w.x0 + 0.3 < x < w.x1 - 0.3) for x in steps]

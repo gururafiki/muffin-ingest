@@ -1682,6 +1682,16 @@ def test_a_dash_a_bracket_short_of_a_loss_moves_no_column(
     assert seen == [200, edge]
 
 
+def test_a_boundary_stands_before_a_name_and_not_in_a_gap_of_it() -> None:
+    """`Property` over `Mainland` and `Hong Kong` (CITIC Pacific FY2013): the one gap that cut no
+    word was the one inside `Hong Kong`, whose column was left without a name."""
+    title = line(545, ("Property", 296, 372))
+    under = line(530, NAMES[0], NAMES[1], ("Hong", 366, 380), ("Kong", 382, 400), NAMES[3])
+    names, titles = names_under(title, under)
+    assert names == [NAMES[0][0], NAMES[1][0], "Hong Kong", NAMES[3][0]]
+    assert titles == ["Property"]
+
+
 def test_a_title_cut_by_a_boundary_is_one_title() -> None:
     """`Hong Kong banking operations`, over six columns of Bank of East Asia (FY2018), was cut in
     two and its first half read as part of `Treasury markets`."""
