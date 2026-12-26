@@ -32,7 +32,7 @@ the revenue note (`收入之細分`) where a one-segment company states its regi
 THE FINANCIAL HOLDING COMPANIES (2026-12-26) state net revenue (`淨收益`), not revenue, by segment.
 Fourteen of them are worth 290 billion US dollars. Their tables are as clean as any, and none was
 read: headings of eight-point type run together where columns stand 6 pt apart, a dash was a column
-of its own, a bracket stood at the far edge of its cell. Each rule below names the company it is for.
+of its own, a bracket stood at the far edge of its cell. Each rule below names its company.
 
 THE UNIT. A table's own unit (`(百萬元)` in its header) applies to that table only: Hon Hai's
 product table is in millions and its geography table, which states none, in the report's 仟元. A
