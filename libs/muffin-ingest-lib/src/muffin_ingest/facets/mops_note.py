@@ -29,6 +29,11 @@ caption; totals printed with no label; headers set as distributed text, wrapped 
 lines, or printed in two halves; years spread across the page; revenue beside balance dates; and
 the revenue note (`收入之細分`) where a one-segment company states its regions. After them, 28.
 
+THE FINANCIAL HOLDING COMPANIES (2026-12-26) state net revenue (`淨收益`), not revenue, by segment.
+Fourteen of them are worth 290 billion US dollars. Their tables are as clean as any, and none was
+read: headings of eight-point type run together where columns stand 6 pt apart, a dash was a column
+of its own, a bracket stood at the far edge of its cell. Each rule below names the company it is for.
+
 THE UNIT. A table's own unit (`(百萬元)` in its header) applies to that table only: Hon Hai's
 product table is in millions and its geography table, which states none, in the report's 仟元. A
 `單位：…` line carries to later tables, and the report's first one is the default. A unit wrong
@@ -46,7 +51,7 @@ from dataclasses import dataclass, replace
 
 from muffin_ingest.facets import cn_note
 from muffin_ingest.facets import segment_note as sn
-from muffin_ingest.facets.cn_note import Item, NoteResult, text_of
+from muffin_ingest.facets.cn_note import Item, Joined, NoteResult, places_of, text_of
 from muffin_ingest.facets.cn_pdf import CnParseResult
 from muffin_ingest.facets.segments import SegmentFact
 
@@ -63,7 +68,7 @@ _PAGE_HINT = re.compile(
 )
 _TOTAL_HINT = re.compile(r"合計|合併|總計")
 #: A header's total column.
-_TOTAL = re.compile(r"^(合計|合併|總計)$")
+_TOTAL = re.compile(r"^(?:金控)?(?:合計|合併|總計)數?$")
 #: The note's heading as a line of its own: `十四、部門資訊`, `(三)部門資訊`, `(四)產品別資訊`,
 #: `(四十)營運部門`, `三九、營運部門資訊`, matched with the spaces removed.
 _ENUM = (
@@ -182,15 +187,20 @@ def _merged(line: list[Item]) -> list[Item]:
     opens (`(` `1,194,106)`), a year and its `年度` (`114` `年度`), and letter-spaced single
     characters of a header (`合` `計`, `調` `整`)."""
     out: list[Item] = []
-    for item in line:
+    for n, item in enumerate(line):
         prev = out[-1] if out else None
         if prev is not None:
             gap = item.x - prev.end
             joined = prev.s + item.s
             if (
                 # Unimicron sets the bracket 28 pt before its figure (`(` then `72,531)`), and
-                # Chunghwa both brackets apart from it (`(` `309,622` `)`).
-                (prev.s == "(" and gap <= 45 and re.match(r"^-?[\d,]+(?:\.\d+)?\)?$", item.s))
+                # Chunghwa both brackets apart from it (`(` `309,622` `)`), SinoPac the first one
+                # at the cell's left edge: with the second one there, any distance is the cell's.
+                (
+                    prev.s == "("
+                    and (gap <= 45 or (n + 1 < len(line) and line[n + 1].s == ")"))
+                    and re.match(r"^-?[\d,]+(?:\.\d+)?\)?$", item.s)
+                )
                 or (item.s == ")" and gap <= 10 and re.match(r"^\(-?[\d,]+(?:\.\d+)?$", prev.s))
                 or (gap <= 4 and re.fullmatch(r"\d{2,4}", prev.s) and item.s in ("年", "年度"))
                 or (
@@ -202,7 +212,8 @@ def _merged(line: list[Item]) -> list[Item]:
                     and not any(_MONEY.match(i.s) and any(c.isdigit() for c in i.s) for i in line)
                 )
             ):
-                out[-1] = Item(joined, prev.x, prev.y, item.end)
+                places = (*places_of(prev), *places_of(item))
+                out[-1] = Joined(joined, prev.x, prev.y, item.end, places)
                 continue
         out.append(item)
     return out
@@ -250,6 +261,9 @@ def _header(rows: Sequence[list[Item]], at: int) -> list[_Column] | None:
     return by_fragments or by_figures
 
 
+#: The caption of a table's two axes, over its label column: `業務別` over `項目` (Cathay).
+_CORNER = re.compile(r"(?:業務|部門|產品|地區)別|項目")
+
 #: How far right of a figure column's right edge its header's characters may sit: a distributed
 #: label runs to its cell's edge, a few points past the right-aligned figures under it.
 _HEADER_PAD = 8.0
@@ -270,7 +284,7 @@ def _figure_columns(
 ) -> list[tuple[float, float]]:
     """(left, right) of each figure column in the rows under line `at`: the figures' right edges
     clustered, each column seen in two rows at least."""
-    ends: list[tuple[float, float]] = []
+    ends: list[tuple[float, float, bool]] = []
     seen = 0
     for line in rows[at + 1 :]:
         if seen >= limit:
@@ -287,14 +301,24 @@ def _figure_columns(
                 break
             continue
         seen += 1
-        ends += [(i.x, i.end) for i in line if _is_figure(i)]
-    clusters: list[list[tuple[float, float]]] = []
-    for x, end in sorted(ends, key=lambda e: e[1]):
+        ends += [(i.x, i.end, i.s in cn_note._NIL) for i in line if _is_figure(i)]
+    clusters: list[list[tuple[float, float, bool]]] = []
+    for x, end, nil in sorted(ends, key=lambda e: e[1]):
         if clusters and end - clusters[-1][-1][1] <= 10:
-            clusters[-1].append((x, end))
+            clusters[-1].append((x, end, nil))
         else:
-            clusters.append([(x, end)])
-    return [(min(x for x, _ in c), max(e for _, e in c)) for c in clusters if len(c) >= 2]
+            clusters.append([(x, end, nil)])
+    spans = [
+        (min(x for x, _, _ in c), max(e for _, e, _ in c), all(nil for _, _, nil in c))
+        for c in clusters
+        if len(c) >= 2
+    ]
+    # Fubon centres its dashes, 20 pt short of the figures' edge: no column of their own.
+    return [
+        (left, right)
+        for left, right, nil in spans
+        if not (nil and any(a <= left and right <= b for a, b, other in spans if not other))
+    ]
 
 
 def _header_by_figures(
@@ -312,7 +336,7 @@ def _header_by_figures(
     `(iSystem)`. None unless every column gets a name and, with `total`, the last is the total;
     without it, the first half of a header printed in two (`_first_half`)."""
     line = rows[at]
-    if _has_figures(line) or (total and not re.search(r"(合計|合併|總計)$", text_of(line))):
+    if _has_figures(line) or (total and not re.search(r"(合計|合併|總計)數?$", text_of(line))):
         return None
     columns = _figure_columns(rows, at)
     if len(columns) < 3:
@@ -320,6 +344,8 @@ def _header_by_figures(
     parts = [line]
     for back in (1, 2, 3):
         above = rows[at - back] if at - back >= 0 else []
+        if above and not (above := [i for i in above if not _CORNER.fullmatch(i.s)]):
+            continue
         text = text_of(above)
         if (
             not above
@@ -350,12 +376,19 @@ def _names_over(
     """Each figure column's name, from the items over it, top line first: an item that fits one
     column goes whole, its spaces kept (`and Others)`); one spanning two is split into characters,
     each to the column it stands over. Items left of the first column are the label column's. None
-    if an item stands right of every column."""
+    if an item stands right of every column.
+
+    A column ends `_HEADER_PAD` past its figures, or where the next one's begin: Cathay's are 6 pt
+    apart."""
+    ends = [
+        max(right, min(right + _HEADER_PAD, following))
+        for (_, right), following in zip(
+            columns, [*(left for left, _ in columns[1:]), float("inf")], strict=True
+        )
+    ]
 
     def column(centre: float) -> int | None:
-        return next(
-            (n for n, (_, right) in enumerate(columns) if centre <= right + _HEADER_PAD), None
-        )
+        return next((n for n, end in enumerate(ends) if centre <= end), None)
 
     edge = columns[0][0] - 30
     names = [""] * len(columns)
@@ -366,9 +399,7 @@ def _names_over(
                 if item.centre >= edge:
                     names[whole] += item.s.strip()
                 continue
-            width = (item.end - item.x) / max(len(item.s), 1)
-            for k, ch in enumerate(item.s):
-                centre = item.x + width * (k + 0.5)
+            for ch, centre in places_of(item):
                 if ch.isspace() or centre < edge:
                     continue
                 n = column(centre)
@@ -398,7 +429,7 @@ def _header_by_fragments(rows: Sequence[list[Item]], at: int) -> list[_Column] |
             break
         if labels_at is not None and any(i.x <= labels_at + 5 for i in above):
             break
-        fragments += above
+        fragments += [i for i in above if not _CORNER.fullmatch(i.s)]
     columns: list[list[Item]] = []
     for frag in sorted(fragments, key=lambda i: (-i.y, i.x)):
         # A label-column header cell (`項目`, or the year beside it) is no column.
@@ -677,9 +708,7 @@ def _group_names(
         bounds.append((right + starts[j]) / 2)
     parts = ["" for _ in kept]
     for item in sorted(above, key=lambda i: i.x):
-        width = (item.end - item.x) / max(len(item.s), 1)
-        for n, ch in enumerate(item.s):
-            centre = item.x + width * (n + 0.5)
+        for ch, centre in places_of(item):
             parts[sum(1 for b in bounds if centre >= b)] += ch
     return [_metric_prefix(_tidy(part), vocabulary) or "" for part in parts]
 
@@ -804,6 +833,19 @@ def _period(texts: Sequence[str], month_day: str) -> tuple[str, str] | None:
     return None
 
 
+#: A date by itself, `105年12月31日` or `114.12.31`.
+_DATE_ALONE = re.compile(r"^(?:民國)?(\d{2,3})(?:年|\.)(\d{1,2})(?:月|\.)(\d{1,2})日?$")
+
+
+def _year_ending(texts: Sequence[str], month_day: str) -> tuple[str, str] | None:
+    """(start, end) of the year whose last day stands over a table by itself: Yuanta's FY2016 and
+    Taishin's FY2025 segments, their income under `105年12月31日` and `114.12.31`."""
+    m = _DATE_ALONE.match(texts[-1]) if texts else None
+    if m is None or f"-{int(m[2]):02d}-{int(m[3]):02d}" != month_day:
+        return None
+    return _period([f"{m[1]}年度"], month_day)
+
+
 def _own_scale(texts: Sequence[str]) -> float | None:
     for text in texts:
         m = _UNIT_CELL.search(text)
@@ -858,6 +900,24 @@ def _anchors(
     ]
 
 
+#: The metric of a table that names none, until an earlier table's total does (`_metric_stating`).
+_UNNAMED = "?"
+
+
+def _metric_stating(total: str, scale: float, end: str, stated: Sequence[sn.Anchor]) -> str | None:
+    """The metric whose total an earlier table states to the same figure, for a table that names
+    none: Cathay's `地區別資訊` under its segments' net revenue, 625,962,605 in both."""
+    value = sn.number(total)
+    return next(
+        (
+            a.concept.removeprefix(PREFIX)
+            for a in stated
+            if value and a.end == end and a.value == value * scale
+        ),
+        None,
+    )
+
+
 def _read(
     table: sn.Table, vocabulary: sn.NoteVocabulary, scale: float, period: tuple[str, str]
 ) -> list[SegmentFact]:
@@ -879,7 +939,10 @@ def _implied(texts: Sequence[str], vocabulary: sn.NoteVocabulary) -> str | None:
         if sn._role(name, vocabulary) not in (None, *sn.STRUCTURAL):
             return name
     joined = "".join(near)
-    return "收入" if "收入" in joined and "資產" not in joined else None
+    if "資產" in joined:
+        return None
+    # A bank's: Hua Nan's `來自外部客戶之淨收益按所在地區分之資訊`.
+    return next((name for name in ("淨收益", "收入") if name in joined), None)
 
 
 def read_page_lines(
@@ -909,6 +972,7 @@ def read_page_lines(
     headings: list[tuple[int, str]] = []
     carried, stated_at = default_scale, 0
     read: list[tuple[int, list[SegmentFact]]] = []
+    stated: list[sn.Anchor] = []
     previous: int | None = None
     for index, rows in pages:
         if previous is not None and index != previous + 1:
@@ -952,6 +1016,10 @@ def read_page_lines(
                 cell: list[str] = []
                 j = i + 1
                 edge = min(c.left for c in columns)
+                # Or on the line itself: CTBC sets `114年度` beside its segments' names.
+                beside = "".join(it.s for it in rows[i] if it.end <= edge)
+                if _year(beside) is not None:
+                    cell.append(beside)
                 while (
                     j < len(rows)
                     and not _has_figures(rows[j])
@@ -965,7 +1033,7 @@ def read_page_lines(
                     columns = [*half[0], *columns]
                     grid = [[a[0], *a[1:], *b[1:]] for a, b in zip(half[1], grid, strict=True)]
                 half = None
-                period = _period(texts + cell, month_day)
+                period = _period(texts + cell, month_day) or _year_ending(texts, month_day)
                 scale = _own_scale(texts[-2:] + cell + [c.name for c in columns]) or carried
                 if period is None:
                     out.no_year += 1
@@ -973,12 +1041,14 @@ def read_page_lines(
                 if scale is None:
                     out.no_unit += 1
                     continue
-                names = [_UNIT_CELL.sub("", c.name) for c in columns]
+                names = [_FOOTNOTE.sub("", _UNIT_CELL.sub("", c.name)) for c in columns]
                 table = sn.Table(rows=[["", *names], *grid], before=texts)
+                stated += _anchors(table, vocabulary, scale, period)
                 facts = _read(table, vocabulary, scale, period)
             else:
                 assert years is not None
-                blocks, i = _blocks(rows, i, years, vocabulary, metric=_implied(texts, vocabulary))
+                implied = _implied(texts, vocabulary) or _UNNAMED
+                blocks, i = _blocks(rows, i, years, vocabulary, metric=implied)
                 newest = max((c.year for c in years if c.year is not None), default=None)
                 period = _period([f"{newest - 1911}年度"] if newest else texts, month_day)
                 scale = _own_scale(texts[-2:] + [c.name for c in years]) or carried
@@ -992,7 +1062,12 @@ def read_page_lines(
                 for block in blocks:
                     if block.total is None:
                         continue
-                    metric = _UNIT_CELL.sub("", block.metric)
+                    metric: str | None = _UNIT_CELL.sub("", block.metric)
+                    if metric == _UNNAMED:
+                        total = block.total[1]
+                        metric = _metric_stating(total, scale, period[1], stated)
+                    if metric is None:
+                        continue
                     table = sn.Table(
                         rows=[["", metric], *[[m, v] for m, v in block.members],
                               [block.total[0], block.total[1]]],
