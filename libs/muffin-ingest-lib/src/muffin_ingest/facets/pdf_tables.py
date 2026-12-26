@@ -733,14 +733,27 @@ def _name_columns(
     def column(x: float) -> int:
         return max([0, *(k for k in range(n) if x >= bounds[k])])
 
-    for line, own in zip(header, years, strict=True):
+    def titles_several(phrase: Sequence[Word], at: int, near: float = 0.5) -> bool:
+        over = column((phrase[0].x0 + phrase[-1].x1) / 2)
+        lower = [
+            p for ln in header[at + 1 :] for p in ln.phrases
+            if column((p[0].x0 + p[-1].x1) / 2) == over
+        ]  # fmt: skip
+        return _over_a_group(phrase, lower, near * header[at].size)
+
+    for at, (line, own) in enumerate(zip(header, years, strict=True)):
         if own is not None:
             continue
         for whole in line.phrases:
             if PERIOD.match(_text(whole)):
                 grid.groups.append(_text(whole))
                 continue
-            for phrase in _parted(whole, bounds, rights, line.size) if per == 1 else [whole]:
+            parts = _parted(whole, bounds, rights, line.size) if per == 1 else [whole]
+            # A TITLE CUT BY A BOUNDARY is one title still (`Hong Kong banking operations` over six
+            # columns of Bank of East Asia): its halves only come near the names they fall on.
+            if len(parts) > 1 and any(titles_several(part, at, 0.25) for part in parts):
+                parts = [whole]
+            for phrase in parts:
                 x0, x1 = phrase[0].x0, phrase[-1].x1
                 if x1 <= bounds[0] + 0.3 * line.size or (x0 + x1) / 2 < bounds[0]:
                     stub.append(_text(phrase))
@@ -750,15 +763,16 @@ def _name_columns(
                     for k in range(first, first + per):
                         names[k].append(_text(phrase))
                     continue
-                crosses = any(x0 + 0.5 < b < x1 - 0.5 for b in bounds[1:-1])
+                cut = any(x0 + 0.5 < b < x1 - 0.5 for b in bounds[1:-1])
+                crosses = cut or titles_several(phrase, at)
                 if crosses or x0 < bounds[0] - 1.25 * line.size:
                     grid.groups.append(_text(phrase))
                     if not crosses:
                         before.append(_text(phrase))
                     continue
                 names[column((x0 + x1) / 2)].append(_text(phrase))
-    # A NAME WIDER THAN ITS FIGURES starts left of the first column (Vale's `Bulk Materials` over
-    # 76,405): the one column without a name, where every other has one, is what it names.
+    # A NAME WIDER THAN ITS FIGURES starts left of the first column (Alupar's segments of 2011):
+    # the one column without a name, where every other has one, is what it names.
     if len(before) == 1 and n > 2 and not names[0] and all(names[1:]):
         names[0].append(before[0])
         grid.groups.remove(before[0])
@@ -768,6 +782,24 @@ def _name_columns(
         grid.names[k] = _joined([p for p in parts if not YEAR.match(p)])
     grid.stub = " ".join(stub)
     _years_of_the_halves(grid)
+
+
+#: What a header sets under a name that is no name: a unit, a year, a mark.
+_NO_NAME = re.compile(
+    r"(?i)^\W*(?:(?:HK|US|RMB|R)?\$|RMB|HKD|USD|milli?on|mn|bn|mil\b|milh|audited|unaudited|\d)"
+)
+
+
+def _over_a_group(phrase: Sequence[Word], lower: Sequence[Sequence[Word]], near: float) -> bool:
+    """Whether a phrase short enough to stand over one column is the title of several: the lines of
+    one name share an edge or their middle, and `Investments`, centred over four columns, shares
+    none with the `Australia` it happens to fall on (Power Assets)."""
+    names = [p for p in lower if not _NO_NAME.match(_text(p))]
+    x0, x1 = phrase[0].x0, phrase[-1].x1
+    return bool(names) and not YEAR.match(_text(phrase)) and not any(
+        min(abs(p[0].x0 - x0), abs(p[-1].x1 - x1), abs(p[0].x0 + p[-1].x1 - x0 - x1) / 2) <= near
+        for p in names
+    )  # fmt: skip
 
 
 def _one_line_of_years(header: Sequence[Line], left: float) -> list[Line]:

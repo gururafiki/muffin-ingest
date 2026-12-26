@@ -19,7 +19,7 @@ positions, as `br_note.open_notes` gave them on 2026-12-25, with the filing's ow
   - Santander 2017: a bank's list of receivables beside its segment note;
   - Klabin 2017: words and figures broken into pieces;
   - Suzano: two segments across, regions down;
-  - Vale 2011: a first name wider than its figures;
+  - Vale 2011: a first name that starts left of its figures;
   - Localiza 2011: another dash for nothing;
   - Bradesco 2011: the older wording of a bank's income.
 """

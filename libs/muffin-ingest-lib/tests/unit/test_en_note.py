@@ -1430,3 +1430,58 @@ def test_the_number_of_a_note_closing_a_label_is_no_figure() -> None:
     noted = line(600, ("items", 90, 120), ("(Note", 123, 140), ("8)", 142, 150), ("(83)", 460, 480))
     assert pt._figures_from(noted) == 3
     assert [w.s for w in pt._before_note(noted.words[:3])] == ["items"]
+
+
+NAMES = (
+    ("Britain", 165, 200),
+    ("Australia", 258, 300),
+    ("Others", 370, 400),
+    ("Total", 478, 500),
+)
+
+
+def names_under(*header: pt.Line) -> tuple[list[str], list[str]]:
+    """The names and the titles of a table of four columns ending at 200, 300, 400 and 500."""
+    lines = {"Revenue": "1,234", "Profit": "5,678", "Assets": "9,012"}
+    rows = [
+        line(500 - 15 * n, (name, 40, 80), *((v, x - 25, x) for x in (200, 300, 400, 500)))
+        for n, (name, v) in enumerate(lines.items())
+    ]
+    (grid,) = [b for b in pt.page_blocks([*header, *rows]) if isinstance(b, pt.Grid)]
+    return grid.names, grid.groups
+
+
+def test_a_title_over_several_columns_is_no_part_of_the_name_under_it() -> None:
+    """`Investments`, over three columns, fell on `Australia` alone (Power Assets FY2024)."""
+    names = [word for word, _, _ in NAMES]
+    title = line(545, ("Investments", 238, 290))
+    assert names_under(title, line(530, *NAMES)) == (names, ["Investments"])
+    # The first line of a name shares an edge, or its middle, with the rest of it.
+    for first in (("South", 275, 300), ("New", 258, 276), ("Eastern", 262, 296)):
+        found, titles = names_under(line(545, first), line(530, *NAMES))
+        assert (found[1], titles) == (f"{first[0]} Australia", []), first
+    # A unit under the names is no name: what stands over it is its column's.
+    units = line(515, *(("$m", x - 12, x) for x in (200, 300, 400, 500)))
+    named = line(530, ("Britain", 160, 192), *NAMES[1:])
+    assert names_under(named, units)[0][0].startswith("Britain")
+
+
+def test_a_title_cut_by_a_boundary_is_one_title() -> None:
+    """`Hong Kong banking operations`, over six columns of Bank of East Asia (FY2018), was cut in
+    two and its first half read as part of `Treasury markets`."""
+    title = line(545, ("Hong", 265, 283), ("Kong", 285, 304), ("banking", 307, 335),
+                 ("operations", 338, 398))  # fmt: skip
+    assert names_under(title, line(530, *NAMES))[0] == [word for word, _, _ in NAMES]
+
+
+def test_a_first_name_wider_than_its_figures_names_the_first_column() -> None:
+    wide = ("Bulk", 70, 95), ("Materials", 98, 200)
+    assert names_under(line(530, *wide, *NAMES[1:]))[0][0] == "Bulk Materials"
+
+
+def test_a_statement_of_changes_in_equity_is_no_split() -> None:
+    """MTR's FY2010 total comprehensive income, 12,459 m by reserve and retained profits, came
+    within half a percent of a revenue its notes print."""
+    grid = pt.Grid(["Share capital", "Hedging reserve", "Retained profits", "Total equity"], [])
+    assert en_note._of_equity(grid)
+    assert not en_note._of_equity(pt.Grid(["Property", "Equity trading", "Reserves", "Total"], []))

@@ -215,7 +215,21 @@ class Report:
                     _shape(ln.text) in self.running or re.fullmatch(r"\W*\d{1,3}\W*", ln.text)
                 ))
             ]))  # fmt: skip
-        return out
+        return [b for b in out if isinstance(b, str) or not _of_equity(b)]
+
+
+#: A part of a company's equity, in English and Portuguese.
+_EQUITY = re.compile(
+    r"(?i)\breserves?\b|\bretained\s+(?:profits?|earnings)|\bshare\s+(?:capital|premium)"
+    r"|\baccumulated\s+loss|\breservas?\s+(?:de\s+(?:capital|lucro)|legal)|\bcapital\s+social\b"
+    r"|\blucros\s+(?:ou\s+preju[íi]zos\s+)?acumulados"
+)
+
+
+def _of_equity(grid: pt.Grid) -> bool:
+    """A statement of changes in equity: MTR's total comprehensive income of 2010, by share capital,
+    reserves and retained profits, came within half a percent of a revenue its note prints."""
+    return sum(1 for name in grid.names if _EQUITY.search(name)) >= 2
 
 
 def _forwards(texts: list[str]) -> list[str]:
