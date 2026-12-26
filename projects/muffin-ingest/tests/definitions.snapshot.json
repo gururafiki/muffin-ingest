@@ -12,6 +12,10 @@
       "additional_deps": [],
       "blocking": false
     },
+    "cvm_segment:every_cvm_report_was_read": {
+      "additional_deps": [],
+      "blocking": false
+    },
     "dart_segment:every_dart_filing_was_read": {
       "additional_deps": [],
       "blocking": false
@@ -222,6 +226,73 @@
       },
       "pools": [
         "sql"
+      ],
+      "tags": {}
+    },
+    "cvm_filing": {
+      "automation_condition": null,
+      "backfill_policy": {
+        "max_partitions_per_run": null,
+        "type": "SINGLE_RUN"
+      },
+      "code_version": null,
+      "deps": {
+        "raw_cvm_report_index": "TimeWindowPartitionMapping"
+      },
+      "execution_type": "MATERIALIZATION",
+      "freshness_policy": {
+        "fail_window_seconds": 1209600.0,
+        "kind": "time_window",
+        "warn_window_seconds": null
+      },
+      "group_name": "segments",
+      "io_manager_key": "io_manager",
+      "kinds": [
+        "postgres"
+      ],
+      "owners": [],
+      "partitions": {
+        "cron_schedule": "0 0 1 1 *",
+        "end": null,
+        "end_offset": 1,
+        "fmt": "%Y",
+        "kind": "time_window",
+        "start": "2010-01-01T00:00:00-02:00",
+        "timezone": "America/Sao_Paulo"
+      },
+      "pools": [
+        "sql"
+      ],
+      "tags": {}
+    },
+    "cvm_segment": {
+      "automation_condition": null,
+      "backfill_policy": {
+        "max_partitions_per_run": 5,
+        "type": "MULTI_RUN"
+      },
+      "code_version": null,
+      "deps": {
+        "raw_cvm_filings": "IdentityPartitionMapping"
+      },
+      "execution_type": "MATERIALIZATION",
+      "freshness_policy": {
+        "fail_window_seconds": 3024000.0,
+        "kind": "time_window",
+        "warn_window_seconds": null
+      },
+      "group_name": "segments",
+      "io_manager_key": "io_manager",
+      "kinds": [
+        "postgres"
+      ],
+      "owners": [],
+      "partitions": {
+        "kind": "dynamic",
+        "name": "cvm_filer"
+      },
+      "pools": [
+        "pdf"
       ],
       "tags": {}
     },
@@ -944,6 +1015,97 @@
       "partitions": null,
       "pools": [
         "cninfo"
+      ],
+      "tags": {}
+    },
+    "raw_cvm_filings": {
+      "automation_condition": null,
+      "backfill_policy": {
+        "max_partitions_per_run": 5,
+        "type": "MULTI_RUN"
+      },
+      "code_version": null,
+      "deps": {
+        "cvm_filing": "AllPartitionMapping"
+      },
+      "execution_type": "MATERIALIZATION",
+      "freshness_policy": {
+        "fail_window_seconds": 3024000.0,
+        "kind": "time_window",
+        "warn_window_seconds": null
+      },
+      "group_name": "segments",
+      "io_manager_key": "parquet_io",
+      "kinds": [
+        "cvm",
+        "parquet"
+      ],
+      "owners": [],
+      "partitions": {
+        "kind": "dynamic",
+        "name": "cvm_filer"
+      },
+      "pools": [
+        "cvm"
+      ],
+      "tags": {}
+    },
+    "raw_cvm_register": {
+      "automation_condition": null,
+      "backfill_policy": null,
+      "code_version": null,
+      "deps": {},
+      "execution_type": "MATERIALIZATION",
+      "freshness_policy": {
+        "fail_window_seconds": 1209600.0,
+        "kind": "time_window",
+        "warn_window_seconds": null
+      },
+      "group_name": "segments",
+      "io_manager_key": "parquet_io",
+      "kinds": [
+        "cvm",
+        "parquet"
+      ],
+      "owners": [],
+      "partitions": null,
+      "pools": [
+        "cvm"
+      ],
+      "tags": {}
+    },
+    "raw_cvm_report_index": {
+      "automation_condition": null,
+      "backfill_policy": {
+        "max_partitions_per_run": null,
+        "type": "SINGLE_RUN"
+      },
+      "code_version": null,
+      "deps": {},
+      "execution_type": "MATERIALIZATION",
+      "freshness_policy": {
+        "fail_window_seconds": 1209600.0,
+        "kind": "time_window",
+        "warn_window_seconds": null
+      },
+      "group_name": "segments",
+      "io_manager_key": "parquet_io",
+      "kinds": [
+        "cvm",
+        "parquet"
+      ],
+      "owners": [],
+      "partitions": {
+        "cron_schedule": "0 0 1 1 *",
+        "end": null,
+        "end_offset": 1,
+        "fmt": "%Y",
+        "kind": "time_window",
+        "start": "2010-01-01T00:00:00-02:00",
+        "timezone": "America/Sao_Paulo"
+      },
+      "pools": [
+        "cvm"
       ],
       "tags": {}
     },
@@ -2361,6 +2523,31 @@
       ],
       "tags": {}
     },
+    "security_cvm_filer": {
+      "automation_condition": null,
+      "backfill_policy": null,
+      "code_version": null,
+      "deps": {
+        "raw_cvm_register": null
+      },
+      "execution_type": "MATERIALIZATION",
+      "freshness_policy": {
+        "fail_window_seconds": 1209600.0,
+        "kind": "time_window",
+        "warn_window_seconds": null
+      },
+      "group_name": "segments",
+      "io_manager_key": "io_manager",
+      "kinds": [
+        "postgres"
+      ],
+      "owners": [],
+      "partitions": null,
+      "pools": [
+        "sql"
+      ],
+      "tags": {}
+    },
     "security_dart_filer": {
       "automation_condition": null,
       "backfill_policy": null,
@@ -3316,6 +3503,56 @@
         "name": "cninfo_filer"
       }
     },
+    "cvm_filings_replay": {
+      "assets": [
+        "cvm_filing"
+      ],
+      "ops": [],
+      "partitions": {
+        "cron_schedule": "0 0 1 1 *",
+        "end": null,
+        "end_offset": 1,
+        "fmt": "%Y",
+        "kind": "time_window",
+        "start": "2010-01-01T00:00:00-02:00",
+        "timezone": "America/Sao_Paulo"
+      }
+    },
+    "cvm_registry": {
+      "assets": [
+        "raw_cvm_register",
+        "security_cvm_filer"
+      ],
+      "ops": [],
+      "partitions": null
+    },
+    "cvm_report_lists": {
+      "assets": [
+        "cvm_filing",
+        "raw_cvm_report_index"
+      ],
+      "ops": [],
+      "partitions": {
+        "cron_schedule": "0 0 1 1 *",
+        "end": null,
+        "end_offset": 1,
+        "fmt": "%Y",
+        "kind": "time_window",
+        "start": "2010-01-01T00:00:00-02:00",
+        "timezone": "America/Sao_Paulo"
+      }
+    },
+    "cvm_segments": {
+      "assets": [
+        "cvm_segment",
+        "raw_cvm_filings"
+      ],
+      "ops": [],
+      "partitions": {
+        "kind": "dynamic",
+        "name": "cvm_filer"
+      }
+    },
     "daily_fx": {
       "assets": [
         "fx_rate",
@@ -3618,6 +3855,7 @@
       "assets": [],
       "ops": [
         "cninfo_segment_every_cninfo_report_was_read",
+        "cvm_segment_every_cvm_report_was_read",
         "dart_segment_every_dart_filing_was_read",
         "esef_segment_every_esef_filing_was_read",
         "hkex_segment_every_hkex_report_was_read",
@@ -3707,6 +3945,18 @@
       "default_status": "RUNNING",
       "execution_timezone": "UTC",
       "job": "cninfo_registry"
+    },
+    "cvm_registry": {
+      "cron_schedule": "20 8 * * 1",
+      "default_status": "STOPPED",
+      "execution_timezone": "UTC",
+      "job": "cvm_registry"
+    },
+    "cvm_report_lists_weekly": {
+      "cron_schedule": "40 8 * * 1",
+      "default_status": "STOPPED",
+      "execution_timezone": "UTC",
+      "job": "cvm_report_lists"
     },
     "dagster_event_log_daily": {
       "cron_schedule": "40 4 * * *",
@@ -3878,6 +4128,14 @@
     }
   },
   "sensors": {
+    "cvm_reports_due": {
+      "default_status": "STOPPED",
+      "jobs": [
+        "cvm_segments"
+      ],
+      "minimum_interval_seconds": 1800,
+      "type": "STANDARD"
+    },
     "default_automation_condition_sensor": {
       "default_status": "RUNNING",
       "jobs": [],
@@ -3912,6 +4170,14 @@
         "__anonymous_asset_job_new_currencies_need_history"
       ],
       "minimum_interval_seconds": 3600,
+      "type": "STANDARD"
+    },
+    "new_cvm_filers": {
+      "default_status": "STOPPED",
+      "jobs": [
+        "cvm_filings_replay"
+      ],
+      "minimum_interval_seconds": 21600,
       "type": "STANDARD"
     },
     "new_dart_filers": {

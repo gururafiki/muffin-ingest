@@ -53,6 +53,8 @@ class English:
     prefix: str
     axes: dict[str, str]
     published: str | None = None
+    #: The body is a Brazilian DFP: a ZIP holding its figures and the notes' PDF (`br_note`).
+    dfp: bool = False
 
 
 @dataclass(frozen=True)
@@ -76,7 +78,7 @@ def read(
 
     With `mops_period` (a fiscal year end, `2025-12-31`), the report is a Taiwanese MOPS one, read
     by `mops_note` with `note` as its vocabulary. With `english`, it is an English annual report,
-    read by `en_note`. Otherwise a CNINFO one, read by `cn_pdf`."""
+    read by `en_note`, or a Brazilian filing (`dfp`). Otherwise a CNINFO one, read by `cn_pdf`."""
     from muffin_ingest.facets import cn_pdf
 
     pages = cn_pdf.SCAN_PAGES if scan_pages is None else scan_pages
@@ -157,7 +159,16 @@ def _main(argv: list[str]) -> int:
     body = sys.stdin.buffer.read()
     payload: tuple[str, object]
     try:
-        if english is not None and note is not None:
+        if english is not None and note is not None and english.get("dfp"):
+            from muffin_ingest.facets import br_note
+
+            payload = (
+                "ok",
+                br_note.segment_facts_from_dfp(
+                    body, note, axis_prefix=english["prefix"], axes=english["axes"]
+                ),
+            )
+        elif english is not None and note is not None:
             from muffin_ingest.facets import en_note
 
             payload = (

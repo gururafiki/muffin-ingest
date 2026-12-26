@@ -55,6 +55,12 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
     ),
     (
         "heading",
+        r"(?i)(?<=expenses\s)by nature|(?<=costs\s)by nature",
+        "skip",
+        50,
+    ),
+    (
+        "heading",
         r"(?i)major customers?|timing of (?:revenue )?recognition"
         r"|performance obligations?|contract (?:liabilities|balances|assets)"
         r"|other segment information",

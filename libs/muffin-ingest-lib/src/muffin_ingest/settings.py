@@ -95,6 +95,10 @@ CACHE_LOCATIONS: dict[str, str] = {
     "mops": "doc.twse.com.tw",
     # Hong Kong's HKEXnews: the market's report lists and annual-report PDFs (Phase 6c step 10).
     "hkex": "www1.hkexnews.hk",
+    # Brazil's CVM: the yearly open-data files, and the host of the filed reports (Phase 6c step
+    # 11).
+    "cvm": "dados.cvm.gov.br",
+    "cvm-docs": "www.rad.cvm.gov.br",
     "cninfo": "www.cninfo.com.cn",
     "cninfo-static": "static.cninfo.com.cn",
     "wikidata": "query.wikidata.org",

@@ -99,6 +99,11 @@ MOPS_RUN: dict[str, str] = _limit(1800)
 #: 15-minute and 300 MB budgets, then read at ~2 s each. Thirty minutes is twice that budget.
 HKEX_RUN: dict[str, str] = _limit(1800)
 
+#: ONE CVM RUN: five filers' annual reports due, 40 to 110 seconds each, bounded by its own
+#: 15-minute and 300 MB budgets, then read at ~3 s each. Its last report may start at the end of the
+#: budget and be asked for four times, five minutes each at worst.
+CVM_RUN: dict[str, str] = _limit(2700)
+
 #: ONE ESEF RUN: five filers' lists and the annual reports due, one request every eight seconds,
 #: bounded by its own 15-minute budget. Thirty minutes is twice that budget.
 XBRL_ORG_RUN: dict[str, str] = _limit(1800)
