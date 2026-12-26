@@ -554,7 +554,7 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
     # Europe`, a Swedish filer's `Amerika2`.
     ("member", "(?i)^(uk|ireland|southern europe|amerika)\\b", "geography", 100),
     # A name alone: `Georgia` or `Jordan` within a longer one is no country.
-    ("revenue_member", f"(?i)^({COUNTRY_NAMES})$", "geography", 100),
+    *(("revenue_member", f"(?i)^({names})$", "geography", 100) for names in COUNTRY_NAMES),
 )
 AXES = (
     ("business", "esef:segments"),
