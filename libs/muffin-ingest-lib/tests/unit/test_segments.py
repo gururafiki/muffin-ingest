@@ -1052,19 +1052,24 @@ def test_a_line_is_summed_over_the_rows_that_make_up_the_total() -> None:
     assert served == {lines[0]: (37816, 50116), lines[1]: (12300, 50116)}
 
 
-def test_a_sum_of_ours_is_not_served_because_another_metric_adds_up() -> None:
-    # The same two lines, over rows that make up no total: nothing says what the sums are of.
-    lines = ("x:PulpMember", "x:PaperMember")
-    facts = [fact(REV, 500, **YEAR), fact(COST, 300, **YEAR)]
-    facts += [fact(COST, v, {BIZ: m}, **YEAR) for m, v in zip(lines, (200, 100), strict=True)]
-    facts += [
-        fact(REV, v, {BIZ: m, PROD: row}, **YEAR)
-        for row, values in {"x:OneMember": (90, 40), "x:TwoMember": (210, 30)}.items()
-        for m, v in zip(lines, values, strict=True)
+@pytest.mark.parametrize(("revenue", "served"), [(300, {}), (500, {"x:Pulp": 300, "x:Paper": 70})])
+def test_a_sum_of_ours_above_the_total_is_no_split_of_it(
+    revenue: float, served: dict[str, float]
+) -> None:
+    # Two lines over rows that make up no total. The cost of sales, stated flatly, adds up by the
+    # same two and brings them in: above the revenue they are not a split of it, and below it they
+    # are the part of the company the filer states (Dine Brands without its rents).
+    grid = {"x:Pulp": {"x:One": 90, "x:Two": 210}, "x:Paper": {"x:One": 40, "x:Two": 30}}
+    facts = [
+        fact(REV, revenue, **YEAR),
+        fact(COST, 300, **YEAR),
+        fact(COST, 200, {BIZ: "x:Pulp"}, **YEAR),
+        fact(COST, 100, {BIZ: "x:Paper"}, **YEAR),
+        *crossed(REV, BIZ, PROD, grid),
     ]
     out = segment_facts_from(instance(facts), AXES, WITH_COST)
-    assert not [f for f in out if f.metric_code == "revenue" and f.parent_member is None]
-    assert len([f for f in out if f.metric_code == "revenue"]) == 4
+    assert served_split(out, BIZ) == served
+    assert len([f for f in out if f.metric_code == "revenue" and f.parent_member]) == 4
 
 
 def crossed(
@@ -1139,13 +1144,13 @@ def test_a_grid_whose_rows_and_columns_both_hold_totals_is_read_by_its_total_row
 
 def test_a_grid_with_a_total_among_its_lines_is_read_whole_beside_another() -> None:
     # The places hold their own total, so the segments' sums are twice the revenue and choose no
-    # rows; the places over all of them still state it.
+    # rows; the places over all of them still state it. The other grid counts the US twice.
     by_segment = {
         "country:US": {"x:Cars": 50, "x:Rest": 10},
-        "country:DE": {"x:Cars": 25, "x:Rest": 15},
-        "x:Everywhere": {"x:Cars": 75, "x:Rest": 25},
+        "country:DE": {"x:Cars": 27, "x:Rest": 13},
+        "x:Everywhere": {"x:Cars": 77, "x:Rest": 23},
     }
-    by_product = {"country:US": {"x:Mirrors": 33}, "country:DE": {"x:Mirrors": 21}}
+    by_product = {"country:US": {"x:Mirrors": 60, "x:Everything": 60}}
     facts = [
         fact(REV, 100, **YEAR),
         *crossed(REV, PLACE, BIZ, by_segment),
@@ -1177,6 +1182,21 @@ def test_the_lines_stated_flatly_count_towards_the_total() -> None:
     ]
     out = segment_facts_from(instance(facts), AXES, CONCEPTS)
     assert served_split(out, BIZ) == {"x:Rest": 250, "x:One": 400, "x:Two": 350}
+
+
+def test_a_line_two_grids_state_is_counted_once_where_neither_adds_up() -> None:
+    # Profit has no total. Pulp's is stated by place and by product, and paper's by product alone.
+    by_place = {"x:Pulp": {"country:US": 30, "country:DE": 20}}
+    by_product = {"x:Pulp": {"x:Hard": 44}, "x:Paper": {"x:Fine": 7, "x:Board": 5}}
+    facts = [
+        fact(REV, 100, **YEAR),
+        fact(REV, 80, {BIZ: "x:Pulp"}, **YEAR),
+        fact(REV, 20, {BIZ: "x:Paper"}, **YEAR),
+        *crossed("OperatingIncomeLoss", BIZ, PLACE, by_place),
+        *crossed("OperatingIncomeLoss", BIZ, PROD, by_product),
+    ]
+    out = segment_facts_from(instance(facts), THREE_AXES, CONCEPTS)
+    assert served_split(out, BIZ, "operating_income") == {"x:Pulp": 50, "x:Paper": 12}
 
 
 def test_a_metric_with_no_total_is_summed_over_the_rows_revenue_is() -> None:

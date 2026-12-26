@@ -1217,16 +1217,17 @@ def segment_facts_from(
                 ).append(c.value)
         non_positive = {k for k, values in revenue_sums.items() if not _add_up(values) > 0}
 
-        # A SUM OF OURS IS SERVED BY ITS OWN FIGURES, NEVER BY ANOTHER METRIC'S. Suzano's cost of
-        # sales adds up by pulp and paper, and the shared split carried in a revenue of 111,661 m
-        # for pulp, added up over regions that contain one another, against 50,116 m in all
-        # (served until 2026-12-26).
+        # A SUM OF OURS THAT EXCEEDS THE TOTAL IS NO SPLIT OF IT, whichever metric brought it in.
+        # Suzano's cost of sales adds up by pulp and paper, and the shared split carried in a
+        # revenue of 111,661 m for pulp, added up over regions that contain one another, against
+        # 50,116 m in all (served until 2026-12-26). One that falls short is a part of the company
+        # the filer chose to state (Dine Brands' franchises and restaurants, without its rents).
         unproven = {
             key
             for key, cands in by_bucket.items()
             if cands[0].metric_code in _ADDS_UP
             and (total := target_by_bucket.get(key)) is not None
-            and abs(_add_up(c.value for c in cands if mapped(c) == 1) - total) > _tolerance(total)
+            and _add_up(c.value for c in cands if mapped(c) == 1) - total > _tolerance(total)
         }
 
         for c in group:
@@ -1599,13 +1600,15 @@ class _Reading:
 
     over: str | None = None
     members: frozenset[str] | None = None
+    #: Each line from the one grid that states most of it, never two grids' statements added up.
+    largest: bool = False
 
     def takes(self, over: str, member: str) -> bool:
         return self.over in (None, over) and (self.members is None or member in self.members)
 
 
-#: Everything the filing states, whichever grid it stands in.
-_EVERYTHING = _Reading()
+#: Every line as the grid that states most of it does, and every cell there is.
+_EACH_ONCE, _EVERYTHING = _Reading(largest=True), _Reading()
 
 
 def _marginals(
@@ -1634,8 +1637,8 @@ def _marginals(
     filing can cross one axis with two others, National Fuel Gas its products with its segments and
     with its customers, so that every sum counted each product more than once. So each grid is
     summed whole, over the rows that make up the total, and (where none of that is the total) row by
-    row; the sum that bears out the total best is taken, and the sum of everything where they are
-    level or none does.
+    row, and the sum that bears out the total best is taken. Where none does, each line is what one
+    grid states of it.
     """
     # A CELL SUMS ONLY WITH CELLS OF ITS OWN KIND: plain with plain, yielding (a concentration
     # note's) with yielding. PTC states Emflaza's US revenue plainly inside `country:US` and its
@@ -1660,18 +1663,23 @@ def _marginals(
     def summed(key: Bucket, reading: _Reading, *, by_other: bool = False) -> list[_Candidate]:
         """The members of an axis by one reading, or the other axis's by the same cells."""
         stated = {f.member_code for f in flat.get(key, [])} if not by_other else set()
-        out: dict[str, _Candidate] = {}
+        out: dict[tuple[str, str | None], _Candidate] = {}
         for member, over, other, c in crossed[key]:
             name, axis = (other, over) if by_other else (member, key[0])
             if name in stated or not reading.takes(over, other):
                 continue
-            if name in out:
-                out[name].value += c.value
+            line = name, over if reading.largest else None
+            if line in out:
+                out[line].value += c.value
             else:
-                out[name] = replace(
+                out[line] = replace(
                     c, axis=axis, member_code=name, parent_axis=None, parent_member=None
                 )
-        return list(out.values())
+        most: dict[str, _Candidate] = {}
+        for (name, _), c in out.items():
+            if name not in most or abs(c.value) > abs(most[name].value):
+                most[name] = c
+        return list(most.values())
 
     def bears_out(key: Bucket, reading: _Reading) -> tuple[bool, int]:
         ours = summed(key, reading)
@@ -1679,7 +1687,9 @@ def _marginals(
 
     def best(key: Bucket) -> _Reading:
         grids = list(dict.fromkeys(over for _, over, _, _ in crossed[key]))
-        readings = [_EVERYTHING, *(_Reading(over) for over in grids if len(grids) > 1)]
+        readings = [_EACH_ONCE]
+        if len(grids) > 1:
+            readings += [_EVERYTHING, *(_Reading(over) for over in grids)]
         for over in grids:
             _, rows = judged(summed(key, _Reading(over), by_other=True))
             if rows:
@@ -1700,8 +1710,8 @@ def _marginals(
     for key, reading in chosen.items():
         # A METRIC WITH NO TOTAL OF ITS OWN IS SUMMED AS THE REVENUE BESIDE IT IS, where its cells
         # stand in the same rows.
-        if reading == _EVERYTHING and key[1] not in _ADDS_UP:
-            beside = chosen.get((key[0], "revenue", *key[2:]), _EVERYTHING)
+        if reading == _EACH_ONCE and key[1] not in _ADDS_UP:
+            beside = chosen.get((key[0], "revenue", *key[2:]), _EACH_ONCE)
             if bears_out(key, reading) == (False, 0) and summed(key, beside):
                 reading = beside
         out.extend(summed(key, reading))
