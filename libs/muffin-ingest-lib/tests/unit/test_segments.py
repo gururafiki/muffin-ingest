@@ -1411,6 +1411,25 @@ def test_our_sums_never_stand_in_for_a_line_they_are_no_part_of() -> None:
     assert served_split(out, PROD) == stated
 
 
+def test_what_stands_in_for_a_line_comes_to_it() -> None:
+    """SSR Mining FY2023 states its four mines, 1,427 m, its revenue. Puna's concentrates, 270 m of
+    its 282 m, make them its revenue from contracts, 1,415 m, and Puna lost its place."""
+    mines = {"x:Copler": 4424, "x:Marigold": 5382, "x:Seabee": 1643, "x:Puna": 2819}
+    sales = {
+        "x:Puna mine": {"x:Concentrate": 2704, "x:Other": 115},
+        "x:Copler mine": {"x:Other": 35},
+    }
+    facts = [
+        fact(REV, 14153, **YEAR),
+        fact("Revenues", 14268, **YEAR),
+        *(fact("Revenues", value, {BIZ: mine}, **YEAR) for mine, value in mines.items()),
+        *crossed(REV, BIZ, PROD, sales),
+    ]
+    concepts = [*CONCEPTS, ConceptSpec("revenue", "Revenues", 90)]
+    out = segment_facts_from(instance(facts), AXES, concepts)
+    assert served_split(out, BIZ) == mines
+
+
 def test_a_line_s_parts_stand_in_for_it_beside_another_row_s() -> None:
     """Trinity FY2025 states manufacturing (952 m) and railcar leasing and services (1,205 m), and
     what the leasing segment's revenue is made of. The other segment's railcars, 1,303 m, are more

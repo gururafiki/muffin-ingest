@@ -1914,7 +1914,8 @@ def _marginals(
         """Whether some of our sums stand in for a line the filing states without being its parts,
         where its own lines are the whole split. Teva FY2025 states products, distribution, licences
         and other, 17,257 m, its revenue; and Ajovy, respiratory and Copaxone in Europe happen to
-        come to its licences, 678 m.
+        come to its licences, 678 m. Or they come to something else: SSR Mining states 282 m for
+        Puna, and Puna's concentrates, 270 m, made the four mines another total, its contracts.
 
         WHAT THE SAME ROW STATES AND IS LEFT OUT SAYS SO, where it is more than the line replaced:
         Teva's generics in Europe, 4,044 m. H&R Block's nine services stand in for `Service`, and
@@ -1935,7 +1936,8 @@ def _marginals(
         )
         whole = _add_up(c.value for c in own)
         replaced = _add_up(c.value for c in own if c.member_code not in mixture)
-        return any(
+        stand_in = _add_up(c.value for c in ours if c.member_code in mixture)
+        return abs(stand_in - replaced) > _tolerance(whole) or any(
             replaced + _tolerance(whole) < c.value < whole - _tolerance(whole)
             and not used.isdisjoint(rows.get(c.member_code, ()))
             for c in ours
