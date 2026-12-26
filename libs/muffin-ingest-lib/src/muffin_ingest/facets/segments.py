@@ -1004,7 +1004,14 @@ def segment_facts_from(
     # built after they are set aside, a parent stated only under a benchmark looks unstated and is
     # summed back in under that benchmark. Markel FY2024 then gained a synthetic `mkl:OtherMember`
     # of 107m beside its six plain business lines, and the split lost Insurance and Reinsurance.
-    marginals = _marginals(unique, yields)
+    def judged(cands: Sequence[_Candidate]) -> _Judged:
+        """How well these figures bear out the filing's total, and which of them make it up."""
+        found = of_the_company(cands, split_against(cands, total_for(cands, totals)))
+        if found is None or not _split(found[1]):
+            return (False, 0), frozenset()
+        return _evidence(cands, found), frozenset(_split(found[1]))
+
+    marginals = _marginals(unique, yields, judged)
     synthetic = set(marginals)
     unique.extend(marginals)
 
@@ -1210,6 +1217,18 @@ def segment_facts_from(
                 ).append(c.value)
         non_positive = {k for k, values in revenue_sums.items() if not _add_up(values) > 0}
 
+        # A SUM OF OURS IS SERVED BY ITS OWN FIGURES, NEVER BY ANOTHER METRIC'S. Suzano's cost of
+        # sales adds up by pulp and paper, and the shared split carried in a revenue of 111,661 m
+        # for pulp, added up over regions that contain one another, against 50,116 m in all
+        # (served until 2026-12-26).
+        unproven = {
+            key
+            for key, cands in by_bucket.items()
+            if cands[0].metric_code in _ADDS_UP
+            and (total := target_by_bucket.get(key)) is not None
+            and abs(_add_up(c.value for c in cands if mapped(c) == 1) - total) > _tolerance(total)
+        }
+
         for c in group:
             inherited = mapped(c)
             bucket_key = _key(c.metric_code, c.period_type, c.period_start, c.period_ending)
@@ -1224,7 +1243,7 @@ def segment_facts_from(
             )
             # A MARGINAL THAT EARNS NO PARTITION IS DROPPED, NOT STORED AT 0: it is ours, and
             # unplaced it duplicates the cells it was summed from.
-            if c in synthetic and partition_id == 0:
+            if c in synthetic and (partition_id == 0 or bucket_key in unproven):
                 continue
             # Its own bucket's target, or nothing: a borrowed target is how 3,021 false
             # disagreements arose.
@@ -1570,8 +1589,29 @@ def _one_kind(
     return placement
 
 
+#: How well some figures bear out their total (`_evidence`), and which of them make it up.
+_Judged = tuple[tuple[bool, int], frozenset[str]]
+
+
+@dataclass(frozen=True)
+class _Reading:
+    """One way to sum a grid to an axis: over which other axis, and over which of its members."""
+
+    over: str | None = None
+    members: frozenset[str] | None = None
+
+    def takes(self, over: str, member: str) -> bool:
+        return self.over in (None, over) and (self.members is None or member in self.members)
+
+
+#: Everything the filing states, whichever grid it stands in.
+_EVERYTHING = _Reading()
+
+
 def _marginals(
-    unique: Sequence[_Candidate], yields: Callable[[str], bool] = lambda rest: False
+    unique: Sequence[_Candidate],
+    yields: Callable[[str], bool] = lambda rest: False,
+    judged: Callable[[Sequence[_Candidate]], _Judged] = lambda cands: ((False, 0), frozenset()),
 ) -> list[_Candidate]:
     """A cross-tab summed both ways, as flat candidates the partition search must still accept.
 
@@ -1587,40 +1627,85 @@ def _marginals(
     is dropped by the caller. The QUALIFIER is kept: Chevron tags its grid with
     `ConsolidationItemsAxis = OperatingSegmentsMember`, whose total (231,370m) differs from the bare
     one (184,432m).
+
+    WHICH CELLS TO SUM IS THE FILING'S TO SAY, by what adds up to its total. A grid can hold its own
+    totals as rows: Suzano states pulp and paper for `total net sales`, for `abroad` and for each
+    region abroad, and pulp summed over every row was 111,661 m of a revenue of 50,116 m. And a
+    filing can cross one axis with two others, National Fuel Gas its products with its segments and
+    with its customers, so that every sum counted each product more than once. So each grid is
+    summed whole, over the rows that make up the total, and (where none of that is the total) row by
+    row; the sum that bears out the total best is taken, and the sum of everything where they are
+    level or none does.
     """
     # A CELL SUMS ONLY WITH CELLS OF ITS OWN KIND: plain with plain, yielding (a concentration
     # note's) with yielding. PTC states Emflaza's US revenue plainly inside `country:US` and its
     # concentration countries beside it; summed together, the US total no longer equalled the plain
     # cell it was built to place (the gate, 2026-12-21).
-    flat_seen = {
-        f"{c.axis}|{c.member_code}|{c.metric_code}|{c.period_type}|{c.period_ending}|"
-        f"{yields(c.rest)}"
-        for c in unique
-        if c.parent_member is None
-    }
-    rolled: dict[str, _Candidate] = {}
+    Bucket = tuple[str, str, str, str, bool]
 
-    def roll(c: _Candidate, axis: str, member_code: str) -> None:
-        flat_key = (
-            f"{axis}|{member_code}|{c.metric_code}|{c.period_type}|{c.period_ending}|"
-            f"{yields(c.rest)}"
-        )
-        if flat_key in flat_seen:
-            return
-        existing = rolled.get(flat_key)
-        if existing is not None:
-            existing.value += c.value
-            return
-        rolled[flat_key] = replace(
-            c, axis=axis, member_code=member_code, parent_axis=None, parent_member=None
-        )
+    def bucket(c: _Candidate, axis: str) -> Bucket:
+        return axis, c.metric_code, c.period_type, c.period_ending, yields(c.rest)
 
+    flat: dict[Bucket, list[_Candidate]] = {}
+    # What each axis is stated by: (the member, the other axis, its member, the cell).
+    crossed: dict[Bucket, list[tuple[str, str, str, _Candidate]]] = {}
     for c in unique:
-        if c.parent_member is None or c.parent_axis is None:
-            continue
-        roll(c, c.axis, c.member_code)
-        roll(c, c.parent_axis, c.parent_member)
-    return list(rolled.values())
+        if c.parent_member is None:
+            flat.setdefault(bucket(c, c.axis), []).append(c)
+        elif c.parent_axis is not None:
+            cell, parent = (c.axis, c.member_code), (c.parent_axis, c.parent_member)
+            for (axis, member), (over, other) in ((cell, parent), (parent, cell)):
+                crossed.setdefault(bucket(c, axis), []).append((member, over, other, c))
+
+    def summed(key: Bucket, reading: _Reading, *, by_other: bool = False) -> list[_Candidate]:
+        """The members of an axis by one reading, or the other axis's by the same cells."""
+        stated = {f.member_code for f in flat.get(key, [])} if not by_other else set()
+        out: dict[str, _Candidate] = {}
+        for member, over, other, c in crossed[key]:
+            name, axis = (other, over) if by_other else (member, key[0])
+            if name in stated or not reading.takes(over, other):
+                continue
+            if name in out:
+                out[name].value += c.value
+            else:
+                out[name] = replace(
+                    c, axis=axis, member_code=name, parent_axis=None, parent_member=None
+                )
+        return list(out.values())
+
+    def bears_out(key: Bucket, reading: _Reading) -> tuple[bool, int]:
+        ours = summed(key, reading)
+        return judged([*flat.get(key, []), *ours])[0] if ours else (False, 0)
+
+    def best(key: Bucket) -> _Reading:
+        grids = list(dict.fromkeys(over for _, over, _, _ in crossed[key]))
+        readings = [_EVERYTHING, *(_Reading(over) for over in grids if len(grids) > 1)]
+        for over in grids:
+            _, rows = judged(summed(key, _Reading(over), by_other=True))
+            if rows:
+                readings.append(_Reading(over, rows))
+        scores = {reading: bears_out(key, reading) for reading in dict.fromkeys(readings)}
+        if not any(exact for exact, _ in scores.values()):
+            # One row alone, where it bears out the total and not merely a part that comes near it.
+            for member, over in dict.fromkeys((other, o) for _, o, other, _ in crossed[key]):
+                row = _Reading(over, frozenset({member}))
+                if (score := bears_out(key, row))[0]:
+                    scores[row] = score
+        return max(scores, key=lambda reading: scores[reading])
+
+    chosen: dict[Bucket, _Reading] = {}
+    for key in crossed:
+        chosen[key] = best(key)
+    out: list[_Candidate] = []
+    for key, reading in chosen.items():
+        # A METRIC WITH NO TOTAL OF ITS OWN IS SUMMED AS THE REVENUE BESIDE IT IS, where its cells
+        # stand in the same rows.
+        if reading == _EVERYTHING and key[1] not in _ADDS_UP:
+            beside = chosen.get((key[0], "revenue", *key[2:]), _EVERYTHING)
+            if bears_out(key, reading) == (False, 0) and summed(key, beside):
+                reading = beside
+        out.extend(summed(key, reading))
+    return out
 
 
 def _target(
