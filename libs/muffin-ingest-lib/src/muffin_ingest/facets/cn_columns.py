@@ -2,17 +2,18 @@
 
 `cn_pdf` opens a table at a heading it knows and a header whose labels stand whole on one line. Of
 163 full reports of 2025 and 2026 read into nothing (2026-12-26), 32 print the mandated tables all
-the same: under a heading of their own (`按行业、业务及地区划分的营业收入` at 中兴通讯, `营业收入分行业
-情况` at 国泰海通), with a label broken over lines (`营业收` / `入` at 马钢, `营业` / `收入` at 复星医药),
-or in the filer's words (`主营业收入` at 湘电 and 中石化油服).
+the same:
+- under a heading of their own (`按行业、业务及地区划分的营业收入` at 中兴通讯);
+- with a label broken over lines (`营业收` / `入` at 马钢, `营业` / `收入` at 复星医药);
+- or in the filer's words (`主营业收入` at 湘电 and 中石化油服).
 
-So here a table is what its FIGURES are: the columns are where the figures under a header line up, a
-column's name is everything set over it read from the top, and the table is one of revenue when one
-column says so and another beside it is its cost or its share of the total. Nothing about the heading
-is needed but which way the table splits, and the groups inside it usually say that too.
+So here a table is what its FIGURES are: the columns are where the figures under a header line up,
+a column's name is everything set over it read from the top, and the table is one of revenue when
+one column says so and another beside it is its cost or its share of the total. Nothing about the
+heading is needed but which way the table splits, and the groups inside it usually say that too.
 
-READ LAST AND KEPT ONLY IF IT ADDS UP: `cn_pdf` tries this where its own forms place nothing, and only
-the figures that reconcile are kept (`facts_from_rows`).
+READ LAST AND KEPT ONLY IF IT ADDS UP: `cn_pdf` tries this where its own forms place nothing, and
+only the figures that reconcile are kept (`facts_from_rows`).
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ import re
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from itertools import pairwise
 
 from muffin_ingest.facets import cn_pdf as cp
 
@@ -45,7 +47,7 @@ _AXES = (
 )
 #: A group's own row: `分行业`, `一、按行业划分`, 沪士电子's `按PCB应用领域`.
 _GROUP = re.compile(
-    r"^(?:[一二三四五六七八九十\d]+[、.．])?(?:主营业务)?[按分]"
+    r"^(?:[一二三四五六七八九十\d]+[、.\uff0e])?(?:主营业务)?[按分]"
     r"(?P<by>[^,，。、]{0,6}(?:行业|产品|商品|业务|板块|领域|地区|区域|模式|渠道|客户))"
     r"(?:类别|类型|划分|分类|情况)?[:：]?$"
 )
@@ -54,10 +56,15 @@ _KEPT = re.compile(r"模式|渠道|客户")
 _WHOLE = re.compile(r"^(主营业务|营业)?总?收入(合计|总计)?$|^合计$|^总计$")
 #: A note's mark at the end of a name.
 _NOTED = re.compile(r"[（(]注\d*[)）]?$")
+#: What follows a table: a note on it (中国石化's `注：毛利率=`), or the next section's heading
+#: (复星医药's `（一）报告期内本集团主要经营进展`).
+_AFTER = re.compile(r"^注\d*[:：.、]|^[（(][一二三四五六七八九十]+[)）]")
 #: Part of a row, whatever it stands over: 湘电 sets `减少 3.31 个` over `百分点`.
 _CHANGE = re.compile(r"(增加|减少|上升|下降|增长)[-\d]|百分点")
 #: A title, never part of a column's name.
-_TITLE = re.compile(r"情况|构成|划分|分析|单位|币种|适用|附注|^[（(]?[\d一二三四五六七八九十]+[)）、.．]")
+_TITLE = re.compile(
+    r"情况|构成|划分|分析|单位|币种|适用|附注|^[（(]?[\d一二三四五六七八九十]+[)）、.\uff0e]"
+)
 #: The end of a sentence that introduces a table, and what else such a table may list.
 _SENTENCE = re.compile(r"如下|所示|情况[:：]?$")
 _OF_ANOTHER = re.compile(r"成本|费用|支出|贷款|存款|资产|负债|利润")
@@ -65,11 +72,13 @@ _COLUMN_WORDS = re.compile(r"金额|成本|毛利|比重|增减|^营业收入$")
 _BY = re.compile(r"[分按](行业|产品|业务|板块|地区|区域)")
 _NAMES = re.compile(r"^(项目|分类标准|业务类别|类别|分类)$")
 
-_FIGURE = re.compile(r"^[-(（]?\d{1,3}(?:,\d{3})*(?:\.\d+)?[)）]?%?$|^[-(（]?\d+(?:\.\d+)?[)）]?%?$")
+_FIGURE = re.compile(
+    r"^[-(（]?\d{1,3}(?:,\d{3})*(?:\.\d+)?[)）]?%?$|^[-(（]?\d+(?:\.\d+)?[)）]?%?$"
+)
 #: An amount to the fen, and one cut off at a line's end.
 _TO_THE_FEN = re.compile(r"^[-(]?\d{1,3}(?:,\d{3})+\.\d\d\)?$")
-_CUT = re.compile(r"^[-(]?\d{1,3}(?:,\d{1,3})*[,.]?\d?$")
-_EMPTY = re.compile(r"^[-－—–]+$|^不适用$|^/$")
+_CUT = re.compile(r"^[-(]?\d{1,3}(?:,\d{1,3})+[,.]?\d?$|^[-(]?\d{1,3},$")
+_EMPTY = re.compile(r"^[-－—\u2013]+$|^不适用$|^/$")
 _ONLY_YEAR = re.compile(r"^(19|20)\d\d$")
 #: How far above its first row a header can start, and how far apart its lines are.
 _HEADER_HEIGHT = 120.0
@@ -134,7 +143,7 @@ def _unwrapped(lines: Sequence[list[_Cell]]) -> list[list[_Cell]]:
     out = [list(line) for line in lines]
     for n, line in enumerate(out):
         for k, cell in enumerate(line):
-            if not _CUT.match(cell.s) or _TO_THE_FEN.match(cell.s):
+            if not _CUT.match(cell.s):
                 continue
             for below in out[n + 1 : n + 3]:
                 rest = next(
@@ -143,7 +152,9 @@ def _unwrapped(lines: Sequence[list[_Cell]]) -> list[list[_Cell]]:
                     None,
                 )  # fmt: skip
                 if rest is not None:
-                    line[k] = _Cell(cell.s + rest.s, min(cell.x, rest.x), max(cell.end, rest.end), cell.y)
+                    line[k] = _Cell(
+                        cell.s + rest.s, min(cell.x, rest.x), max(cell.end, rest.end), cell.y
+                    )
                     below.remove(rest)
                     break
     return [line for line in out if line]
@@ -211,7 +222,9 @@ def _axis_of(text: str) -> str | None:
     return min(found)[1] if found else None
 
 
-def _header_at(lines: Sequence[list[_Cell]], first_row: int, scale: int | None, year: int) -> _Header | None:
+def _header_at(
+    lines: Sequence[list[_Cell]], first_row: int, scale: int | None, year: int
+) -> _Header | None:
     """The header over the row at `first_row`, or None where the lines above it are none."""
     rows = []
     for line in lines[first_row : first_row + 4 * _SAMPLE]:
@@ -233,7 +246,7 @@ def _header_at(lines: Sequence[list[_Cell]], first_row: int, scale: int | None, 
             break
         block.append(n)
     # Halfway between two columns' figures; and halfway from the first to the longest name.
-    bounds = [(a[1] + b[0]) / 2 for a, b in zip(spans, spans[1:], strict=False)]
+    bounds = [(a[1] + b[0]) / 2 for a, b in pairwise(spans)]
     left = spans[0][0]
     names = [c.end for ln in lines[first_row : first_row + _SAMPLE] for c in ln
              if not _is_figure(c) and c.end <= left + 2]  # fmt: skip
@@ -263,14 +276,15 @@ def _header_at(lines: Sequence[list[_Cell]], first_row: int, scale: int | None, 
         if not (_TITLE.search(_text(lines[n])) and not _COLUMN_WORDS.search(_text(lines[n])))
         and not _spanning(lines[n], spans)
     ]  # fmt: skip
-    # The fewest lines that say what the columns are, nearest the rows first: above them stand a title
-    # and the end of the table before, 广深铁路's `业务` over `分地区`.
+    # The fewest lines that say what the columns are, nearest the rows first: above them stand a
+    # title and the end of the table before, 广深铁路's `业务` over `分地区`.
     whole_name, whole = columns_of(labels)
     # The sentence that introduces the table, the nearest first.
     said = next((t for n in block if len(t := _text(lines[n])) >= 8 and _SENTENCE.search(t)), "")
     opens = "".join(c.s for c in lines[first_row] if c.centre < names_end)
     of_revenue = ("收入" in said and not _OF_ANOTHER.search(said)) or (
-        "收入" in opens and _WHOLE.match(opens) is not None  # 国盛金控's `总收入合计`, over its lines
+        "收入" in opens
+        and _WHOLE.match(opens) is not None  # 国盛金控's `总收入合计`, over its lines
     )
     for count in range(1, len(labels) + 1):
         used = labels[:count]
@@ -281,8 +295,12 @@ def _header_at(lines: Sequence[list[_Cell]], first_row: int, scale: int | None, 
         revenue, cost, expenditure = found
         titles = [_text(lines[n]) for n in block if n not in labels]
         bracketed = "".join(re.findall(r"[（(].*?[)）]|人民币.*?元", whole[revenue]))
-        unit = _UNIT.search(bracketed) or cp._UNIT.search(whole_name) or next(
-            (u for t in titles if "单位" in t and (u := _UNIT.search(t.split("单位")[1]))), None
+        unit = (
+            _UNIT.search(bracketed)
+            or cp._UNIT.search(whole_name)
+            or next(
+                (u for t in titles if "单位" in t and (u := _UNIT.search(t.split("单位")[1]))), None
+            )
         )
         stated = cp._SCALE[unit.group(1)] if unit else scale
         amounts = [c.s for r in rows for c in r if _within(c, spans[revenue])]
@@ -311,7 +329,9 @@ def _header_at(lines: Sequence[list[_Cell]], first_row: int, scale: int | None, 
 def _heads(line: Sequence[_Cell]) -> bool:
     """A name column's label, or a group's row: never part of the first row's name."""
     text = _text(line)
-    return bool(_GROUP.match(text) or _NAMES.match(text) or re.match(r"^[分按]|^项目|^产品$|^地区", text))
+    return bool(
+        _GROUP.match(text) or _NAMES.match(text) or re.match(r"^[分按]|^项目|^产品$|^地区", text)
+    )
 
 
 def _spanning(line: Sequence[_Cell], spans: Sequence[tuple[float, float]]) -> bool:
@@ -337,8 +357,8 @@ def _roles(
         return None
     cost = next((k for k, c in enumerate(plain) if k > revenue and _COST.match(c)), None)
     shares = [c for c in plain[revenue + 1 :] if _SHARE.match(c)]
-    # `金额` and `占比` alone head anything: 中信银行's loans by region stand under them, and 昊海生科's
-    # product lines under a sentence naming their revenue.
+    # `金额` and `占比` alone head anything: 中信银行's loans by region stand under them, and
+    # 昊海生科's product lines under a sentence naming their revenue.
     named = plain[revenue] != "金额" or of_revenue or any("收入" in c for c in shares)
     if cost is None and not (shares and named):
         return None
@@ -350,9 +370,9 @@ def tables_of(
 ) -> list[list[cp.CnSegmentRow]]:
     """The rows of the page's revenue tables, those with the revenue's shares and those with its
     costs apart: a Shenzhen report states the whole revenue in the first, and in the second only
-    the lines of over 10% of it, or the main business. `scale` is the unit in force above the page, None
-    where none is stated: a table of whole figures is then not read, since thousands taken for yuan
-    are a thousand times too small."""
+    the lines of over 10% of it, or the main business. `scale` is the unit in force above the page,
+    None where none is stated: a table of whole figures is then not read, since thousands taken for
+    yuan are a thousand times too small."""
     lines = _cells(items)
     shares: list[cp.CnSegmentRow] = []
     costs: list[cp.CnSegmentRow] = []
@@ -412,6 +432,8 @@ def _read_table(
         text = _text(line)
         figures = [c for c in line if _is_figure(c) and c.centre > header.names_end]
         label = "".join(c.s for c in line if c.centre < header.names_end and not _is_figure(c))
+        if _AFTER.match(text):
+            break
         if not figures:
             group = _GROUP.match(text)
             if group is not None:
@@ -419,12 +441,16 @@ def _read_table(
                 axis, kept = _group_axis(group)
                 k += 1
                 continue
-            following = next((n for n in range(k, min(k + 9, len(lines))) if _is_data(lines[n])), None)
+            following = next(
+                (n for n in range(k, min(k + 9, len(lines))) if _is_data(lines[n])), None
+            )
             if following is not None and following > k and re.search(r"收入|金额", text):
                 again = _header_at(lines, following, scale, year)
                 if again is not None and again.first <= k:
                     break
-            crosses = any(re.search(r"[㐀-鿿]", c.s) and c.x < header.names_end < c.end - 12 for c in line)
+            crosses = any(
+                re.search(r"[㐀-鿿]", c.s) and c.x < header.names_end < c.end - 12 for c in line
+            )
             if cp._TABLE_ENDS.search(text) or crosses or cp._UNIT.search(text):
                 break
         if label and not cp._PAGE_NUMBER.match(label):
@@ -494,6 +520,14 @@ def _named(
         if _WHOLE.match(n) and not kept
     ]
     named = named[len(whole) :]
+    # A last row that adds up every one above it is their total, whatever else its cell holds. Taken
+    # for a line, it makes the split twice the revenue, and that adds up to itself.
+    if len(named) > 2:
+        *members, (last, total) = named
+        if abs(sum(r.revenue for _, r in members) - total.revenue) <= 0.01 * header.scale * len(
+            named
+        ):
+            named[-1] = (last if cp._TOTAL.search(last) else "合计", total)
     if not rows[0].axis:
         if header.cost is not None or len(named) < 2:
             return whole

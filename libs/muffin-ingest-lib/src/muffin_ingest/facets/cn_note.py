@@ -377,8 +377,8 @@ _LEADING = re.compile(
 
 
 def _leading_year_items(line: Sequence[Item]) -> list[Item]:
-    """The items of a year at the start of a header line (`2024` `年度`), or of its last day, with at
-    least two more items after them: the year, not the line, when the line is a header."""
+    """The items of a year at the start of a header line (`2024` `年度`), or of its last day, with
+    at least two more items after them: the year, not the line, when the line is a header."""
     out: list[Item] = []
     text = ""
     for item in line:
@@ -866,7 +866,10 @@ _NOTES_WIDE = re.compile(r"除(?:特别|另有|非另有)?(?:注明|说明|指�
 
 #: The first note, right after a unit set over the notes: 长沙银行's `单位：人民币千元`, then
 #: `一、本行基本情况`.
-_NOTES_BEGIN = re.compile(r"元[)）]?[一1][、.．](?:公司|本行|本集团|集团|本公司)?(?:的)?基本情况")
+_NOTES_BEGIN = re.compile(
+    r"元[)）]?[一1][、.\uff0e]"
+    r"(?:公司|本行|本集团|集团|本公司)?(?:的)?基本情况"
+)
 
 
 def notes_wide(text: str, at: int) -> bool:

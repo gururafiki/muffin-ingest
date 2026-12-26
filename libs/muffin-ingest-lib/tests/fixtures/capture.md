@@ -252,6 +252,20 @@ mounted, run `cn_note.candidate_pages` over the document's page texts and dump
 `cn_pdf.page_items(document, i)` for each page it returns. The candidate rule has since widened
 (the pages after a note heading, 2026-11-27), so a re-capture holds more pages than these files.
 
+Four more on 2026-12-26, small banks whose notes had read into nothing: `jiangyin_2025` (1225234326,
+pages 156-158), `zijin_2025` (1225169508, 170-172), `ruifeng_2024` (1222926532, 230-232) and
+`zhangjiagang_2024` (1222945518, 194-196).
+
+## `cninfo_columns/*.json` — revenue tables no form knew, captured 2026-12-26
+
+Ten full reports the China reader had read into nothing, for `cn_columns`. Each file is the text items
+and the drawn rules of the table's page and the next one, as `cn_pdf.page_items` and `page_rules` return
+them. `accession: first page (counted from 0)`:
+`zte_2025` 1225000301: 24; `maanshan_2025` 1225032595: 11; `fosun_2024` 1222896994: 18;
+`air_china_cargo_2025` 1225091199: 18; `united_imaging_2025` 1225233728: 95;
+`haohai_2024` 1223327411: 7; `guosheng_2024` 1223190472: 18; `citic_loans_2024` 1223416018: 45 (loans by
+region, which must NOT be read as revenue); `wus_2025` 1225027832: 19; `sinopec_2024` 1222873281: 29.
+
 ## `esef/*` — ESEF annual reports from filings.xbrl.org, captured 2026-11-28
 
 Nine annual financial reports, each the newest one the index listed for its LEI, and every filer's

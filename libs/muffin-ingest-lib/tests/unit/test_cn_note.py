@@ -729,3 +729,61 @@ def test_different_years_one_under_each_column_name_no_year() -> None:
     page = _one_year_per_column(("2025", "2025", "2024", "2025"))
     result = cn_note.read_page_lines([(0, page)], FY, rules.vocabulary())
     assert result.facts == []
+
+
+# ── Four small banks, whose notes read into nothing until 2026-12-26 ───────────────────────────
+
+#: name, year end, and the year's revenue by segment in millions, off the page.
+BANKS: list[tuple[str, str, dict[str, int]]] = [
+    # The last day of the year on the header's own line: `截至2025年12月31日 公司业务 个人业务 …`.
+    ("jiangyin_2025", "2025-12-31",
+     {"公司业务": 1_611, "个人业务": 1_508, "资金业务": 974, "其他": 33}),
+    ("zijin_2025", "2025-12-31",
+     {"公司业务": 2_226, "个人业务": 1_333, "资金业务": 534, "其他": 25}),
+    # `2024 年/2024 年 12 月 31 日`: a year and its last day.
+    ("ruifeng_2024", "2024-12-31",
+     {"公司业务": 1_728, "个人业务": 1_728, "资金业务": 799, "其他业务": 130}),
+    # A name set around its figures: `手续费及佣金`, the figures, `净收入`.
+    ("zhangjiagang_2024", "2024-12-31",
+     {"公司银行业务": 1_762, "个人银行业务": 1_495, "资金业务": 1_269, "其他业务": 185}),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(("name", "year_end", "revenue"), BANKS, ids=[b[0] for b in BANKS])
+def test_a_small_bank_s_note_is_read(name: str, year_end: str, revenue: dict[str, int]) -> None:
+    found = cn_note.read_page_lines(
+        pages_of(name), year_end, rules.vocabulary(), default_scale=1000.0
+    )
+    assert split(found, "revenue", year_end) == revenue
+
+
+def test_a_header_s_day_heads_a_balance_sheet_unless_its_rows_are_income() -> None:
+    """`2025年12月31日` beside the segments heads their assets as often as their income."""
+    x = 60.0
+
+    def line(y: float, *cells: tuple[str, float]) -> list[cn_note.Item]:
+        return [cn_note.Item(s, at, y, at + 8.0 * len(s)) for s, at in cells]
+
+    def note(*rows: tuple[str, str, str, str]) -> cn_note.NoteResult:
+        header = line(
+            700, ("2025年12月31日", x), ("公司业务", 200), ("个人业务", 300), ("合计", 400)
+        )
+        lines = [line(720, ("分部信息", x)), header]
+        for n, (label, *cells) in enumerate(rows):
+            at = zip(cells, (200, 300, 400), strict=True)
+            lines.append(line(680 - 14 * n, (label, x), *((c, a) for c, a in at)))
+        pages = [(1, lines)]
+        return cn_note.read_page_lines(pages, FY, rules.vocabulary(), default_scale=1e6)
+
+    income = note(("营业收入", "60", "40", "100"), ("利润总额", "30", "10", "40"))
+    assert split(income, "revenue", FY) == {"公司业务": 60, "个人业务": 40}
+    assets = note(("资产总额", "600", "400", "1,000"), ("负债总额", "500", "300", "800"))
+    assert assets.facts == []
+
+
+def test_a_unit_over_the_first_note_is_every_note_s() -> None:
+    """长沙银行 sets `单位：人民币千元` right over `一、本行基本情况`, and nowhere else."""
+    text = "财务报表附注单位：人民币千元一、本行基本情况长沙银行股份有限公司"
+    assert cn_note.notes_wide(text, text.index("人民币"))
+    table = "单位：人民币千元项目本年上年"
+    assert not cn_note.notes_wide(table, table.index("人民币"))

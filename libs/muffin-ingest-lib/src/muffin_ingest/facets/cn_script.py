@@ -1,15 +1,16 @@
 """Traditional Chinese read as simplified: a company listed in Hong Kong too may file its mainland
 report in either, one year in each.
 
-建设银行's FY2024 report, 中国银行's and 福莱特's are set in traditional characters, and no heading, label or
-place the China reader knows is: they were read into nothing. A member's name must be one name whichever
-script a year's report was set in (`零售銀行` is `零售银行`), so the text is turned as it is read.
+Three were read into nothing for it: 建设银行's FY2024 report, 中国银行's and 福莱特's are set in
+traditional characters, and the China reader knows no heading, label or place so written. A
+member's name must also be one name whichever script a year's report was set in (`零售銀行` is
+`零售银行`), so the text is turned as it is read.
 
-ONLY A REPORT SET IN TRADITIONAL CHARACTERS IS TURNED. A simplified one keeps the few it holds: `乾照光电`
-is a company's name, and `干照光电` is nobody's.
+ONLY A REPORT SET IN TRADITIONAL CHARACTERS IS TURNED. A simplified one keeps the few it holds:
+`乾照光电` is a company's name, and `干照光电` is nobody's.
 
-The table is the operating system's own (ICU's `Hant-Hans`), every character of the main block that it turns
-into another, one for one.
+The table is the operating system's own (ICU's `Hant-Hans`), every character of the main block that
+it turns into another, one for one.
 """
 
 from __future__ import annotations
@@ -154,8 +155,8 @@ _SIMPLIFIED = (
 )
 _TURN = str.maketrans(_TRADITIONAL, _SIMPLIFIED)
 _ONLY_TRADITIONAL = frozenset(_TRADITIONAL)
-#: The share of a report's characters that no simplified text holds. Of 239 reports read on 2026-12-26 the
-#: traditional ones hold 25% to 37% in their first ten pages, and no simplified one 0.7%.
+#: The share of a report's characters that no simplified text holds. Of 239 reports read on
+#: 2026-12-26 the traditional ones hold 25% to 37% in their first ten pages, no simplified one 0.7%.
 _SHARE = 0.08
 
 

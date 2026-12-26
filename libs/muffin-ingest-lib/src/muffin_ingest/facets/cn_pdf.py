@@ -435,10 +435,10 @@ def _header_axis(
     return None
 
 
-#: How far the page scan goes. The mandated table is in 管理层讨论与分析; measured on page 13, 23
-#: and (Canadian Solar's 327-page report) 68; and on pages 95 and 96 of 迈瑞医疗's and 联影医疗's, set
-#: like a Hong Kong report (FY2025). A bound is still right: its cost falls on every report with no
-#: table.
+#: How far the page scan goes. The mandated table is in 管理层讨论与分析: measured on pages 13, 23
+#: and 68 (Canadian Solar's 327-page report), and on 95 and 96 of two FY2025 reports set like a
+#: Hong Kong one (迈瑞医疗, 联影医疗). A bound is still right: its cost falls on every report with
+#: no table.
 SCAN_PAGES = 120
 
 _CJK = re.compile(r"[㐀-鿿豈-﫿]")
@@ -1860,9 +1860,7 @@ def reporting_period_from(text: str) -> str | None:
 #: `二零一四年年度報告` (交通銀行), `2025年年报` (601598). `2024年半年度报告` is no annual title.
 _CN_NUMERALS = "〇○零一二三四五六七八九"
 _TITLE_YEAR = re.compile(rf"(\d{{4,}}|[{_CN_NUMERALS}]{{4}})年年?度?[报報]")
-_YEAR_END = re.compile(
-    rf"(\d{{4,}}|[{_CN_NUMERALS}]{{4}})年(?:12|十二)月(?:31|三十一)日"
-)
+_YEAR_END = re.compile(rf"(\d{{4,}}|[{_CN_NUMERALS}]{{4}})年(?:12|十二)月(?:31|三十一)日")
 #: Pages read to tell which script a report is set in (`cn_script`).
 _SCRIPT_PAGES = 10
 #: Pages read for the year where the title does not settle it, and how many open pages may state
