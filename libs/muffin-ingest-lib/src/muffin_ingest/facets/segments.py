@@ -1910,18 +1910,36 @@ def _marginals(
         # total: of Chemed's three kinds of care and their total, some mixture always does.
         return max(scores, key=lambda r: (scores[r][0] and r not in near, r.leaves, scores[r][1]))
 
-    def mixed_by_chance(key: Bucket, ours: Sequence[_Candidate]) -> bool:
-        """Whether some of our sums stand in for a line the filing states, where its own lines are
-        the whole split. Teva FY2025 states products, distribution, licences and other, 17,257 m,
-        its revenue; and Ajovy, respiratory and Copaxone, summed over some of its segments, happen
-        to come to its licences (678 m). All of them together would be a finer split."""
+    def mixed_by_chance(key: Bucket, ours: Sequence[_Candidate], reading: _Reading) -> bool:
+        """Whether some of our sums stand in for a line the filing states without being its parts,
+        where its own lines are the whole split. Teva FY2025 states products, distribution, licences
+        and other, 17,257 m, its revenue; and Ajovy, respiratory and Copaxone in Europe happen to
+        come to its licences, 678 m.
+
+        WHAT THE SAME ROW STATES AND IS LEFT OUT SAYS SO, where it is more than the line replaced:
+        Teva's generics in Europe, 4,044 m. H&R Block's nine services stand in for `Service`, and
+        what is left out of their row is less than it; Trinity's three kinds of leasing for
+        `Railcar leasing and services`, and its railcars are in another row."""
         own = [c for c in flat.get(key, []) if c.value]
         (complete, _), members = judged(own) if len(own) > 1 else ((False, 0), frozenset())
         if not complete or any(c.member_code not in members for c in own):
             return False
         _, mixture = judged([*flat[key], *ours])
-        return any(c.member_code in mixture for c in ours) and not all(
-            c.member_code in mixture for c in ours if c.value
+        rows: dict[str, set[tuple[str, str]]] = {}
+        for member, over, other, c in crossed[key]:
+            if c.value and reading.takes(over, other):
+                rows.setdefault(member, set()).add((over, other))
+        used: set[tuple[str, str]] = set()
+        used = used.union(
+            *(rows.get(c.member_code, used) for c in ours if c.member_code in mixture)
+        )
+        whole = _add_up(c.value for c in own)
+        replaced = _add_up(c.value for c in own if c.member_code not in mixture)
+        return any(
+            replaced + _tolerance(whole) < c.value < whole - _tolerance(whole)
+            and not used.isdisjoint(rows.get(c.member_code, ()))
+            for c in ours
+            if c.member_code not in mixture
         )
 
     chosen: dict[Bucket, _Reading] = {}
@@ -1936,7 +1954,7 @@ def _marginals(
             if bears_out(key, reading) == (False, 0) and summed(key, beside):
                 reading = beside
         ours = summed(key, reading)
-        if not mixed_by_chance(key, ours):
+        if not mixed_by_chance(key, ours, reading):
             out.extend(ours)
     return out
 

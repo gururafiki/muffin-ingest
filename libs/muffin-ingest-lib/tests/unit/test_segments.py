@@ -1391,15 +1391,16 @@ def test_no_sum_of_ours_stands_beside_a_line_that_is_the_whole() -> None:
     assert served_split(out, BIZ) == {"x:Packaging": 19795, "x:Logistics": 48}
 
 
-def test_some_of_our_sums_never_stand_in_for_a_line_the_filing_states() -> None:
-    """Teva FY2025 states its revenue in four lines, and three of its medicines, summed over some of
-    its segments, happen to come to its licences."""
+def test_our_sums_never_stand_in_for_a_line_they_are_no_part_of() -> None:
+    """Teva FY2025 states its revenue in four lines, and three of its medicines in Europe happen to
+    come to its licences."""
     stated = {"x:Product": 14605, "x:Distribution": 1551, "x:License": 678, "x:Other": 423}
     medicines = {
-        "x:Generics": {"x:US": 3900, "x:Europe": 4100},
-        "x:Ajovy": {"x:US": 270},
+        "x:Generics": {"x:Europe": 4044, "x:US": 3657},
+        "x:Ajovy": {"x:Europe": 270, "x:US": 295},
         "x:Respiratory": {"x:Europe": 227},
-        "x:Copaxone": {"x:US": 181},
+        "x:Copaxone": {"x:Europe": 181, "x:US": 255},
+        "x:Austedo": {"x:US": 2217},
     }
     facts = [
         fact(REV, 17257, **YEAR),
@@ -1408,13 +1409,23 @@ def test_some_of_our_sums_never_stand_in_for_a_line_the_filing_states() -> None:
     ]
     out = segment_facts_from(instance(facts), AXES, CONCEPTS)
     assert served_split(out, PROD) == stated
-    # Where all of them come to one of its lines, they are that line in detail.
-    medicines["x:Generics"] = {"x:US": 6000, "x:Europe": 7927}
-    facts[-5:] = crossed(REV, PROD, BIZ, medicines)
+
+
+def test_a_line_s_parts_stand_in_for_it_beside_another_row_s() -> None:
+    """Trinity FY2025 states manufacturing (952 m) and railcar leasing and services (1,205 m), and
+    what the leasing segment's revenue is made of. The other segment's railcars, 1,303 m, are more
+    than the leasing line and say nothing about its parts. H&R Block's row holds a line of its own
+    beside them, less than the line they stand in for."""
+    stated = {"x:Manufacturing": 9521, "x:Leasing and services": 12048}
+    parts = {"x:Leasing": 9191, "x:Maintenance": 2466, "x:Digital": 391}
+    facts = [
+        fact(REV, 21569, **YEAR),
+        *(fact(REV, value, {PROD: line}, **YEAR) for line, value in stated.items()),
+        *crossed(REV, PROD, BIZ, {line: {"x:Leasing": value} for line, value in parts.items()}),
+        *crossed(REV, PROD, BIZ, {"x:Railcars": {"x:Rail": 13025}, "x:Fees": {"x:Leasing": 3000}}),
+    ]
     out = segment_facts_from(instance(facts), AXES, CONCEPTS)
-    detail = {"x:Generics": 13927, "x:Ajovy": 270, "x:Respiratory": 227, "x:Copaxone": 181}
-    others = {line: value for line, value in stated.items() if line != "x:Product"}
-    assert served_split(out, PROD) == {**others, **detail}
+    assert served_split(out, PROD) == {"x:Manufacturing": 9521, **parts}
 
 
 def test_a_line_that_comes_to_nothing_bears_no_split_out() -> None:
