@@ -4,12 +4,14 @@ which, what raw holds, and what retention may drop. Over a captured answer where
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from muffin_ingest.facets import cn_pdf
 from muffin_ingest.facets import cninfo as cn
 from muffin_ingest.facets.segments import SegmentFact
 from muffin_ingest.providers import cninfo
@@ -329,6 +331,64 @@ def test_a_revenue_dated_within_ten_days_of_the_period_end_is_that_year() -> Non
     facts = [_fact("cninfo:分行业", "cninfo:军工电子", 122_294.31)]
     _, rescaled = cn.rescale_misstated_units(facts, {date(2025, 12, 28): 1_222_943_100.0})
     assert rescaled == {("cninfo:分行业", "2025-12-31"): 10_000}
+
+
+@pytest.mark.parametrize(("stored", "scale"), [(1e4, 0.0001), (1e3, 0.001)])
+def test_a_split_stored_too_large_is_divided(stored: float, scale: float) -> None:
+    """华能国际 FY2004: figures in yuan under `单位：万元`, stored as 191 trillion."""
+    revenue = {date(2004, 12, 31): 19_146_889_036.73}
+    facts = [_fact("cninfo:分行业", "cninfo:电力", 19_100_000_000.0 * stored, ending="2004-12-31")]
+    out, rescaled = cn.rescale_misstated_units(facts, revenue)
+    assert rescaled == {("cninfo:分行业", "2004-12-31"): scale}
+    assert out[0].value == 19_100_000_000.0
+
+
+def test_a_line_and_its_parts_are_not_added_up_to_judge_the_unit() -> None:
+    """新宙邦 FY2010, in 万元 with no unit read: one industry, and the two it is made of."""
+    facts = [
+        _fact("cninfo:分行业", "cninfo:化工行业", 47_735.14, partition=2),
+        _fact("cninfo:分行业", "cninfo:电容器化学品", 33_340.30),
+        _fact("cninfo:分行业", "cninfo:锂离子电池化学品", 14_394.84),
+    ]
+    out, rescaled = cn.rescale_misstated_units(facts, {date(2025, 12, 31): 477_351_403.46})
+    assert rescaled == {("cninfo:分行业", "2025-12-31"): 10_000}
+    assert [f.value for f in out] == [477_351_400.0, 333_403_000.0, 143_948_400.0]
+
+
+def test_a_stray_line_is_kept_and_is_no_split() -> None:
+    """科泰电源 FY2010: `海外 5,420,000` alone was served as all of its revenue by region."""
+    revenue = {date(2025, 12, 31): 295_361_905.58}
+
+    def held(value: float, total: float | None = None, axis: str = "cninfo:分地区") -> SegmentFact:
+        return replace(_fact(axis, "cninfo:海外", value), reconciled_to=total or value)
+
+    stray, whole = held(5_420_000.0), held(295_000_000.0, axis="cninfo:分产品")
+    out, count = cn.without_stray_lines([stray, whole], revenue)
+    assert count == 1
+    assert [(f.value, f.partition_id) for f in out] == [(5_420_000.0, 0), (295_000_000.0, 1)]
+    # A fifth of the revenue may be all that the report breaks down.
+    assert cn.without_stray_lines([held(60_000_000.0)], revenue)[1] == 0
+    # A total the report prints vouches for the list, and no revenue is no evidence.
+    assert cn.without_stray_lines([held(5_420_000.0, 295_361_905.58)], revenue)[1] == 0
+    assert cn.without_stray_lines([stray], {})[1] == 0
+    # A sound split keeps its place beside a stray one on the same axis.
+    other = replace(stray, partition_id=2)
+    kept, count = cn.without_stray_lines([held(295_000_000.0), other], revenue)
+    assert count == 1 and [f.partition_id for f in kept] == [1, 0]
+
+
+def test_the_report_s_own_revenue_is_used_only_where_none_is_stored() -> None:
+    """No provider states a Chinese company's revenue before 2019; each report does."""
+    report = cn_pdf.CnParseResult([], 9, "2009-12-31", revenue_stated=776_010_120.65)
+    assert cn.revenue_or_stated({}, report) == {date(2009, 12, 31): 776_010_120.65}
+    near = {date(2009, 12, 28): 5.0}  # the same year, a few days off
+    assert cn.revenue_or_stated(near, report) == near
+    other = {date(2008, 12, 31): 5.0}
+    assert cn.revenue_or_stated(other, report) == {
+        date(2008, 12, 31): 5.0, date(2009, 12, 31): 776_010_120.65,
+    }  # fmt: skip
+    silent = cn_pdf.CnParseResult([], 9, "2009-12-31")
+    assert cn.revenue_or_stated(other, silent) == other
 
 
 def test_the_hong_kong_list_maps_an_h_share_onto_its_a_share_s_org_id() -> None:

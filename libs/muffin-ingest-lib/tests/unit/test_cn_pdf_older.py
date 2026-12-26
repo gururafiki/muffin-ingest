@@ -6,10 +6,14 @@ read none of these tables, which is why `older` exists; it runs only when they g
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 import pytest
 
 from muffin_ingest.facets import cn_pdf
 from muffin_ingest.facets.cn_pdf import TextItem
+
+from .test_cn_pdf import _blank_pages
 
 #: 大同煤业 (601001) FY2010, page 20: one table for industry and product, its `分行业` and `分产品`
 #: rows above each group, a note that it lists only the lines at or above 10%, and the region table
@@ -925,3 +929,57 @@ def test_an_older_table_headed_composition_with_a_split_label_reads_every_axis()
         ("cninfo:分地区", "四川省内", 789069500.0, None),
         ("cninfo:分地区", "四川省外", 307380600.0, None),
     ]
+
+
+@pytest.mark.parametrize(
+    ("said", "yuan"),
+    [
+        # The key figures, to the fen: 鲁阳股份 FY2009. Its table below says `单元：万元`.
+        ("营业收入 776,010,120.65 809,874,197.66 -4.18%", 776_010_120.65),
+        ("营业总收入（元） 1,254,570,131.23", 1_254_570_131.23),
+        ("营业收入（千元） 12,021,195 9,621,510", 12_021_195_000.0),
+        # A sentence with its unit: 重庆钢铁 FY2008, 招商轮船 FY2009.
+        ("本公司实现主营业务收入人民币 16,482,183 千元，比上年增加 37.11%", 16_482_183_000.0),
+        ("报告期内公司实现营业收入 18.64 亿元，比上年同期减少 41.94%", 1_864_000_000.0),
+        # Ten thousands without saying so: no evidence.
+        ("营业收入 125,457.01 115,184.33", None),
+        ("营业收入 12,545,701 11,518,433", None),
+        # A hope is not a revenue; the year's own comes after it.
+        ("力争实现营业收入 500.00 亿元。全年营业收入 77,601.01 万元", 776_010_100.0),
+        ("营业收入比上年增减 12.50%", None),
+        # Another's: the industry's, or a subsidiary's.
+        ("全国规模以上工业企业实现主营业务收入 65.00 亿元", None),
+        ("子公司万国纸业实现营业收入 12,498.03 万元", None),
+    ],
+)
+def test_the_revenue_a_report_states_says_what_it_is_in(said: str, yuan: float | None) -> None:
+    found = cn_pdf.stated_revenue(["第一节 重要提示", said, "营业收入 999,999,999.99"][:2])
+    assert found == (None if yuan is None else pytest.approx(yuan))
+
+
+def test_the_first_page_that_states_it_is_believed() -> None:
+    assert cn_pdf.stated_revenue(["营业收入 20,000,000.00", "营业收入 30,000,000.00"]) == 2e7
+
+
+def test_what_was_read_comes_with_the_revenue_the_report_states(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """And a report nothing was read from is not searched for one."""
+    asked: list[int] = []
+
+    def stated(texts: Iterable[str]) -> float:
+        asked.append(len(list(texts)))
+        return 5e8
+
+    monkeypatch.setattr(cn_pdf, "stated_revenue", stated)
+    table = [
+        TextItem("单位：元", 400, 740, 440), TextItem("主营业务分行业情况", 263.4, 720, 350),
+        TextItem("分行业", 111.1, 700, 140), TextItem("营业收入", 180.1, 700, 220),
+        TextItem("营业成本", 257.7, 700, 300), TextItem("医药制造业", 89.9, 680, 140),
+        TextItem("418,000,000.20", 180.0, 680, 245.0),
+    ]  # fmt: skip
+    cover = [TextItem("某某股份有限公司 2012 年年度报告", 100, 700, 400)]
+    read = cn_pdf.segment_facts_from_pdf(_blank_pages(2), items_of=lambda _d, i: [cover, table][i])
+    assert (len(read.facts), read.revenue_stated, asked) == (1, 5e8, [2])
+    nothing = cn_pdf.segment_facts_from_pdf(_blank_pages(2), items_of=lambda _d, _i: cover)
+    assert (nothing.facts, nothing.revenue_stated, asked) == ([], None, [2])

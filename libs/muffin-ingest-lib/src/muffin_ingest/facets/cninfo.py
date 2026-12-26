@@ -27,8 +27,8 @@ from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any, Literal
 
+from muffin_ingest.facets import cn_pdf, segments
 from muffin_ingest.facets import segment_note as sn
-from muffin_ingest.facets import segments
 from muffin_ingest.facets.segments import SegmentFact
 from muffin_ingest.providers import cninfo
 from muffin_ingest.providers.documents import Document
@@ -603,7 +603,11 @@ def choose_prunes(
 # A main-business split (主营业务) is not 营业收入, so a band of 1% would have caught two. The band
 # is wide because the alternative is four orders of magnitude away: a split that is right sits near
 # 1.0 of revenue unscaled, and the two factors' bands cannot overlap.
-UNIT_FACTORS = (10_000, 1_000)
+#
+# AND THE OTHER WAY ROUND, which is the commoner: figures in yuan under a line that says ten
+# thousands. 华能国际's FY2004 split was stored as 191 trillion yuan. Of 428 reports far off their
+# company's own norm, most were (measured 2026-12-26, against the revenue each report states).
+UNIT_FACTORS = (10_000, 1_000, 0.0001, 0.001)
 UNIT_REVENUE_BAND = (0.3, 1.2)
 #: How far a stated revenue's date may sit from the split's period end and still be that year.
 UNIT_REVENUE_DAYS = 10
@@ -639,17 +643,26 @@ def _revenue_for(revenue: Mapping[date, float], ending: str) -> float | None:
     return min(near)[1] if near else None
 
 
-def rescale_misstated_units(
-    facts: Sequence[SegmentFact], revenue: Mapping[date, float]
-) -> tuple[list[SegmentFact], dict[tuple[str, str], int]]:
-    """Facts with every table read in the wrong unit put right, and which (axis, period) were.
+def revenue_or_stated(
+    revenue: Mapping[date, float], report: cn_pdf.CnParseResult
+) -> Mapping[date, float]:
+    """The company's stored revenue, and for a year without one what the report itself states."""
+    if report.revenue_stated is None or report.period_ending is None:
+        return revenue
+    if _revenue_for(revenue, report.period_ending) is not None:
+        return revenue
+    return {**revenue, date.fromisoformat(report.period_ending): report.revenue_stated}
 
-    A table is judged by its placed revenue split: annual, top level, `partition_id > 0`. When its
-    total times a factor lands in `UNIT_REVENUE_BAND` of that year's stated revenue, every fact of
-    that axis and period, of every metric, is multiplied by the factor. A year with no stated
-    revenue is left as read: no evidence, no change.
-    """
-    totals: dict[tuple[str, str], float] = {}
+
+#: A list no line of the report totals, coming to less than this share of its revenue, is a line or
+#: two the reader took from a table it did not read. A list of what earns over a tenth of the
+#: revenue, which many reports print, comes to more.
+LEAST_OF_REVENUE = 0.2
+
+
+def _placed_revenue(facts: Sequence[SegmentFact]) -> dict[tuple[str, str, int], float]:
+    """What each split of the year's revenue comes to, by (axis, period, partition)."""
+    totals: dict[tuple[str, str, int], float] = {}
     for f in facts:
         if (
             f.metric_code == "revenue"
@@ -657,11 +670,53 @@ def rescale_misstated_units(
             and f.partition_id > 0
             and f.parent_member is None
         ):
-            key = (f.axis, f.period_ending)
+            key = (f.axis, f.period_ending, f.partition_id)
             totals[key] = totals.get(key, 0.0) + f.value
-    factor_of: dict[tuple[str, str], int] = {}
+    return totals
+
+
+def without_stray_lines(
+    facts: Sequence[SegmentFact], revenue: Mapping[date, float]
+) -> tuple[list[SegmentFact], int]:
+    """Facts with no split made of a stray line, and how many such splits there were.
+
+    科泰电源's FY2010 report gave `海外 5,420,000` alone, 1.8% of its revenue of 295 million, and it
+    was served as all of its revenue by region: with no total printed, a list is held against its
+    own sum. The figures are kept, outside any split. A total the report does print vouches for the
+    list, however small a part of the revenue it is (`reconciled_to` is then not its own sum)."""
+    stray: set[tuple[str, str, int]] = set()
+    for (axis, ending, partition), total in _placed_revenue(facts).items():
+        stated = _revenue_for(revenue, ending)
+        own_sum = all(
+            f.reconciled_to is not None and abs(f.reconciled_to - total) <= abs(total) * 1e-9
+            for f in facts
+            if (f.axis, f.period_ending, f.partition_id) == (axis, ending, partition)
+            and f.metric_code == "revenue"
+            and f.parent_member is None
+        )
+        if stated is not None and own_sum and total < LEAST_OF_REVENUE * stated:
+            stray.add((axis, ending, partition))
+    out = [
+        replace(f, partition_id=0) if (f.axis, f.period_ending, f.partition_id) in stray else f
+        for f in facts
+    ]
+    return out, len(stray)
+
+
+def rescale_misstated_units(
+    facts: Sequence[SegmentFact], revenue: Mapping[date, float]
+) -> tuple[list[SegmentFact], dict[tuple[str, str], float]]:
+    """Facts with every table read in the wrong unit put right, and which (axis, period) were.
+
+    A table is judged by its placed revenue split: annual, top level, `partition_id > 0`, each
+    partition by itself (a line and what it is made of are two, and together twice the revenue:
+    新宙邦 FY2010). When its total times a factor lands in `UNIT_REVENUE_BAND` of that year's stated
+    revenue, every fact of that axis and period, of every metric, is multiplied by the factor. A
+    year with no stated revenue is left as read: no evidence, no change.
+    """
+    factor_of: dict[tuple[str, str], float] = {}
     low, high = UNIT_REVENUE_BAND
-    for (axis, ending), total in totals.items():
+    for (axis, ending, _), total in _placed_revenue(facts).items():
         stated = _revenue_for(revenue, ending)
         if stated is None or total <= 0:
             continue

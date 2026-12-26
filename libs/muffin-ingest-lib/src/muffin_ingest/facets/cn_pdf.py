@@ -497,6 +497,48 @@ class CnParseResult:
     form: str = ""
     #: The note's tables as printed, from a reader that keeps them (`en_note`).
     tables: tuple[NoteTable, ...] = ()
+    #: The year's revenue in yuan as the report states it apart from its tables (`stated_revenue`).
+    revenue_stated: float | None = None
+
+
+#: The report's own revenue: `营业收入 1,254,570,131.23` in its key figures, or in a sentence with
+#: its unit, `实现主营业务收入人民币 16,482,183 千元`.
+_REVENUE_STATED = re.compile(
+    r"(?:营业总?收入|主营业务收入)\s*(?:[（(]([^（）()]{0,12})[)）])?\s*(?:为|达到?|约)?(?:人民币)?\s*"
+    r"(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d+)\s*(亿元|千万元|百万元|万元|千元|元)?"
+)
+#: What it is meant to be is not what it was, and another's is not the company's:
+#: `全国规模以上企业实现主营业务收入`.
+_NOT_ITS_OWN = re.compile(
+    r"目标|计划|预计|力争|争取|预算|未来|将|行业|全国|全省|全市|规模以上|子公司|参股|控股"
+)
+#: How far in the key figures and the year's review stand: by page 30 in the 428 reports whose
+#: stored split was in the wrong unit (2026-12-26).
+_STATED_PAGES = 40
+
+
+def stated_revenue(texts: Iterable[str]) -> float | None:
+    """The first revenue the pages state that says what it is in: with its unit, or to the fen,
+    which no report prints of ten thousands.
+
+    WHY: 346 company-years were stored a thousand or ten thousand times off, the table's unit
+    missing, wrong, misspelt, or cut by a line's end (`（单位：人民币万` / `元）`), and before 2019
+    no provider states the revenue to hold them against (`cninfo.rescale_misstated_units`)."""
+    for text in texts:
+        flat = re.sub(r"[ \t\r\n]+", " ", unicodedata.normalize("NFKC", text))
+        for m in _REVENUE_STATED.finditer(flat):
+            if _NOT_ITS_OWN.search(flat[max(0, m.start() - 20) : m.start()]):
+                continue
+            value = float(m.group(2).replace(",", ""))
+            unit = m.group(3) or next(
+                (u for u in sorted(_SCALE, key=len, reverse=True) if u in (m.group(1) or "")), None
+            )
+            if unit is not None:
+                value *= _SCALE[unit]
+            elif value < 1e7 or not re.search(r"\.\d\d$", m.group(2)):
+                continue
+            return value
+    return None
 
 
 def tidy_member_name(raw: str) -> str:
@@ -2266,7 +2308,9 @@ def segment_facts_from_pdf(
     table read once the reader learns its form must never take the note's figures away. 爱普股份
     (GD165419) read its note (日用香精 167.1 m, FY2025) until its tables, stated in whole yuan, were
     read; their one industry line (香精) splits nothing, and its products (日用香精 156.3 m) are
-    another measure. 国金证券's note restates its industry table to the yuan, so it stays unread."""
+    another measure. 国金证券's note restates its industry table to the yuan, so it stays unread.
+
+    The revenue the report itself states comes with what was read (`stated_revenue`)."""
     import pypdfium2 as pdfium
 
     itemise = items_of or page_items
@@ -2290,6 +2334,15 @@ def segment_facts_from_pdf(
         document[i].get_textpage().get_text_range()
         for i in range(min(_SCRIPT_PAGES, len(document)))
     )
+
+    def with_revenue(read: CnParseResult) -> CnParseResult:
+        if not read.facts:
+            return read
+        pages = range(min(_STATED_PAGES, len(document)))
+        texts = (turned(document[i].get_textpage().get_text_range()) for i in pages)
+        return replace(read, revenue_stated=stated_revenue(texts))
+
+    turned: Callable[[str], str] = cn_script.simplified if traditional else str
     try:
         found = _tables(document, scan_pages, read_items, published)
         if found.period_ending is not None and not any(f.partition_id for f in found.facts):
@@ -2308,15 +2361,16 @@ def segment_facts_from_pdf(
             or note is None
             or found.period_ending is None
         ):
-            return found
+            return with_revenue(found)
         from muffin_ingest.facets import cn_note
 
-        turned = cn_script.simplified if traditional else str
         read = cn_note.read_document(document, found.period_ending, note, read_items, turned)
         if not read.facts:
-            return found
-        return CnParseResult(
-            [*read.facts, *found.facts], read.pages[0], found.period_ending, form="note"
+            return with_revenue(found)
+        return with_revenue(
+            CnParseResult(
+                [*read.facts, *found.facts], read.pages[0], found.period_ending, form="note"
+            )
         )
     finally:
         document.close()
