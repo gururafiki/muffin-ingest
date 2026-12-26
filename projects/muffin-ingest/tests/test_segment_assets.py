@@ -117,6 +117,8 @@ POISON: set[str] = set()
 #: Per security, the segment keys a NEWER filing holds:
 #: (axis, member_code, parent_key, metric_code, period_type, period_ending, qualifiers).
 NEWER: dict[str, set[tuple[str, ...]]] = {}
+#: The parser version that newer filing was read at.
+NEWER_READ_AT = {"version": 20}
 #: Each filer's SEC industry; one with none reads as unknown.
 SIC: dict[int, int] = {}
 
@@ -191,7 +193,7 @@ class Cursor:
             self.rows = [("USD",)]
         elif "from market.security_segment g" in text:
             periods = set(params[2])
-            held = NEWER.get(params[0], set())
+            held = NEWER.get(params[0], set()) if NEWER_READ_AT["version"] >= params[6] else set()
             self.rows = [key for key in held if key[5] in periods]
         elif text.startswith("insert into market.security_segment"):
             if POISON & {p for p in params if isinstance(p, str)}:
@@ -247,6 +249,7 @@ def _clean() -> Iterator[None]:
     CALLS.clear()
     POISON.clear()
     NEWER.clear()
+    NEWER_READ_AT["version"] = 20
     SIC.clear()
     yield
 
@@ -471,9 +474,24 @@ def test_a_filing_read_again_never_takes_a_period_a_newer_filing_holds(
     assert s["rows"] == 2 * AAPL_ROWS - len(restated)
     [held] = [p for sql, p in CALLS if "from market.security_segment g" in sql and p[0] == "s-a1"]
     filed = date(2026, 7, 31)
-    assert held == ["s-a1", Q3, ["2025-06-28", "2026-06-27"], filed, filed, Q3]
+    assert held == ["s-a1", Q3, ["2025-06-28", "2026-06-27"], filed, filed, Q3, 20]
     # Still marked read: the filing was read, it just owns less.
     assert marks(Q3) == {"s-a1": 20, "s-a2": 20}
+
+
+def test_a_newer_filing_that_is_due_itself_holds_nothing(tmp_path: Path, sec: Sec) -> None:
+    """What it holds is the old reader's. Read after this one, it takes back what it still states;
+    where it no longer does, the year would have had no split at all."""
+    golden = json.loads((GOLDEN / "expected_aapl_10q_2026q3.json").read_bytes())
+    NEWER["s-a1"] = {
+        tuple(str(v) for v in (r["axis"], r["member_code"], r["parent_member"] or "",
+                               r["metric_code"], r["period_type"], r["period_ending"], ""))
+        for r in (dict(zip(golden["columns"], row, strict=True)) for row in golden["rows"])
+    }  # fmt: skip
+    NEWER_READ_AT["version"] = 19
+    sec.filing(AAPL, Q3)
+    s = meta(run(tmp_path, instance_with(K_AAPL), [K_AAPL]), "sec_segment")
+    assert (s["kept_by_newer"], s["rows"]) == (0, 2 * AAPL_ROWS)
 
 
 # --- what is not an absence ----------------------------------------------------------------------

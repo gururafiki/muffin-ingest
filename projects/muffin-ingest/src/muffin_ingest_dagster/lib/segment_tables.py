@@ -20,6 +20,12 @@ filing, with values from before the newer one restated them. So the newer filing
 and the older filing's row for that key is counted `kept_by_newer` and not written. Ties on the
 filing date go to the larger accession, as a later submission sorts.
 
+AND ONLY WHILE THE NEWER FILING'S OWN READING IS CURRENT. A filing that is itself due is about to be
+read again, and what it holds is the old reader's. A filer's filings are read oldest first, so last
+year's report was turned away by a row this year's then gave up, and the year had no split at all:
+found 2026-12-26, when Taiwan's prior-year segments moved from the regions to the segments. So a due
+filing gives way; read next, it takes back whatever it still states.
+
 ONLY WHEN THE DOCUMENT WAS READ. A filing with no instance, or one refused for its size, says
 nothing about its segments: its rows stand, and it is still marked as read, because both are facts
 about an immutable document. The edge's first retraction ran on those too and removed 91 rows in
@@ -43,7 +49,8 @@ TABLE = "market.security_segment"
 KEY_CONSTRAINT = "security_segment_pkey"
 
 #: The keys of `security_id`'s rows that a filing filed after `accession` holds, for the periods
-#: given. A row whose filing is not in `security_filing` (no date) never outranks this one.
+#: given, where it was read at the parser version given. A row whose filing is not in
+#: `security_filing` (no date) never outranks this one.
 HELD_BY_NEWER = """
 select g.axis, g.member_code, g.parent_key, g.metric_code, g.period_type, g.period_ending::text,
        g.qualifiers
@@ -54,6 +61,7 @@ select g.axis, g.member_code, g.parent_key, g.metric_code, g.period_type, g.peri
    and g.accession_number <> %s
    and g.period_ending = any(%s::date[])
    and (f.filing_date > %s or (f.filing_date = %s and g.accession_number > %s))
+   and coalesce(f.segments_parser_version, 0) >= %s
 """
 
 #: `SEGMENT_KEY` without `security_id`, in `HELD_BY_NEWER`'s column order.
@@ -61,12 +69,21 @@ _KEY = [k for k in segments.SEGMENT_KEY if k != "security_id"]
 
 
 def _held_by_newer(
-    cur: DbCursor, *, security_id: str, accession: str, filed: date, rows: Sequence[dict[str, Any]]
+    cur: DbCursor,
+    *,
+    security_id: str,
+    accession: str,
+    filed: date,
+    rows: Sequence[dict[str, Any]],
+    parser_version: int,
 ) -> set[tuple[str, ...]]:
     periods = sorted({str(row["period_ending"]) for row in rows})
     if not periods:
         return set()
-    cur.execute(HELD_BY_NEWER, (security_id, accession, periods, filed, filed, accession))
+    cur.execute(
+        HELD_BY_NEWER,
+        (security_id, accession, periods, filed, filed, accession, parser_version),
+    )
     return {tuple(str(v) for v in held) for held in cur.fetchall()}
 
 
@@ -100,7 +117,12 @@ def file_filing(
             )
             stats.update(built)
             newer = _held_by_newer(
-                cur, security_id=security_id, accession=accession, filed=filed, rows=rows
+                cur,
+                security_id=security_id,
+                accession=accession,
+                filed=filed,
+                rows=rows,
+                parser_version=parser_version,
             )
             ours = [r for r in rows if tuple(str(r[k]) for k in _KEY) not in newer]
             stats["kept_by_newer"] += len(rows) - len(ours)
