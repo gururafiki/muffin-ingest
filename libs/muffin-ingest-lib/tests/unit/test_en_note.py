@@ -1952,3 +1952,105 @@ def test_a_list_of_expenses_is_given_no_heading_of_revenue() -> None:
         assert list(en_note._headed(page, en_note.REVENUE_NOTE, VOCABULARY.note)) == page
         assert sn.kind_of_headings([en_note.REVENUE_NOTE, *over], VOCABULARY.note) == "skip"
     assert sn.kind_of_headings(["Revenue by nature"], VOCABULARY.note) == "product"
+
+
+@pytest.mark.parametrize(("words_left", "columns"), [(2, 1), (0, 2), (6, 2)])
+def test_a_table_of_two_years_beside_prose_is_not_cut_from_its_names(
+    words_left: int, columns: int
+) -> None:
+    """Haidilao's note (FY2023) is prose over a table with its names on the left, two years on the
+    right and Chinese between them, which is left out. A page of prose in two columns, with figures
+    down the right one, stays two."""
+    words: list[pt.Word] = []
+    for n in range(12):
+        y = 700 - 15 * n
+        for x in (60, 420):
+            words += [pt.Word("revenue", x + 36 * k, x + 34 + 36 * k, y, 8) for k in range(6)]
+    for n in range(4):
+        y = 500 - 15 * n
+        words += [pt.Word("delivery", 60 + 36 * k, 94 + 36 * k, y, 8) for k in range(words_left)]
+        words += [pt.Word("1,041,475", 420, 460, y, 8), pt.Word("1,280,100", 480, 520, y, 8)]
+    assert len(pt.page_columns(words)) == columns
+
+
+def _over_a_list(*above: str) -> list[pt.Block]:
+    listed = pt.Grid(
+        ["", ""], [pt.Row("Tea", ["9", "8"]), pt.Row("Rice", ["5", "4"])], [2020, 2019]
+    )
+    printed = pt.Grid(["", ""], [pt.Row("Tea", ["9", "8"])], [2020, 2019], "", listed.groups)
+    page: list[pt.Block] = [*above, printed, pt.ONE_LIST, listed]
+    return en_note._read_as(page, 2020, {99.0}, VOCABULARY.note, folded=True)[0]
+
+
+def test_what_introduces_the_revenue_ends_what_stands_over_it() -> None:
+    """SY Holdings FY2020: `Information about major customers`, a sentence on them, then `An
+    analysis of the Group's revenue is as follows` over its list. And Poly Property's list stands
+    under `Timing of revenue recognition`."""
+    customers = "Information about major customers"
+    said = "(i) An analysis of the Group\u2019s revenue for the period is as follows:"
+    assert en_note.DOWN_THE_ROWS not in _over_a_list(customers, "None is over 10%.")
+    assert en_note.DOWN_THE_ROWS in _over_a_list(customers, "None is over 10%.", said)
+    assert en_note.DOWN_THE_ROWS not in _over_a_list(said, customers)
+    assert en_note.DOWN_THE_ROWS in _over_a_list("Timing of revenue recognition", "Management")
+
+
+def test_a_service_recognised_in_two_ways_is_one_line() -> None:
+    """Poly Property FY2025 prints each service as a heading over when it is recognised."""
+    table = _rows(
+        ("Property management", []), ("Over time", ["13,150", "11,674"]),
+        ("Value-added services", []), ("Over time", ["1,399", "1,647"]),
+        ("Over the lease term", ["237", "313"]),
+        ("Community services", []), ("Over time", ["1,973", "1,909"]),
+        ("At a point in time", ["367", "799"]),
+        ("", ["17,126", "16,342"]),
+    )  # fmt: skip
+    blocks = pt.by_section(table)
+    listed = blocks[blocks.index(pt.ONE_LIST) + 1]
+    assert isinstance(listed, pt.Grid)
+    assert {r.label: r.cells[0] for r in listed.rows} == {
+        "Property management": "13,150", "Value-added services": "1,636",
+        "Community services": "2,340", "Total": "17,126",
+    }  # fmt: skip
+
+
+def test_one_line_of_contracts_does_not_make_a_list_of_sales_one_of_recognition() -> None:
+    """Haichang (FY2018) lists its sales of 2017 under its `Revenue from contracts with customers`
+    of 2018. Alone beside rent, that line says how revenue is recognised."""
+    contracts = ("Revenue from contracts with customers", ["1,696", "\u2013"])
+    rent = ("Gross rental income", ["94", "96"])
+    sales = [(name, ["\u2013", "100"]) for name in ("Tickets", "Property", "Food", "Goods")]
+    assert en_note._of_recognition(_rows(contracts, rent), some=True)
+    assert not en_note._of_recognition(_rows(contracts, *sales, rent), some=True)
+    # Kingboard lists its eight kinds of income beside its segments, one of them `Revenue recognised
+    # over time`: only where a note gave no split is such a list read.
+    assert en_note._of_recognition(_rows(contracts, *sales, rent))
+    # So the first reading leaves it out, and the later ones, for a kind of split still missing, do
+    # not.
+    listed = _rows(contracts, *sales, rent)
+    report = cast("en_note.Report", SimpleNamespace(blocks=lambda _: [listed]))
+    assert en_note.note_blocks(report, [0], 2025) == []
+    assert en_note.note_blocks(report, [0], 2025, totals_first=True) != []
+
+
+def test_a_table_whose_only_figure_column_is_its_total_has_no_segments_down_it() -> None:
+    """Sands China sets its casinos, rooms and malls across, with their total, and its resorts
+    down; Wharf sets figures across, most of them ones the reader has no name for."""
+    resorts = grid(["Casino", "Rooms", "Mall", "Food and beverage", "Total net revenues"], [])
+    assert not en_note._figures_across(resorts, VOCABULARY.note)
+    assert en_note._figures_across(grid(WHARF_COLUMNS, WHARF), VOCABULARY.note)
+    wharf = ["Revenue", "Operating profit", "Decrease in fair value of investment properties",
+             "Other net charge", "Net finance costs", "Joint ventures", "Associates"]  # fmt: skip
+    assert en_note._figures_across(grid(wharf, []), VOCABULARY.note)
+
+
+def test_a_subtotal_is_no_segment_over_its_parts() -> None:
+    """AK Medical FY2022 prints `Subtotal from main operation` over the same products by kind."""
+
+    def table(name: str) -> pt.Grid:
+        rows = [(name, ["1,199", "724"]), ("Hips", ["912", "560"]), ("Knees", ["287", "164"])]
+        return grid(["Revenue", "Operating profit"], rows)
+
+    def over(name: str) -> int:
+        return len(en_note._lines_over_their_parts(table(name), {1_202.0}, VOCABULARY.note))
+
+    assert (over("Joint products"), over("Subtotal from main operation")) == (1, 0)
