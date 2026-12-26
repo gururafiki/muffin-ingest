@@ -1910,6 +1910,20 @@ def _marginals(
         # total: of Chemed's three kinds of care and their total, some mixture always does.
         return max(scores, key=lambda r: (scores[r][0] and r not in near, r.leaves, scores[r][1]))
 
+    def mixed_by_chance(key: Bucket, ours: Sequence[_Candidate]) -> bool:
+        """Whether some of our sums stand in for a line the filing states, where its own lines are
+        the whole split. Teva FY2025 states products, distribution, licences and other, 17,257 m,
+        its revenue; and Ajovy, respiratory and Copaxone, summed over some of its segments, happen
+        to come to its licences (678 m). All of them together would be a finer split."""
+        own = [c for c in flat.get(key, []) if c.value]
+        (complete, _), members = judged(own) if len(own) > 1 else ((False, 0), frozenset())
+        if not complete or any(c.member_code not in members for c in own):
+            return False
+        _, mixture = judged([*flat[key], *ours])
+        return any(c.member_code in mixture for c in ours) and not all(
+            c.member_code in mixture for c in ours if c.value
+        )
+
     chosen: dict[Bucket, _Reading] = {}
     for key in crossed:
         chosen[key] = best(key)
@@ -1921,7 +1935,9 @@ def _marginals(
             beside = chosen.get((key[0], "revenue", *key[2:]), _EACH_ONCE)
             if bears_out(key, reading) == (False, 0) and summed(key, beside):
                 reading = beside
-        out.extend(summed(key, reading))
+        ours = summed(key, reading)
+        if not mixed_by_chance(key, ours):
+            out.extend(ours)
     return out
 
 

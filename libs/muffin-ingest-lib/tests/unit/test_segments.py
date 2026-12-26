@@ -1391,6 +1391,32 @@ def test_no_sum_of_ours_stands_beside_a_line_that_is_the_whole() -> None:
     assert served_split(out, BIZ) == {"x:Packaging": 19795, "x:Logistics": 48}
 
 
+def test_some_of_our_sums_never_stand_in_for_a_line_the_filing_states() -> None:
+    """Teva FY2025 states its revenue in four lines, and three of its medicines, summed over some of
+    its segments, happen to come to its licences."""
+    stated = {"x:Product": 14605, "x:Distribution": 1551, "x:License": 678, "x:Other": 423}
+    medicines = {
+        "x:Generics": {"x:US": 3900, "x:Europe": 4100},
+        "x:Ajovy": {"x:US": 270},
+        "x:Respiratory": {"x:Europe": 227},
+        "x:Copaxone": {"x:US": 181},
+    }
+    facts = [
+        fact(REV, 17257, **YEAR),
+        *(fact(REV, value, {PROD: line}, **YEAR) for line, value in stated.items()),
+        *crossed(REV, PROD, BIZ, medicines),
+    ]
+    out = segment_facts_from(instance(facts), AXES, CONCEPTS)
+    assert served_split(out, PROD) == stated
+    # Where all of them come to one of its lines, they are that line in detail.
+    medicines["x:Generics"] = {"x:US": 6000, "x:Europe": 7927}
+    facts[-5:] = crossed(REV, PROD, BIZ, medicines)
+    out = segment_facts_from(instance(facts), AXES, CONCEPTS)
+    detail = {"x:Generics": 13927, "x:Ajovy": 270, "x:Respiratory": 227, "x:Copaxone": 181}
+    others = {line: value for line, value in stated.items() if line != "x:Product"}
+    assert served_split(out, PROD) == {**others, **detail}
+
+
 def test_a_line_that_comes_to_nothing_bears_no_split_out() -> None:
     """Kelly FY2022: its whole revenue stated as `Service`, and a line that is zero in one segment,
     were a split of two that added up exactly. Its businesses, 0.1% over, are the split."""
