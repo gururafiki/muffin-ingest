@@ -1865,10 +1865,11 @@ def _marginals(
 
     def bears_out(key: Bucket, reading: _Reading) -> tuple[bool, int]:
         # Only by a split our sums are in: ADM's two accounting categories, stated flatly, add up
-        # with whatever is summed beside them.
+        # with whatever is summed beside them. A line of zero is in every split (Light & Wonder's
+        # consumer platforms).
         ours = summed(key, reading)
         score, members = judged([*flat.get(key, []), *ours]) if ours else ((False, 0), frozenset())
-        return score if any(c.member_code in members for c in ours) else (False, 0)
+        return score if any(c.value and c.member_code in members for c in ours) else (False, 0)
 
     def best(key: Bucket) -> _Reading:
         grids = list(dict.fromkeys(over for _, over, _, _ in crossed[key]))

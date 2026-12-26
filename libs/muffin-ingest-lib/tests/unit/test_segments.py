@@ -1447,6 +1447,31 @@ def test_a_line_s_parts_stand_in_for_it_beside_another_row_s() -> None:
     assert served_split(out, PROD) == {"x:Manufacturing": 9521, **parts}
 
 
+def test_a_sum_that_comes_to_nothing_is_no_evidence_for_a_reading() -> None:
+    """Light & Wonder FY2022 states services and products, and both kinds of product it sells inside
+    its gaming segment. Read by the row where consumer platforms came to 0, services and products
+    added up with that line, and the two kinds were left out."""
+    lines = {
+        "x:Operations": {"x:Gaming": 635},
+        "x:Machines": {"x:Gaming": 522},
+        "x:Systems": {"x:Gaming": 255},
+        "x:Tables": {"x:Gaming": 189},
+        "x:Platforms": {"x:SciPlay": 671},
+        "x:Consumer": {"x:SciPlay": 0},
+        "x:Progressive": {"x:Gaming": 23},
+    }
+    facts = [
+        fact(REV, 2512, **YEAR),
+        fact(REV, 1795, {PROD: "x:Service"}, **YEAR),
+        fact(REV, 717, {PROD: "x:Product"}, **YEAR),
+        *crossed(REV, PROD, BIZ, lines),
+    ]
+    out = segment_facts_from(instance(facts), AXES, CONCEPTS)
+    assert served_split(out, PROD) == {
+        "x:Service": 1795, "x:Machines": 522, "x:Tables": 189, "x:Consumer": 0,
+    }  # fmt: skip
+
+
 def test_a_line_that_comes_to_nothing_bears_no_split_out() -> None:
     """Kelly FY2022: its whole revenue stated as `Service`, and a line that is zero in one segment,
     were a split of two that added up exactly. Its businesses, 0.1% over, are the split."""
