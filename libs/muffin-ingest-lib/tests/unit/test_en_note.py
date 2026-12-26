@@ -1444,7 +1444,7 @@ def test_a_first_year_in_the_header_dates_the_rows_above_the_second() -> None:
     """Wharf's `For the year ended 2010` stands among the units over its table and `For the year
     ended 2009` over the lower half of it: 2010's figures were stored under 2009."""
 
-    def years(groups: list[str], stub: str) -> list[tuple[list[int | None], list[str]]]:
+    def years(groups: list[str], stub: str) -> list[tuple[list[str], list[str]]]:
         rows = [
             pt.Row("Property", ["8,669", "6,545"]),
             pt.Row("Logistics", ["3,426", "1,792"]),
@@ -1454,15 +1454,19 @@ def test_a_first_year_in_the_header_dates_the_rows_above_the_second() -> None:
         ]
         grid = pt.Grid(["Turnover", "Operating profit"], rows, [None, None], stub, groups)
         return [
-            (g.years, [r.cells[0] for r in g.rows if r.cells]) for g in en_note._years_down(grid)
+            (g.groups, [r.cells[0] for r in g.rows if r.cells]) for g in en_note._years_down(grid)
         ]
 
-    apart = [([2010, 2010], ["8,669", "3,426"]), ([2009, 2009], ["8,192", "3,091"])]
+    apart = [
+        (["For the year 2010"], ["8,669", "3,426"]),
+        (["For the year 2009"], ["8,192", "3,091"]),
+    ]
     assert years([], "For the year ended 2010") == apart
     assert years(["For the year ended 2010"], "") == apart
     # With no year over it, or two, nothing says when the first half is of.
-    whole = [([None, None], ["8,669", "3,426", "8,192", "3,091"])]
-    assert years([], "") == years(["2010 and 2009"], "") == whole
+    whole = ["8,669", "3,426", "8,192", "3,091"]
+    assert years([], "") == [([], whole)]
+    assert years(["2010 and 2009"], "") == [(["2010 and 2009"], whole)]
 
 
 def names_under(*header: pt.Line) -> tuple[list[str], list[str]]:

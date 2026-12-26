@@ -903,6 +903,13 @@ def _years_down(grid: pt.Grid) -> list[pt.Grid]:
     lines = [{r.label for r in rows if r.cells} for _, rows in blocks]
     if len(blocks) != 2 or any(year is None for year, _ in blocks) or not lines[0] & lines[1]:
         return [grid]
+    if blocks[0][1] is parts[0][1]:
+        # Its columns are figures (`Turnover`, `Operating profit`), which a year set on each would
+        # hide (`Turnover 2010`), so each half has the year for its heading.
+        return [
+            pt.Grid(list(grid.names), rows, list(grid.years), "", [f"For the year {year}"])
+            for year, rows in blocks
+        ]
     return [
         pt.Grid(list(grid.names), rows, [year] * len(grid.names), grid.stub, list(grid.groups))
         for year, rows in blocks
