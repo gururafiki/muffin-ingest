@@ -1,9 +1,9 @@
 """Brazil's segment lane, end to end through Dagster.
 
-CVM is faked at the provider (`cvm.yearly`, `cvm.report`), so the lane's own choice of what to
-fetch runs and each test counts the requests a run made. The reader is faked at `cn_child.read`: `br_note`
-has its own tests over real pages. The database is a fake that HOLDS `security_filing` and its marks:
-a report a run reads stops being due.
+CVM is faked at the provider (`cvm.yearly`, `cvm.report`), so the lane's own choice of what to fetch
+runs and each test counts the requests a run made. The reader is faked at `cn_child.read`:
+`br_note` has its own tests over real pages. The database is a fake that HOLDS `security_filing` and
+its marks: a report a run reads stops being due.
 """
 
 from __future__ import annotations
