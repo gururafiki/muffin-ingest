@@ -1142,6 +1142,20 @@ def test_a_grid_filed_first_stands_where_the_filing_states_its_total(over: dict[
     assert not {1012, 575, 931, 656} & {f.value for f in out if f.partition_id}
 
 
+def test_the_revenue_is_no_total_of_a_column_that_comes_near_it() -> None:
+    """Sales between the segments can be 1% of the revenue: the column after them still adds up."""
+    before = {"x:Parts": {"country:KR": 507, "country:US": 200}, "x:Building": {"country:KR": 303}}
+    after = {"x:Parts": {"country:KR": 500, "country:US": 200}, "x:Building": {"country:KR": 300}}
+    gross = [
+        fact(REV, v, {BIZ: line, PLACE: place, **GROSS}, **YEAR)
+        for line, places in before.items()
+        for place, v in places.items()
+    ]
+    facts = [fact(REV, 1000, **YEAR), *gross, *crossed(REV, BIZ, PLACE, after)]
+    out = segment_facts_from(instance(facts), THREE_AXES, CONCEPTS)
+    assert served_split(out, BIZ) == {"x:Parts": 700, "x:Building": 300}
+
+
 def test_a_grid_no_column_of_which_adds_up_is_read_as_it_comes() -> None:
     out = segment_facts_from(instance(hl(revenue=1200)), THREE_AXES, CONCEPTS)
     assert {f.value for f in out if f.parent_member and not f.qualifiers} == {992, 347, 322, 254}
