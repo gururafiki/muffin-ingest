@@ -9,13 +9,14 @@
 # edit does not change a running gate. Then: xbrl_gate_read.py <out dir>.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-library="$(cd "$1" && pwd)" old="$2" vocabulary="$3" out="$4" shards=4
+library="$(cd "$1" && pwd)" old="$2" vocabulary="$3" out="$4" shards=${SHARDS:-4}
 raw=/mnt/data/ingest/raw/raw_sec_instance
 mkdir "$out" "$out/lib"
 cp -R "$library/src/muffin_ingest" "$out/lib/"
 export PYTHONPATH="$out/lib" PYTHONDONTWRITEBYTECODE=1
 
-ssh muffin "sudo ls -l $raw" | awk '$5 > 1000 && $9 ~ /parquet$/ {
+# FILES=<a list of file names>: only those (the rest may be running on the node).
+ssh muffin "sudo ls -l $raw" | { if [ -n "${FILES:-}" ]; then grep -wF -f "$FILES"; else cat; fi; } | awk '$5 > 1000 && $9 ~ /parquet$/ {
   if (s == 0) f = sprintf("%s/batch.%02d", out, n++)
   print $9 > f; s += $5; if (s > 1e9) { s = 0; close(f) } }' out="$out"
 

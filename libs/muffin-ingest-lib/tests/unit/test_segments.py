@@ -23,6 +23,7 @@ from muffin_ingest.facets.segments import (
     ConceptSpec,
     MemberRole,
     SegmentFact,
+    _total_rows,
     assign_partitions,
     instance_is_too_large,
     period_type_for,
@@ -1007,9 +1008,537 @@ def test_a_nested_hierarchy_is_never_served_at_its_inflated_flat_sum() -> None:
         AXES,
         CONCEPTS,
     )
-    served = total([f for f in out if f.parent_member is None and f.partition_id > 0])
-    assert served != 620
-    assert served in (0, 310)
+    served = [f for f in out if f.parent_member is None and f.partition_id == 1]
+    assert {f.axis: total([x for x in served if x.axis == f.axis]) for f in served} == {
+        GRID_PARENT: 310,
+        GRID_CELL: 310,
+    }
+    # The parts of International, or International itself: never both.
+    assert {f.member_code for f in served if f.axis == GRID_PARENT} == {
+        "x:USMember",
+        "x:EucanMember",
+        "x:ApacMember",
+    }
+
+
+COST = "CostOfRevenue"
+WITH_COST = [*CONCEPTS, ConceptSpec("cost_of_revenue", COST, 100)]
+
+
+def test_a_line_is_summed_over_the_rows_that_make_up_the_total() -> None:
+    # Suzano FY2025: pulp and paper for the total, for abroad and home, and for the parts of abroad.
+    # Summed over every row, pulp came to 111,661 of a revenue of 50,116, and was served because the
+    # cost of sales, stated flatly, adds up by the same two members.
+    grid = {
+        "suz:TotalNetSalesMember": (37816, 12300),
+        "ifrs-full:CountryOfDomicileMember": (1787, 7463),
+        "ifrs-full:ForeignCountriesMember": (36029, 4837),
+        "srt:AsiaMember": (17988, 45),
+        "srt:EuropeMember": (18041, 4792),
+    }
+    lines = ("suz:PulpSegmentMember", "suz:PaperSegmentMember")
+    facts = [fact(REV, 50116, **YEAR), fact(COST, 33889, **YEAR)]
+    facts += [fact(COST, v, {BIZ: m}, **YEAR) for m, v in zip(lines, (25321, 8568), strict=True)]
+    facts += [
+        fact(REV, v, {BIZ: m, PROD: row}, **YEAR)
+        for row, values in grid.items()
+        for m, v in zip(lines, values, strict=True)
+    ]
+    out = segment_facts_from(instance(facts), AXES, WITH_COST)
+    served = {
+        f.member_code: (f.value, f.reconciled_to)
+        for f in out
+        if (f.axis, f.metric_code, f.partition_id, f.parent_member) == (BIZ, "revenue", 1, None)
+    }
+    assert served == {lines[0]: (37816, 50116), lines[1]: (12300, 50116)}
+
+
+@pytest.mark.parametrize(("revenue", "served"), [(300, {}), (500, {"x:Pulp": 300, "x:Paper": 70})])
+def test_a_sum_of_ours_above_the_total_is_no_split_of_it(
+    revenue: float, served: dict[str, float]
+) -> None:
+    # Two lines over rows that make up no total. The cost of sales, stated flatly, adds up by the
+    # same two and brings them in: above the revenue they are not a split of it, and below it they
+    # are the part of the company the filer states (Dine Brands without its rents).
+    grid = {"x:Pulp": {"x:One": 90, "x:Two": 210}, "x:Paper": {"x:One": 40, "x:Two": 30}}
+    facts = [
+        fact(REV, revenue, **YEAR),
+        fact(COST, 300, **YEAR),
+        fact(COST, 200, {BIZ: "x:Pulp"}, **YEAR),
+        fact(COST, 100, {BIZ: "x:Paper"}, **YEAR),
+        *crossed(REV, BIZ, PROD, grid),
+    ]
+    out = segment_facts_from(instance(facts), AXES, WITH_COST)
+    assert served_split(out, BIZ) == served
+    assert len([f for f in out if f.metric_code == "revenue" and f.parent_member]) == 4
+
+
+@pytest.mark.parametrize(
+    ("column", "reconciled_to"),
+    [
+        (4237, 4237),  # what the filing states for that very row and column
+        (4700, 4000),  # more than the three: one more line sells there, so each is counted once
+        (None, 4000),  # nothing, and each is still one figure and no sum of ours
+    ],
+)
+def test_segments_before_their_sales_to_each_other_may_exceed_the_revenue(
+    column: float | None, reconciled_to: float | None
+) -> None:
+    """Snap-on FY2017: three segments sold 4,237 m of products, 550 m of it to each other, and the
+    company's revenue is 4,000 m. The filing states the 4,237 as that column's total."""
+    gross = "us-gaap:OperatingSegmentsMember"
+    column_of = {PROD: "x:Products", "srt:ConsolidationItemsAxis": gross}
+    segments = {"x:Commercial": 1265, "x:Repair": 1347, "x:Tools": 1625}
+    facts = [
+        fact(REV, 4000, **YEAR),
+        fact(REV, 3687, {PROD: "x:Products"}, **YEAR),
+        fact(COST, 300, **YEAR),
+        *(fact(COST, 100, {BIZ: m}, **YEAR) for m in segments),
+        *(fact(REV, v, {BIZ: m, **column_of}, **YEAR) for m, v in segments.items()),
+    ]
+    if column is not None:
+        facts.append(fact(REV, column, column_of, **YEAR))
+    out = segment_facts_from(instance(facts), AXES, WITH_COST)
+    assert served_split(out, BIZ) == (segments if reconciled_to else {})
+    assert {
+        f.reconciled_to for f in out if f.member_code in segments and f.metric_code == "revenue"
+        and f.parent_member is None
+    } == ({reconciled_to} if reconciled_to else set())  # fmt: skip
+
+
+GROSS = {"srt:ConsolidationItemsAxis": "us-gaap:OperatingSegmentsMember"}
+
+
+def hl(revenue: float = 1587) -> list[dict[str, Any]]:
+    """HL FY2024, in billions of won: its two segments by country before their sales to each other,
+    and the same grid again after them."""
+    before = {("x:Parts", "country:KR"): 992, ("x:Parts", "country:US"): 347,
+              ("x:Building", "country:KR"): 322, ("x:Building", "country:US"): 254}  # fmt: skip
+    after = {("x:Parts", "country:KR"): 666, ("x:Parts", "country:US"): 346,
+             ("x:Building", "country:KR"): 265, ("x:Building", "country:US"): 310}  # fmt: skip
+    cells = [
+        fact(REV, v, {BIZ: line, PLACE: place, **column}, **YEAR)
+        for column, grid in ((GROSS, before), ({}, after))
+        for (line, place), v in grid.items()
+    ]
+    return [fact(REV, revenue, **YEAR), *cells]
+
+
+def test_a_grid_filed_twice_is_read_by_the_column_that_adds_up() -> None:
+    out = segment_facts_from(instance(hl()), THREE_AXES, CONCEPTS)
+    assert served_split(out, BIZ) == {"x:Parts": 1012, "x:Building": 575}
+    assert served_split(out, PLACE) == {"country:KR": 931, "country:US": 656}
+    # What was filed first is kept, under its qualifiers.
+    kept = {f.value for f in out if f.qualifiers and f.parent_member}
+    assert kept == {992, 347, 322, 254}
+
+
+@pytest.mark.parametrize("over", [{}, {PROD: "x:All"}], ids=["alone", "beside a product"])
+def test_a_grid_filed_first_stands_where_the_filing_states_its_total(over: dict[str, str]) -> None:
+    """Chevron's segments before their sales to each other come first, with that column's total: 1%
+    over them, for its corporate line. It is stated alone, or for all products at once."""
+    out = segment_facts_from(
+        instance([*hl(), fact(REV, 1934, {**over, **GROSS}, **YEAR)]), THREE_AXES, CONCEPTS
+    )
+    assert not {1012, 575, 931, 656} & {f.value for f in out if f.partition_id}
+
+
+def test_the_revenue_is_no_total_of_a_column_that_comes_near_it() -> None:
+    """Sales between the segments can be 1% of the revenue: the column after them still adds up."""
+    before = {"x:Parts": {"country:KR": 507, "country:US": 200}, "x:Building": {"country:KR": 303}}
+    after = {"x:Parts": {"country:KR": 500, "country:US": 200}, "x:Building": {"country:KR": 300}}
+    gross = [
+        fact(REV, v, {BIZ: line, PLACE: place, **GROSS}, **YEAR)
+        for line, places in before.items()
+        for place, v in places.items()
+    ]
+    facts = [fact(REV, 1000, **YEAR), *gross, *crossed(REV, BIZ, PLACE, after)]
+    out = segment_facts_from(instance(facts), THREE_AXES, CONCEPTS)
+    assert served_split(out, BIZ) == {"x:Parts": 700, "x:Building": 300}
+
+
+def test_a_grid_no_column_of_which_adds_up_is_read_as_it_comes() -> None:
+    out = segment_facts_from(instance(hl(revenue=1200)), THREE_AXES, CONCEPTS)
+    assert {f.value for f in out if f.parent_member and not f.qualifiers} == {992, 347, 322, 254}
+
+
+def test_the_figure_of_one_row_proves_no_sum_over_several() -> None:
+    """Suzano's rows contain one another: no single row's figure bears out a sum over them."""
+    grid = {"x:Pulp": {"x:All": 300, "x:Abroad": 210}, "x:Paper": {"x:All": 70, "x:Abroad": 30}}
+    facts = [
+        fact(REV, 300, **YEAR),
+        fact(REV, 900, {PROD: "x:All"}, **YEAR),
+        fact(COST, 300, **YEAR),
+        fact(COST, 200, {BIZ: "x:Pulp"}, **YEAR),
+        fact(COST, 100, {BIZ: "x:Paper"}, **YEAR),
+        *crossed(REV, BIZ, PROD, grid),
+    ]
+    assert served_split(segment_facts_from(instance(facts), AXES, WITH_COST), BIZ) == {}
+
+
+def crossed(
+    concept: str, axis: str, other: str, grid: Mapping[str, Mapping[str, float]]
+) -> list[dict[str, Any]]:
+    """The cells of one grid: {member of `axis`: {member of `other`: value}}."""
+    return [
+        fact(concept, value, {axis: line, other: row}, **YEAR)
+        for line, rows in grid.items()
+        for row, value in rows.items()
+    ]
+
+
+PLACE = "srt:StatementGeographicalAxis"
+THREE_AXES = [*AXES, AxisSpec(PLACE, "geography", 50)]
+
+
+def served_split(out: list[SegmentFact], axis: str, metric: str = "revenue") -> dict[str, float]:
+    return {
+        f.member_code: f.value
+        for f in out
+        if (f.axis, f.metric_code, f.partition_id, f.parent_member) == (axis, metric, 1, None)
+    }
+
+
+def test_an_axis_crossed_with_two_others_is_summed_over_one_of_them() -> None:
+    # Gentex FY2023 crosses its places with its segments and with its products, and the US was
+    # served at 1,421 m, once per grid, of the 733 m it is.
+    by_segment = {
+        "country:US": {"x:Cars": 60},
+        "country:DE": {"x:Cars": 20, "x:Rest": 20},
+    }
+    by_product = {
+        "country:US": {"x:Mirrors": 45, "x:Glass": 15},
+        "country:DE": {"x:Mirrors": 30, "x:Glass": 10},
+    }
+    facts = [
+        fact(REV, 100, **YEAR),
+        *crossed(REV, PLACE, BIZ, by_segment),
+        *crossed(REV, PLACE, PROD, by_product),
+    ]
+    out = segment_facts_from(instance(facts), THREE_AXES, CONCEPTS)
+    assert served_split(out, PLACE) == {"country:US": 60, "country:DE": 40}
+
+
+def test_the_sum_of_everything_stands_where_it_adds_up_exactly() -> None:
+    # Loews FY2020: each product is stated inside its own subsidiary, all of them but the insurer's
+    # make 2,820 m, and a part of the subsidiaries comes within half a percent of it.
+    lines = {
+        "x:Packaging": {"x:Altium": 1022},
+        "x:Gas": {"x:Boardwalk": 1264},
+        "x:Lodging": {"x:Hotels": 234},
+        "x:Drilling": {"x:Diamond": 300},
+    }
+    warranty = {"x:Warranty": {"x:CNA": 1252}}
+    facts = [fact(REV, 2820, **YEAR), *crossed(REV, PROD, BIZ, lines | warranty)]
+    out = segment_facts_from(instance(facts), AXES, CONCEPTS)
+    assert served_split(out, PROD) == {line: sum(rows.values()) for line, rows in lines.items()}
+
+
+def test_a_grid_whose_rows_and_columns_both_hold_totals_is_read_by_its_total_row() -> None:
+    grid = {
+        "x:PulpMember": {"x:AllMember": 60, "x:HomeMember": 10, "x:AbroadMember": 50},
+        "x:PaperMember": {"x:AllMember": 40, "x:HomeMember": 30, "x:AbroadMember": 10},
+        "x:BothMember": {"x:AllMember": 100, "x:HomeMember": 40, "x:AbroadMember": 60},
+    }
+    out = segment_facts_from(
+        instance([fact(REV, 100, **YEAR), *crossed(REV, BIZ, PROD, grid)]), AXES, CONCEPTS
+    )
+    assert served_split(out, BIZ) == {"x:PulpMember": 60, "x:PaperMember": 40}
+
+
+def test_a_grid_with_a_total_among_its_lines_is_read_whole_beside_another() -> None:
+    # The places hold their own total, so the segments' sums are twice the revenue and choose no
+    # rows; the places over all of them still state it. The other grid counts the US twice.
+    by_segment = {
+        "country:US": {"x:Cars": 50, "x:Rest": 10},
+        "country:DE": {"x:Cars": 27, "x:Rest": 13},
+        "x:Everywhere": {"x:Cars": 77, "x:Rest": 23},
+    }
+    by_product = {"country:US": {"x:Mirrors": 60, "x:Everything": 60}}
+    facts = [
+        fact(REV, 100, **YEAR),
+        *crossed(REV, PLACE, BIZ, by_segment),
+        *crossed(REV, PLACE, PROD, by_product),
+    ]
+    out = segment_facts_from(instance(facts), THREE_AXES, CONCEPTS)
+    assert served_split(out, PLACE) == {"country:US": 60, "country:DE": 40}
+
+
+def test_one_row_that_only_comes_near_the_total_is_no_split_of_it() -> None:
+    grid = {
+        "x:One": {"x:Big": 600, "x:Small": 100},
+        "x:Two": {"x:Big": 398, "x:Small": 100},
+        "x:Three": {"x:Big": 50, "x:Small": 100},
+    }
+    facts = [fact(REV, 1000, **YEAR), *crossed(REV, BIZ, PROD, grid)]
+    assert served_split(segment_facts_from(instance(facts), AXES, CONCEPTS), BIZ) == {}
+
+
+def test_the_lines_stated_flatly_count_towards_the_total() -> None:
+    grid = {
+        "x:One": {"x:All": 400, "x:Home": 90, "x:Abroad": 310},
+        "x:Two": {"x:All": 350, "x:Home": 200, "x:Abroad": 150},
+    }
+    facts = [
+        fact(REV, 1000, **YEAR),
+        fact(REV, 250, {BIZ: "x:Rest"}, **YEAR),
+        *crossed(REV, BIZ, PROD, grid),
+    ]
+    out = segment_facts_from(instance(facts), AXES, CONCEPTS)
+    assert served_split(out, BIZ) == {"x:Rest": 250, "x:One": 400, "x:Two": 350}
+
+
+def test_lines_stated_flatly_say_nothing_of_the_sums_beside_them() -> None:
+    """ADM FY2021 states two accounting categories, which add up, and seven products inside its
+    three segments, 380 m short of the revenue for a segment with no product. One segment's
+    products alone were kept, because the two categories added up beside them."""
+    products = {
+        "x:Grain": {"x:Oilseeds": 450}, "x:Crushing": {"x:Oilseeds": 114},
+        "x:Starch": {"x:Carbohydrates": 170}, "x:Ethanol": {"x:Carbohydrates": 70},
+        "x:Flavours": {"x:Nutrition": 100}, "x:Feed": {"x:Nutrition": 92},
+    }  # fmt: skip
+    facts = [
+        fact(REV, 1000, **YEAR),
+        fact(REV, 620, {PROD: "x:AtMarket"}, **YEAR),
+        fact(REV, 380, {PROD: "x:NotAtMarket"}, **YEAR),
+        *crossed(REV, PROD, BIZ, products),
+    ]
+    out = segment_facts_from(instance(facts), AXES, CONCEPTS)
+    assert set(products) <= {f.member_code for f in out if f.partition_id and not f.parent_member}
+
+
+def test_a_line_that_states_its_own_total_among_its_rows_is_counted_once() -> None:
+    """Chemed FY2019: `Care services total` over the three kinds of care it is made of. Vitas was
+    2,619 m, twice its size and more than the company's revenue. The two are 2.5% over it, before
+    what they do not expect to be paid, and are one split by what they cost."""
+    care = {"x:Total": 1309, "x:Routine": 1076, "x:Continuous": 133, "x:Inpatient": 100}
+    work = {"x:All": 700, "x:Drains": 640, "x:Water": 60}
+    facts = [
+        fact(REV, 1960, **YEAR),
+        *crossed(REV, BIZ, PROD, {"x:Vitas": care, "x:Plumbing": work}),
+        fact(COST, 1400, **YEAR),
+        fact(COST, 1000, {BIZ: "x:Vitas"}, **YEAR),
+        fact(COST, 400, {BIZ: "x:Plumbing"}, **YEAR),
+    ]
+    out = segment_facts_from(instance(facts), AXES, WITH_COST)
+    assert served_split(out, BIZ) == {"x:Vitas": 1309, "x:Plumbing": 700}
+    # Two rows that are equal say nothing of the kind.
+    grid = {"x:Vitas": {"x:Home": 700, "x:Ward": 700}, "x:Plumbing": {"x:Drains": 640, "x:W": 60}}
+    facts = [fact(REV, 2100, **YEAR), *crossed(REV, BIZ, PROD, grid)]
+    out = segment_facts_from(instance(facts), AXES, CONCEPTS)
+    assert served_split(out, BIZ) == {"x:Vitas": 1400, "x:Plumbing": 700}
+
+
+def test_lines_that_add_up_to_a_stated_total_row_are_the_split_of_that_row() -> None:
+    """National Fuel Gas FY2022: three products in two segments, what the segments sell each other,
+    and the total, whose 3,012 m the filing states. Its revenue is a third less, after hedges, and
+    two of the products come within half a percent of it."""
+    grid = {
+        "x:Gas": {"x:Wells": 1731, "x:Homes": 0, "x:Between": 0, "x:All": 1731},
+        "x:Services": {"x:Wells": 60, "x:Homes": 322, "x:Between": -90, "x:All": 292},
+        "x:Sales": {"x:Wells": 0, "x:Homes": 989, "x:Between": 0, "x:All": 989},
+    }
+    facts = [fact(REV, 2030, **YEAR), *crossed(REV, PROD, BIZ, grid)]
+    served = {"x:Gas": 1731, "x:Services": 292, "x:Sales": 989}
+    stated = fact(REV, 3012, {BIZ: "x:All"}, **YEAR)
+    out = segment_facts_from(instance([*facts, stated]), AXES, CONCEPTS)
+    assert served_split(out, PROD) == served
+    flat = [f for f in out if f.axis == PROD and f.partition_id and f.parent_member is None]
+    assert {f.reconciled_to for f in flat} == {3012}
+    # Not where the row is one part of the company.
+    small = [fact(REV, 9000, **YEAR), *facts[1:], stated]
+    assert served_split(segment_facts_from(instance(small), AXES, CONCEPTS), PROD) == {}
+
+
+def test_a_total_row_is_told_from_chance_by_its_digits() -> None:
+    rows = {"x:A": {"m": 113_975}, "x:B": {"m": 21_412}, "x:C": {"m": 9_003}}
+    total = {"x:All": {"m": 144_390}}
+    assert _total_rows({**rows, **total}) == {"x:All"}
+    # Rounded to tens of thousands, one of a few sums comes to it by accident.
+    coarse = {row: {"m": round(cells["m"], -4)} for row, cells in {**rows, **total}.items()}
+    assert _total_rows(coarse) == set()
+    # Its lines have to agree too, not only its sum.
+    crossed_over = {"x:A": {"m": 113_975}, "x:B": {"n": 21_412}, "x:C": {"p": 9_003}}
+    assert _total_rows({**crossed_over, "x:All": {"m": 113_975, "n": 9_003, "p": 21_412}}) == set()
+
+
+def test_no_sum_of_ours_stands_beside_a_line_that_is_the_whole() -> None:
+    """Packaging Corp states `Trade`, its whole revenue, flatly, and what its segments sell to each
+    other only inside them. Summed over the packaging segment that is 5 m, near enough to its
+    revenue to stand beside it."""
+    lines = {
+        "x:Trade": {"x:Packaging": 17935, "x:Paper": 1638, "x:Corporate": 222},
+        "x:Intersegment": {"x:Packaging": 48, "x:Corporate": 394},
+    }
+    facts = [
+        fact(REV, 19795, **YEAR),
+        fact(REV, 19795, {PROD: "x:Trade"}, **YEAR),
+        fact(REV, 17983, {BIZ: "x:Packaging"}, **YEAR),
+        fact(REV, 1638, {BIZ: "x:Paper"}, **YEAR),
+        fact(REV, 174, {BIZ: "x:Corporate"}, **YEAR),
+        *crossed(REV, PROD, BIZ, lines),
+    ]
+    out = segment_facts_from(instance(facts), AXES, CONCEPTS)
+    assert served_split(out, PROD) == {"x:Trade": 19795}
+    assert served_split(out, BIZ) == {"x:Packaging": 17983, "x:Paper": 1638, "x:Corporate": 174}
+    # A small business sold only inside the company comes to its eliminations: both are lines.
+    facts = [
+        fact(REV, 19795, **YEAR),
+        fact(REV, 48, {BIZ: "x:Logistics"}, **YEAR),
+        *crossed(REV, BIZ, PROD, {"x:Packaging": {"x:Boxes": 17983, "x:Board": 1812}}),
+    ]
+    out = segment_facts_from(instance(facts), AXES, CONCEPTS)
+    assert served_split(out, BIZ) == {"x:Packaging": 19795, "x:Logistics": 48}
+
+
+def test_our_sums_never_stand_in_for_a_line_they_are_no_part_of() -> None:
+    """Teva FY2025 states its revenue in four lines, and three of its medicines in Europe happen to
+    come to its licences."""
+    stated = {"x:Product": 14605, "x:Distribution": 1551, "x:License": 678, "x:Other": 423}
+    medicines = {
+        "x:Generics": {"x:Europe": 4044, "x:US": 3657},
+        "x:Ajovy": {"x:Europe": 270, "x:US": 295},
+        "x:Respiratory": {"x:Europe": 227},
+        "x:Copaxone": {"x:Europe": 181, "x:US": 255},
+        "x:Austedo": {"x:US": 2217},
+    }
+    facts = [
+        fact(REV, 17257, **YEAR),
+        *(fact(REV, value, {PROD: line}, **YEAR) for line, value in stated.items()),
+        *crossed(REV, PROD, BIZ, medicines),
+    ]
+    out = segment_facts_from(instance(facts), AXES, CONCEPTS)
+    assert served_split(out, PROD) == stated
+
+
+def test_what_stands_in_for_a_line_comes_to_it() -> None:
+    """SSR Mining FY2023 states its four mines, 1,427 m, its revenue. Puna's concentrates, 270 m of
+    its 282 m, make them its revenue from contracts, 1,415 m, and Puna lost its place."""
+    mines = {"x:Copler": 4424, "x:Marigold": 5382, "x:Seabee": 1643, "x:Puna": 2819}
+    sales = {
+        "x:Puna mine": {"x:Concentrate": 2704, "x:Other": 115},
+        "x:Copler mine": {"x:Other": 35},
+    }
+    facts = [
+        fact(REV, 14153, **YEAR),
+        fact("Revenues", 14268, **YEAR),
+        *(fact("Revenues", value, {BIZ: mine}, **YEAR) for mine, value in mines.items()),
+        *crossed(REV, BIZ, PROD, sales),
+    ]
+    concepts = [*CONCEPTS, ConceptSpec("revenue", "Revenues", 90)]
+    out = segment_facts_from(instance(facts), AXES, concepts)
+    assert served_split(out, BIZ) == mines
+
+
+def test_a_line_s_parts_stand_in_for_it_beside_another_row_s() -> None:
+    """Trinity FY2025 states manufacturing (952 m) and railcar leasing and services (1,205 m), and
+    what the leasing segment's revenue is made of. The other segment's railcars, 1,303 m, are more
+    than the leasing line and say nothing about its parts. H&R Block's row holds a line of its own
+    beside them, less than the line they stand in for."""
+    stated = {"x:Manufacturing": 9521, "x:Leasing and services": 12048}
+    parts = {"x:Leasing": 9191, "x:Maintenance": 2466, "x:Digital": 391}
+    facts = [
+        fact(REV, 21569, **YEAR),
+        *(fact(REV, value, {PROD: line}, **YEAR) for line, value in stated.items()),
+        *crossed(REV, PROD, BIZ, {line: {"x:Leasing": value} for line, value in parts.items()}),
+        *crossed(REV, PROD, BIZ, {"x:Railcars": {"x:Rail": 13025}, "x:Fees": {"x:Leasing": 3000}}),
+    ]
+    out = segment_facts_from(instance(facts), AXES, CONCEPTS)
+    assert served_split(out, PROD) == {"x:Manufacturing": 9521, **parts}
+
+
+def test_a_sum_that_comes_to_nothing_is_no_evidence_for_a_reading() -> None:
+    """Light & Wonder FY2022 states services and products, and both kinds of product it sells inside
+    its gaming segment. Read by the row where consumer platforms came to 0, services and products
+    added up with that line, and the two kinds were left out."""
+    lines = {
+        "x:Operations": {"x:Gaming": 635},
+        "x:Machines": {"x:Gaming": 522},
+        "x:Systems": {"x:Gaming": 255},
+        "x:Tables": {"x:Gaming": 189},
+        "x:Platforms": {"x:SciPlay": 671},
+        "x:Consumer": {"x:SciPlay": 0},
+        "x:Progressive": {"x:Gaming": 23},
+    }
+    facts = [
+        fact(REV, 2512, **YEAR),
+        fact(REV, 1795, {PROD: "x:Service"}, **YEAR),
+        fact(REV, 717, {PROD: "x:Product"}, **YEAR),
+        *crossed(REV, PROD, BIZ, lines),
+    ]
+    out = segment_facts_from(instance(facts), AXES, CONCEPTS)
+    assert served_split(out, PROD) == {
+        "x:Service": 1795, "x:Machines": 522, "x:Tables": 189, "x:Consumer": 0,
+    }  # fmt: skip
+
+
+def test_a_line_that_comes_to_nothing_bears_no_split_out() -> None:
+    """Kelly FY2022: its whole revenue stated as `Service`, and a line that is zero in one segment,
+    were a split of two that added up exactly. Its businesses, 0.1% over, are the split."""
+    lines = {
+        "x:Staffing": {"x:Office": 2600, "x:School": 1000},
+        "x:Outcome": {"x:Office": 817, "x:School": 0},
+        "x:Talent": {"x:Office": 549, "x:School": 0},
+    }
+    facts = [
+        fact(REV, 4960, **YEAR),
+        fact(REV, 4960, {PROD: "x:Service"}, **YEAR),
+        *crossed(REV, PROD, BIZ, lines),
+        *crossed(REV, PROD, GEO, {"x:Talent": {"country:US": 0}, "x:Outcome": {"country:US": 0}}),
+    ]
+    out = segment_facts_from(instance(facts), AXES, CONCEPTS)
+    assert served_split(out, PROD) == {"x:Staffing": 3600, "x:Outcome": 817, "x:Talent": 549}
+
+
+def test_a_line_of_one_cell_may_carry_the_split_above_the_revenue() -> None:
+    """Southern Company FY2019 states its two electric businesses inside its electricity revenue
+    only. With its gas they are 2.7% over the revenue, by what they sell each other, and its
+    goodwill, of which the largest has none, says the three are one split."""
+    power = {"x:Utilities": {"x:Electricity": 15569}, "x:Wholesale": {"x:Electricity": 1938}}
+    good = {"x:Utilities": {"x:Electricity": 0}, "x:Wholesale": {"x:Electricity": 200}}
+    facts = [
+        fact(REV, 20745, **YEAR),
+        fact(REV, 3792, {BIZ: "x:Gas"}, **YEAR),
+        *crossed(REV, BIZ, PROD, power),
+        fact(COST, 5200, **YEAR),
+        fact(COST, 5000, {BIZ: "x:Gas"}, **YEAR),
+        *crossed(COST, BIZ, PROD, good),
+    ]
+    out = segment_facts_from(instance(facts), AXES, WITH_COST)
+    assert served_split(out, BIZ) == {"x:Utilities": 15569, "x:Wholesale": 1938, "x:Gas": 3792}
+
+
+def test_a_line_two_grids_state_is_counted_once_where_neither_adds_up() -> None:
+    # Profit has no total. Pulp's is stated by place and by product, and paper's by product alone.
+    by_place = {"x:Pulp": {"country:US": 30, "country:DE": 20}}
+    by_product = {"x:Pulp": {"x:Hard": 44}, "x:Paper": {"x:Fine": 7, "x:Board": 5}}
+    facts = [
+        fact(REV, 100, **YEAR),
+        fact(REV, 80, {BIZ: "x:Pulp"}, **YEAR),
+        fact(REV, 20, {BIZ: "x:Paper"}, **YEAR),
+        *crossed("OperatingIncomeLoss", BIZ, PLACE, by_place),
+        *crossed("OperatingIncomeLoss", BIZ, PROD, by_product),
+    ]
+    out = segment_facts_from(instance(facts), THREE_AXES, CONCEPTS)
+    assert served_split(out, BIZ, "operating_income") == {"x:Pulp": 50, "x:Paper": 12}
+
+
+def test_a_metric_with_no_total_is_summed_over_the_rows_revenue_is() -> None:
+    revenue = {
+        "x:PulpMember": {"x:AllMember": 60, "x:HomeMember": 10, "x:AbroadMember": 50},
+        "x:PaperMember": {"x:AllMember": 40, "x:HomeMember": 30, "x:AbroadMember": 10},
+    }
+    profit = {
+        "x:PulpMember": {"x:AllMember": 9, "x:HomeMember": 2, "x:AbroadMember": 7},
+        "x:PaperMember": {"x:AllMember": 4, "x:HomeMember": 3, "x:AbroadMember": 1},
+    }
+    facts = [
+        fact(REV, 100, **YEAR),
+        *crossed(REV, BIZ, PROD, revenue),
+        *crossed("OperatingIncomeLoss", BIZ, PROD, profit),
+    ]
+    out = segment_facts_from(instance(facts), AXES, CONCEPTS)
+    assert served_split(out, BIZ, "operating_income") == {"x:PulpMember": 9, "x:PaperMember": 4}
 
 
 def test_a_marginal_that_reconciles_only_to_its_parent_is_dropped() -> None:

@@ -4,11 +4,13 @@ The instance is a real ephemeral one: the schedule reads partition status and ea
 Form 4 counters from Dagster's own event log, so a fake would test nothing.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 import dagster as dg
+import pytest
 
 from muffin_ingest_dagster.defs.sec import automation as sec_automation
+from muffin_ingest_dagster.defs.sec import checks
 from muffin_ingest_dagster.defs.sec import core as sec_core
 from muffin_ingest_dagster.defs.sec import raw as sec_raw
 
@@ -87,3 +89,19 @@ def test_the_run_key_carries_the_tick_s_day_so_a_short_day_is_asked_on_each() ->
 
     assert first["2026-10-28"] == "sec_daily_index:2026-10-31:2026-10-28"
     assert second["2026-10-28"] == "sec_daily_index:2026-11-01:2026-10-28"
+
+
+@pytest.mark.parametrize(
+    ("today", "newest_due"),
+    [
+        (date(2026, 12, 18), "2026-12-15"),  # a Friday: Wednesday and Thursday are over
+        (date(2026, 12, 21), "2026-12-16"),  # a weekend proves nothing
+        # SEC did not open on Thursday 24 or Friday 25 December 2026. Monday's listing says so, and
+        # is read on Tuesday.
+        (date(2026, 12, 26), "2026-12-23"),
+        (date(2026, 12, 28), "2026-12-23"),
+        (date(2026, 12, 29), "2026-12-24"),
+    ],
+)
+def test_an_index_day_is_due_once_two_later_weekdays_are_over(today: date, newest_due: str) -> None:
+    assert checks._window(today)[-1] == newest_due
