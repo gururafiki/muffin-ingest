@@ -19,6 +19,12 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
     ("heading", r"(?i)^controladora$", "skip", 50),
     (
         "heading",
+        r"(?i)(?<=despesas\s)por\s+natureza|(?<=custos\s)por\s+natureza|(?<=gastos\s)por\s+natureza",
+        "skip",
+        45,
+    ),
+    (
+        "heading",
         r"(?i)principais\s+clientes|clientes?\s+(?:relevantes|individua)|concentra[çc][ãa]o\s+de\s+(?:clientes|receita|cr[ée]dito)|obriga[çc][õo]es\s+de\s+(?:desempenho|performance)|momento\s+do\s+reconhecimento",
         "skip",
         40,

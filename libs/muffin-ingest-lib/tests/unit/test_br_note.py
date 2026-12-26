@@ -36,6 +36,7 @@ import pytest
 
 from muffin_ingest.facets import br_note, cn_child, en_note
 from muffin_ingest.facets import pdf_tables as pt
+from muffin_ingest.facets import segment_note as sn
 
 from . import cvm_note_rules as rules
 
@@ -637,3 +638,10 @@ def test_the_pages_after_the_note_s_heading_are_read() -> None:
         "",
     ]
     assert br_note.pages_of_the_note(texts) == (2, 3, 4)
+
+
+def test_expenses_by_nature_are_no_revenue_by_nature() -> None:
+    """Every report has a note of `Despesas por natureza`; `por natureza` heads revenue too."""
+    for title in ("28. Despesas por natureza", "CUSTOS E DESPESAS POR NATUREZA"):
+        assert sn.kind_of_headings(["Receita líquida", title], VOCABULARY.note) == "skip"
+    assert sn.kind_of_headings(["Receita por natureza"], VOCABULARY.note) == "product"

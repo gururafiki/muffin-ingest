@@ -1946,7 +1946,7 @@ def test_a_list_of_expenses_is_given_no_heading_of_revenue() -> None:
     titles = ["6. Expenses by Nature", "Expenses included in cost of sales are as follows:"]
     for title in (titles[0], "COSTS AND EXPENSES BY NATURE"):
         over = [title, titles[1]]
-        page = [*over, costs]
+        page: list[pt.Block] = [*over, costs]
         assert list(en_note._headed(page, en_note.REVENUE_NOTE, VOCABULARY.note)) == page
         assert sn.kind_of_headings([en_note.REVENUE_NOTE, *over], VOCABULARY.note) == "skip"
     assert sn.kind_of_headings(["Revenue by nature"], VOCABULARY.note) == "product"
