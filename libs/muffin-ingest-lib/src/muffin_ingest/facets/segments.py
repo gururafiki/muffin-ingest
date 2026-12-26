@@ -2357,16 +2357,18 @@ def places_a_split(facts: Sequence[SegmentFact]) -> bool:
 #: sibling extension fills holes only, so this must stay empty; if it is not, the stock page shows
 #: two splits for one year. Measured 2026-11-26: 0 periods, 6.9 s over 2.28 M rows, which is why
 #: the check runs with the daily classification and not with every SEC wave.
+#: THE SMALLEST AND THE LARGEST SOURCE, NOT A COUNT OF DISTINCT ONES, which sorts every row on disk:
+#: at 5.4 M rows the count passed the worker's two minutes (2026-12-26) and this takes seven seconds.
 TWO_REGULATORS = """
 select count(*), count(distinct security_id),
        (array_agg(security_id::text || ' ' || period_type || ' ' || period_ending || ' '
                   || sources order by period_ending desc))[1:10]
   from (select g.security_id, g.period_type, g.period_ending,
-               string_agg(distinct g.source_code, '+' order by g.source_code) sources
+               min(g.source_code) || '+' || max(g.source_code) sources
           from market.security_segment g
          where g.metric_code = 'revenue' and g.partition_id > 0 and g.parent_member is null
          group by 1, 2, 3
-        having count(distinct g.source_code) > 1) x
+        having min(g.source_code) <> max(g.source_code)) x
 """
 
 
