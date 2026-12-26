@@ -3948,13 +3948,13 @@
     },
     "cvm_registry": {
       "cron_schedule": "20 8 * * 1",
-      "default_status": "STOPPED",
+      "default_status": "RUNNING",
       "execution_timezone": "UTC",
       "job": "cvm_registry"
     },
     "cvm_report_lists_weekly": {
       "cron_schedule": "40 8 * * 1",
-      "default_status": "STOPPED",
+      "default_status": "RUNNING",
       "execution_timezone": "UTC",
       "job": "cvm_report_lists"
     },
@@ -4129,7 +4129,7 @@
   },
   "sensors": {
     "cvm_reports_due": {
-      "default_status": "STOPPED",
+      "default_status": "RUNNING",
       "jobs": [
         "cvm_segments"
       ],
@@ -4173,7 +4173,7 @@
       "type": "STANDARD"
     },
     "new_cvm_filers": {
-      "default_status": "STOPPED",
+      "default_status": "RUNNING",
       "jobs": [
         "cvm_filings_replay"
       ],
