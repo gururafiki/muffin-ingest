@@ -795,7 +795,7 @@ def _name_columns(
 
 #: What a header sets under a name that is no name: a unit, a year, a mark.
 _NO_NAME = re.compile(
-    r"(?i)^\W*(?:(?:HK|US|RMB|R)?\$|RMB|HKD|USD|milli?on|mn|bn|mil\b|milh|audited|unaudited|\d)"
+    r"(?i)^\W*(?:(?:H\s?K|US|RMB|R)?\s?\$|RMB|HKD|USD|milli?on|mn|bn|mil\b|milh|audited|unaudited|\d)"
 )
 
 

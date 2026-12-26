@@ -1460,10 +1460,11 @@ def test_a_title_over_several_columns_is_no_part_of_the_name_under_it() -> None:
     for first in (("South", 275, 300), ("New", 258, 276), ("Eastern", 262, 296)):
         found, titles = names_under(line(545, first), line(530, *NAMES))
         assert (found[1], titles) == (f"{first[0]} Australia", []), first
-    # A unit under the names is no name: what stands over it is its column's.
-    units = line(515, *(("$m", x - 12, x) for x in (200, 300, 400, 500)))
+    # A unit under the names is no name, however it is spaced: what stands over it is its column's.
     named = line(530, ("Britain", 160, 192), *NAMES[1:])
-    assert names_under(named, units)[0][0].startswith("Britain")
+    for unit in ("$m", "HK$\u2019000", "H K$\u2019000"):
+        units = line(515, *((unit, x - 12, x) for x in (200, 300, 400, 500)))
+        assert names_under(named, units)[0][0].startswith("Britain"), unit
 
 
 def test_a_line_that_goes_on_with_the_name_above_it_is_no_title() -> None:
