@@ -5,7 +5,9 @@
 Takes one filer's file at a time from the node (31 GB in 453 files on 2026-12-25) and deletes it once
 read, so it needs little disk. About 70 minutes with two workers a side, which is as many as a laptop
 should give it. Resumes from `done.txt`. `rules.json` is `pdf_gate.py`'s. Freeze the new library in a
-copy of its own first: an edit must not change a running gate. Then `pdf_gate_both.py show <out dir>
+copy of its own first: an edit must not change a running gate. With `ONLY=<an earlier run's
+out.jsonl>` it reads just the reports that differed there, which takes minutes: the way to see what a
+later change does to them, or which of two changes caused each. Then `pdf_gate_both.py show <out dir>
 [code or accession]...` prints every figure that differs, and `pdf_gate_both.py lost <out dir>` each report
 where a VALUE left or lost its place, which a better name does not do. Both work on a running gate. `new.jsonl` is what `pdf_gate.py` writes for
 the new library, for `pdf_gate_checks.py`.
@@ -112,6 +114,11 @@ def main(old: str, new: str, rules: str, out: pathlib.Path, workers: int) -> Non
         ["ssh", "-o", "ConnectTimeout=15", "muffin", f"sudo ls {RAW}"], capture_output=True, text=True, check=True, timeout=90
     ).stdout.split()  # fmt: skip
     codes = [c for c in sorted(n[:-8] for n in listed if n.endswith(".parquet")) if c not in done]
+    only: set[str] | None = None
+    if os.environ.get("ONLY"):
+        earlier = [json.loads(x) for x in open(os.environ["ONLY"]) if x.endswith("\n")]
+        only = {d["acc"] for d in earlier}
+        codes = [c for c in codes if c in {d["code"] for d in earlier}]
     print(len(codes), "filers", flush=True)
     n = same = 0
     with (
@@ -142,6 +149,11 @@ def main(old: str, new: str, rules: str, out: pathlib.Path, workers: int) -> Non
                 for g in range(held.num_row_groups)
                 if held.metadata.row_group(g).num_rows
             ]
+            if only is not None:
+                name = {
+                    g: held.read_row_group(g, columns=["accession"])[0][0].as_py() for _, g in jobs
+                }
+                jobs = [job for job in jobs if name[job[1]] in only]
             with (out / "out.jsonl").open("a") as kept, (out / "new.jsonl").open("a") as every:
                 for x, y in zip(was.map(one, jobs), now.map(one, jobs), strict=True):
                     n += 1
