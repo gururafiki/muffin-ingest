@@ -2019,8 +2019,17 @@ def test_one_line_of_contracts_does_not_make_a_list_of_sales_one_of_recognition(
     contracts = ("Revenue from contracts with customers", ["1,696", "\u2013"])
     rent = ("Gross rental income", ["94", "96"])
     sales = [(name, ["\u2013", "100"]) for name in ("Tickets", "Property", "Food", "Goods")]
-    assert en_note._of_recognition(_rows(contracts, rent))
-    assert not en_note._of_recognition(_rows(contracts, *sales, rent))
+    assert en_note._of_recognition(_rows(contracts, rent), some=True)
+    assert not en_note._of_recognition(_rows(contracts, *sales, rent), some=True)
+    # Kingboard lists its eight kinds of income beside its segments, one of them `Revenue recognised
+    # over time`: only where a note gave no split is such a list read.
+    assert en_note._of_recognition(_rows(contracts, *sales, rent))
+    # So the first reading leaves it out, and the later ones, for a kind of split still missing, do
+    # not.
+    listed = _rows(contracts, *sales, rent)
+    report = cast("en_note.Report", SimpleNamespace(blocks=lambda _: [listed]))
+    assert en_note.note_blocks(report, [0], 2025) == []
+    assert en_note.note_blocks(report, [0], 2025, totals_first=True) != []
 
 
 def test_a_table_whose_only_figure_column_is_its_total_has_no_segments_down_it() -> None:

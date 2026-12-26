@@ -991,7 +991,7 @@ def note_blocks(
                     out.append(grid)
                 else:
                     out.extend(pt.by_section(pt.totals_below(grid) if totals_first else grid))
-    return [b for b in out if isinstance(b, str) or not _of_recognition(b)]
+    return [b for b in out if isinstance(b, str) or not _of_recognition(b, some=totals_first)]
 
 
 #: The concept a printed total of each metric is given (`REVENUE`'s is the statement's own).
@@ -1765,7 +1765,10 @@ _RECOGNITION = re.compile(
 _MERGED = re.compile(r"(?i)\bbefore\s+(?:the\s+)?acquired\s+business")
 
 
-def _of_recognition(grid: pt.Grid) -> bool:
+def _of_recognition(grid: pt.Grid, *, some: bool = False) -> bool:
+    """Whether the list says how or when revenue is recognised, and not what earns it. With `some`,
+    for a note with no other split, a list may hold a few such lines: `Revenue recognised over
+    time` is one of the eight kinds of income Kingboard lists beside its segments."""
     members = [r.label for r in grid.rows if r.cells and r.label != "Total"]
     if any(_MERGED.search(n) for n in [*members, *grid.names]):
         return True
@@ -1777,7 +1780,7 @@ def _of_recognition(grid: pt.Grid) -> bool:
     how = sum(1 for m in others if _RECOGNITION.search(m))
     return (
         bool(_only_when(members))
-        or (how > 0 and 2 * how >= len(others))
+        or (how > 0 and (not some or 2 * how >= len(others)))
         or (sum(1 for m in members if _BALANCE.search(m)) >= 2)
     )
 
