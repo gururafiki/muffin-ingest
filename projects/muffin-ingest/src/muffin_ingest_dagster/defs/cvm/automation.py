@@ -1,7 +1,7 @@
 """Brazil's segment lane: its jobs, schedules and sensors.
 
-IT SHIPS STOPPED: a tiny subset is read live first, then its schedules and sensors are turned on
-here. The due sensor asks for what is left in bounded waves, as EDINET's does (`plan_wave`).
+On since 2026-12-26, after five companies were read live. The due sensor asks for what is left in
+bounded waves, as EDINET's does (`plan_wave`).
 """
 
 from collections.abc import Mapping, Sequence
@@ -70,7 +70,7 @@ cvm_segments_job = dg.define_asset_job(
     job=cvm_registry_job,
     cron_schedule="20 8 * * 1",
     execution_timezone="UTC",
-    default_status=dg.DefaultScheduleStatus.STOPPED,
+    default_status=dg.DefaultScheduleStatus.RUNNING,
     description="CVM's register, Mondays 08:20 UTC: the CVM code of every Brazilian equity.",
 )
 def cvm_registry(context: dg.ScheduleEvaluationContext) -> dg.RunRequest:
@@ -81,7 +81,7 @@ def cvm_registry(context: dg.ScheduleEvaluationContext) -> dg.RunRequest:
     job=cvm_lists_job,
     cron_schedule="40 8 * * 1",
     execution_timezone="UTC",
-    default_status=dg.DefaultScheduleStatus.STOPPED,
+    default_status=dg.DefaultScheduleStatus.RUNNING,
     description="The last two reference years' reports, Mondays 08:40 UTC.",
 )
 def cvm_report_lists_weekly(context: dg.ScheduleEvaluationContext) -> list[dg.RunRequest]:
@@ -98,7 +98,7 @@ def cvm_report_lists_weekly(context: dg.ScheduleEvaluationContext) -> list[dg.Ru
 @dg.sensor(
     job=cvm_replay_job,
     minimum_interval_seconds=6 * 3600,
-    default_status=dg.DefaultSensorStatus.STOPPED,
+    default_status=dg.DefaultSensorStatus.RUNNING,
     description="A CVM code a Brazilian equity holds becomes a CVM filer partition.",
 )
 def new_cvm_filers(context: dg.SensorEvaluationContext, postgres: Postgres) -> dg.SensorResult:
@@ -167,7 +167,7 @@ def plan_wave(
 @dg.sensor(
     job=cvm_segments_job,
     minimum_interval_seconds=1800,
-    default_status=dg.DefaultSensorStatus.STOPPED,
+    default_status=dg.DefaultSensorStatus.RUNNING,
     description="CVM filers with an annual report not read at the current parser version.",
 )
 def cvm_reports_due(
