@@ -20,7 +20,7 @@ import dagster as dg
 import pytest
 from muffin_ingest.facets import nport
 from muffin_ingest.providers import openfigi as figi_provider
-from muffin_ingest.providers import sec_nport
+from muffin_ingest.providers import sec_edgar, sec_nport
 from muffin_ingest.providers.documents import Document
 
 from muffin_ingest_dagster.defs.discovery import partitions as discovery_partitions
@@ -2143,3 +2143,72 @@ def test_the_listings_follow_the_mark() -> None:
         discovery_derived.venue_listing_absence.key
         in discovery_derived.security_listing.dependency_keys
     )
+
+
+FUNDS = [
+    {"symbol": f"F{n}", "name": f"Fund {n}", "cik": str(930667 + n), "series_id": f"S00000000{n}"}
+    for n in range(1, 8)
+]
+
+
+def _search(refused: dict[str, int], asked: list[str]) -> Any:
+    """SEC's search as a fake: one filing a fund, and the status it refuses some with."""
+
+    def search(series: str, *, start: str, end: str, **_: Any) -> Document:
+        asked.append(series)
+        if status := refused.get(series):
+            raise sec_edgar.SecRefused(status, f"search?q={series}")
+        hit = {"_id": f"0001-26-00000{series[-1]}:x", "_source": {"period_ending": "2026-09-30"}}
+        return _doc(json.dumps({"hits": {"hits": [hit]}}).encode())
+
+    return search
+
+
+def _nport_tick(
+    monkeypatch: pytest.MonkeyPatch, instance: dg.DagsterInstance, refused: dict[str, int]
+) -> tuple[list[str], list[str]]:
+    from muffin_ingest_dagster.defs.discovery import automation
+
+    asked: list[str] = []
+    monkeypatch.setattr(automation, "_tracked_funds", lambda _: FUNDS)
+    monkeypatch.setattr(automation, "_directory_map", dict)
+    monkeypatch.setattr(sec_nport, "search_index", _search(refused, asked))
+    with dg.build_sensor_context(
+        instance=instance, resources={"postgres": FakePostgres()}
+    ) as context:
+        result = automation.new_nport_filings(context)
+    assert isinstance(result, dg.SensorResult)
+    requests = result.dynamic_partitions_requests or []
+    return [str(k) for r in requests for k in r.partition_keys], asked
+
+
+def test_one_refused_search_costs_its_own_fund_only(
+    monkeypatch: pytest.MonkeyPatch, instance: dg.DagsterInstance
+) -> None:
+    """SEC's search answers one request in 70 with HTTP 500; the tick used to lose every answer."""
+    keys, asked = _nport_tick(monkeypatch, instance, {"S000000001": 500, "S000000004": 503})
+    assert len(asked) == len(FUNDS)
+    assert len(keys) == len(FUNDS) - 2
+    assert not any("000001" in k or "000004" in k for k in keys)
+
+
+def test_a_search_that_is_down_fails_the_tick_after_a_few(
+    monkeypatch: pytest.MonkeyPatch, instance: dg.DagsterInstance
+) -> None:
+    """A tick that finds nothing because nothing answered must not read as one with nothing new."""
+    down = {f["series_id"]: 500 for f in FUNDS}
+    with pytest.raises(Exception, match="HTTP 500"):
+        _nport_tick(monkeypatch, instance, down)
+    monkeypatch.setattr(
+        "muffin_ingest_dagster.defs.discovery.automation.UNANSWERED_ENOUGH", len(FUNDS)
+    )
+    with pytest.raises(Exception, match="none of 7 funds"):
+        _nport_tick(monkeypatch, instance, down)
+
+
+def test_a_throttled_search_fails_the_tick(
+    monkeypatch: pytest.MonkeyPatch, instance: dg.DagsterInstance
+) -> None:
+    """SEC asking us to slow down (429) or stop (403) is no reason to ask it 70 times more."""
+    with pytest.raises(Exception, match="HTTP 429"):
+        _nport_tick(monkeypatch, instance, {"S000000003": 429})
