@@ -1029,6 +1029,115 @@ def _states(grid: pt.Grid, revenues: Collection[float]) -> bool:
     return any(pt.amount(c) in revenues for c in grid.rows[-1].cells)
 
 
+def _lines_over_their_parts(
+    grid: pt.Grid, revenues: Collection[float], vocabulary: sn.NoteVocabulary
+) -> list[tuple[pt.Row, list[pt.Row]]]:
+    """The segments of a table that prints each over the parts it is made of, with those parts.
+
+    Wharf states `Property investment` over Hong Kong, Mainland China and Hotels, and `Logistics`
+    over its terminals, in one list: no choice of all of them adds up to the revenue but a chance
+    one, half a line counted beside its own parts. A line stands over its parts where it is their
+    sum in every column that prints all of them, two at least with a figure. Only down a table whose
+    columns are figures (`Turnover`), only over lines that are no figure themselves (`External
+    sales`), and not for the revenue of the whole, whose parts are the split."""
+    if not _figures_across(grid, vocabulary):
+        return []
+    out: list[tuple[pt.Row, list[pt.Row]]] = []
+    n = 0
+    while n < len(grid.rows):
+        whole = grid.rows[n]
+        n += 1
+        cells = [pt.amount(c) or 0.0 for c in whole.cells]
+        if sum(1 for v in cells if v) < 2 or not whole.label or _is_total(whole.label, vocabulary):
+            continue
+        if any(abs(v - total) <= 1 for v in cells for total in revenues):
+            continue
+        parts: list[pt.Row] = []
+        off = float("inf")
+        for k, row in enumerate(grid.rows[n:], 1):
+            if not row.cells or not row.label or sn.role_of(row.label, vocabulary) is not None:
+                break
+            under = grid.rows[n : n + k]
+            full = [
+                c for c, cell in enumerate(whole.cells) if cell and all(p.cells[c] for p in under)
+            ]
+            far = [abs(cells[c] - sum(pt.amount(p.cells[c]) or 0.0 for p in under)) for c in full]
+            told = sum(1 for c in full if cells[c]) > 1
+            if k > 1 and told and max(far) <= k and sum(far) < off:
+                # The run nearest to the line: CME's third part is all dashes but a result of (1).
+                parts, off = under, sum(far)
+            elif parts:
+                break
+        if parts:
+            out.append((whole, parts))
+            n += len(parts)
+    return out
+
+
+def _figures_across(grid: pt.Grid, vocabulary: sn.NoteVocabulary) -> bool:
+    """Whether the columns are figures (`Revenue`, `Operating profit`) and so the rows segments."""
+    return any(sn.role_of(n, vocabulary) not in (None, *sn.STRUCTURAL) for n in grid.names if n)
+
+
+def _taken_out(row: pt.Row, vocabulary: sn.NoteVocabulary) -> pt.Row:
+    """A row among the segments that takes their sales to each other out of them, named so.
+
+    Wharf prints `Inter-segment revenue (298)` under its segments. Over segments as columns, a row
+    of that name is a line of its own and is passed over; here the segments add up to the revenue
+    only with it."""
+    values = [v for c in row.cells if (v := pt.amount(c))]
+    if sn.role_of(row.label, vocabulary) != "skip" or not values or max(values) > 0:
+        return row
+    named = f"{row.label} elimination"
+    return pt.Row(named, row.cells) if sn.role_of(named, vocabulary) == "adjustment" else row
+
+
+def _is_total(label: str, vocabulary: sn.NoteVocabulary) -> bool:
+    return sn.role_of(label, vocabulary) in sn.STRUCTURAL
+
+
+def _parts_of(
+    blocks: Sequence[pt.Block],
+    revenues: Collection[float],
+    vocabulary: sn.NoteVocabulary,
+    note: sn.NoteRead,
+    prefix: str,
+    scale: float,
+) -> list[SegmentFact]:
+    """The parts of the lines the note was read by (`_lines_over_their_parts`), named by both and in
+    no split: what the company says of them is kept."""
+    out: dict[tuple[str, str, str], SegmentFact] = {}
+    for grid in blocks:
+        if isinstance(grid, str) or not any(grid.names):
+            continue
+        for whole, parts in _lines_over_their_parts(grid, revenues, vocabulary):
+            for fact in note.facts:
+                if fact.member_code != f"{prefix}{sn.clean(whole.label)}":
+                    continue
+                at = next(
+                    (
+                        k for k, c in enumerate(whole.cells)
+                        if fact.value and (pt.amount(c) or 0.0) * scale == fact.value
+                    ),
+                    None,
+                )  # fmt: skip
+                if at is None:
+                    continue
+                for part in parts:
+                    value = pt.amount(part.cells[at])
+                    if value is None:
+                        continue
+                    name = f"{fact.member_code} \u2013 {sn.clean(part.label)}"
+                    out.setdefault(
+                        (name, fact.metric_code, fact.period_ending),
+                        replace(
+                            fact, member_code=name, value=value * scale, partition_id=0,
+                            reconciled_to=None,
+                        ),
+                    )  # fmt: skip
+    return list(out.values())
+
+
 def _read_as(
     blocks: Sequence[pt.Block],
     latest: int,
@@ -1077,7 +1186,13 @@ def _read_as(
         timing = [r for r in figures if r.label in when]
         if len(timing) < 2 or len(timing) == len(figures):
             timing = []
-        rows = [r for r in block.rows if not any(r is t for t in timing)]
+        within = [p for _, ps in _lines_over_their_parts(block, revenues, vocabulary) for p in ps]
+        rows = [r for r in block.rows if not any(r is t for t in (*timing, *within))]
+        taken = 0
+        if _figures_across(block, vocabulary):
+            without = [_taken_out(r, vocabulary) for r in rows]
+            taken = sum(1 for a, b in zip(rows, without, strict=True) if a is not b)
+            rows = without
         kept = _columns_of_the_group(block, revenues)
         grid = pt.Grid(
             block.names[:kept],
@@ -1087,7 +1202,11 @@ def _read_as(
         if kept < len(block.names):
             grid.names[-1] = "Total"  # `Total for continuing operations`
         lists = _lists_within(grid, years[id(printed)], revenues, vocabulary)
-        if not timing and not lists and kept == len(block.names) and block is printed:
+        if (
+            not any((timing, lists, within, taken))
+            and kept == len(block.names)
+            and block is printed
+        ):
             out.append(block)
             continue
         across = lists and not any(re.search(r"(?i)\bcontinuing\b", n) for n in grid.names)
@@ -1749,6 +1868,8 @@ def _read_blocks(
         fallback=[*every, *last_resort],
     )
     note.printed = _as_printed(note.printed, changed)
+    if unit is not None:
+        note.facts += _parts_of(blocks, revenues, vocabulary, note, axis_prefix, unit.scale)
     return note
 
 

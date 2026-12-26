@@ -1440,6 +1440,128 @@ NAMES = (
 )
 
 
+def test_a_first_year_in_the_header_dates_the_rows_above_the_second() -> None:
+    """Wharf's `For the year ended 2010` stands among the units over its table and `For the year
+    ended 2009` over the lower half of it: 2010's figures were stored under 2009."""
+
+    def years(groups: list[str], stub: str) -> list[tuple[list[str], list[str]]]:
+        rows = [
+            pt.Row("Property", ["8,669", "6,545"]),
+            pt.Row("Logistics", ["3,426", "1,792"]),
+            pt.Row("For the year ended 2009", []),
+            pt.Row("Property", ["8,192", "6,191"]),
+            pt.Row("Logistics", ["3,091", "1,418"]),
+        ]
+        grid = pt.Grid(["Turnover", "Operating profit"], rows, [None, None], stub, groups)
+        return [
+            (g.groups, [r.cells[0] for r in g.rows if r.cells]) for g in en_note._years_down(grid)
+        ]
+
+    apart = [
+        (["For the year 2010"], ["8,669", "3,426"]),
+        (["For the year 2009"], ["8,192", "3,091"]),
+    ]
+    assert years([], "For the year ended 2010") == apart
+    assert years(["For the year ended 2010"], "") == apart
+    # With no year over it, or two, nothing says when the first half is of.
+    whole = ["8,669", "3,426", "8,192", "3,091"]
+    assert years([], "") == [([], whole)]
+    assert years(["2010 and 2009"], "") == [(["2010 and 2009"], whole)]
+
+
+#: Wharf's segments for 2010, each over what it is made of (some lines and columns left out).
+WHARF = [
+    ("Property investment", ["8,669", "6,545", "87", "35,491"]),
+    ("Hong Kong", ["7,043", "5,991", "\u2014", "32,618"]),
+    ("Mainland China", ["470", "223", "87", "2,550"]),
+    ("Hotels", ["1,156", "331", "\u2014", "323"]),
+    ("Logistics", ["3,426", "1,792", "447", "2,477"]),
+    ("Terminals", ["3,252", "1,712", "10", "1,805"]),
+    ("Others", ["174", "80", "437", "672"]),
+    ("CME", ["3,682", "(62)", "1", "(102)"]),
+    ("i-CABLE", ["2,002", "(250)", "1", "(290)"]),
+    ("Telecommunications", ["1,680", "201", "\u2014", "201"]),
+    ("Others", ["\u2014", "(13)", "\u2014", "(13)"]),
+    ("Investment and others", ["291", "188", "116", "(18)"]),
+    ("Inter-segment revenue", ["(297)", "\u2014", "\u2014", "\u2014"]),
+    ("Group total", ["15,771", "8,463", "651", "37,848"]),
+]
+WHARF_COLUMNS = ["Turnover", "Operating profit", "Other", "Profit before taxation"]
+
+
+def over_parts(table: pt.Grid, revenue: float = 15_771.0) -> dict[str, list[str]]:
+    found = en_note._lines_over_their_parts(table, {revenue}, VOCABULARY.note)
+    return {whole.label: [p.label for p in parts] for whole, parts in found}
+
+
+def test_a_segment_printed_over_its_parts_keeps_the_split_and_its_parts_stand_beside_it() -> None:
+    """Wharf's `Logistics` stands over `Terminals` and `Others`: read as one list, the segments
+    came to the revenue only by leaving some out and counting parts of others."""
+    statement = en_note.Statement(0, en_note.Unit("HKD", 1e6), [("Revenue", 15_771.0, 0)])
+    blocks = ["Segment information", "Year ended 31 December 2010", grid(WHARF_COLUMNS, WHARF)]
+    note = en_note._read_blocks(
+        blocks, VOCABULARY.note, statement, statement.unit, (2010, 12, 31), "hkex:",
+        dict(VOCABULARY.axes),
+    )  # fmt: skip
+    stored = {
+        (f.member_code.removeprefix("hkex:"), f.partition_id): round(f.value / 1e6)
+        for f in note.facts
+        if f.metric_code == "revenue"
+    }
+    assert {name: v for (name, placed), v in stored.items() if placed} == {
+        "Property investment": 8_669, "Logistics": 3_426, "CME": 3_682,
+        "Investment and others": 291,
+    }  # fmt: skip
+    assert {name: v for (name, placed), v in stored.items() if not placed} == {
+        "Property investment \u2013 Hong Kong": 7_043,
+        "Property investment \u2013 Mainland China": 470,
+        "Property investment \u2013 Hotels": 1_156,
+        "Logistics \u2013 Terminals": 3_252,
+        "Logistics \u2013 Others": 174,
+        "CME \u2013 i-CABLE": 2_002,
+        "CME \u2013 Telecommunications": 1_680,
+        "Inter-segment revenue elimination": -297,
+    }
+    # Every row the page prints is kept as printed.
+    assert [r[0] for r in note.printed[0].rows if r[0]] == [label for label, _ in WHARF]
+
+
+def test_a_line_stands_over_the_rows_that_add_up_to_it_in_every_column() -> None:
+    names = ["Hong Kong", "Mainland China", "Hotels"]
+    # The run nearest the line: CME's third part is all dashes but a result of (13).
+    assert over_parts(grid(WHARF_COLUMNS, WHARF)) == {
+        "Property investment": names,
+        "Logistics": ["Terminals", "Others"],
+        "CME": ["i-CABLE", "Telecommunications", "Others"],
+    }
+    # Two rows that come to a third in one column say nothing: 100 is 60 and 40 by chance.
+    chance = [("A", ["100", "20"]), ("B", ["60", "30"]), ("C", ["40", "10"])]
+    assert over_parts(grid(["Turnover", "Operating profit"], chance)) == {}
+    one_figure = [("A", ["100", "\u2014"]), ("B", ["60", "\u2014"]), ("C", ["40", "\u2014"])]
+    assert over_parts(grid(["Turnover", "Operating profit"], one_figure)) == {}
+    # A column where a part prints nothing is not compared (Wharf's 2009, a figure lost).
+    lost = [("A", ["100", "20", "9"]), ("B", ["60", "15", ""]), ("C", ["40", "5", "4"])]
+    assert over_parts(grid(["Turnover", "Operating profit", "Other"], lost)) == {"A": ["B", "C"]}
+    # The company's own revenue over its segments is no segment over its parts.
+    assert over_parts(grid(["Turnover", "Operating profit"], [*lost]), 100.0) == {}
+    # Years down the columns, or segments across them: the rows are lists, and `_read_as` has
+    # rules of its own for those.
+    assert over_parts(grid(["2010", "2009", ""], lost)) == {}
+
+
+def test_what_segments_sell_each_other_is_taken_out_only_where_they_are_the_rows() -> None:
+    def label(name: str, cells: list[str]) -> str:
+        return en_note._taken_out(pt.Row(name, cells), VOCABULARY.note).label
+
+    assert (
+        label("Inter-segment revenue", ["(297)", "\u2014"]) == "Inter-segment revenue elimination"
+    )
+    # A sale, not what is taken out; nothing at all; and a segment that lost money.
+    assert label("Inter-segment revenue", ["297", "\u2014"]) == "Inter-segment revenue"
+    assert label("Inter-segment revenue", ["\u2014", "\u2014"]) == "Inter-segment revenue"
+    assert label("CME", ["(62)", "(102)"]) == "CME"
+
+
 def names_under(*header: pt.Line) -> tuple[list[str], list[str]]:
     """The names and the titles of a table of four columns ending at 200, 300, 400 and 500."""
     lines = {"Revenue": "1,234", "Profit": "5,678", "Assets": "9,012"}
