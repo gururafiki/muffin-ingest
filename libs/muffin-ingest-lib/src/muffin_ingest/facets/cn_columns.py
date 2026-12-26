@@ -12,8 +12,7 @@ column says so and another beside it is its cost or its share of the total. Noth
 is needed but which way the table splits, and the groups inside it usually say that too.
 
 READ LAST AND KEPT ONLY IF IT ADDS UP: `cn_pdf` tries this where its own forms place nothing, and only
-the figures that reconcile are kept (`facts_from_rows`). A figure broken over two lines is not put
-together, so its table does not add up and is not read.
+the figures that reconcile are kept (`facts_from_rows`).
 """
 
 from __future__ import annotations
@@ -59,11 +58,17 @@ _NOTED = re.compile(r"[（(]注\d*[)）]?$")
 _CHANGE = re.compile(r"(增加|减少|上升|下降|增长)[-\d]|百分点")
 #: A title, never part of a column's name.
 _TITLE = re.compile(r"情况|构成|划分|分析|单位|币种|适用|附注|^[（(]?[\d一二三四五六七八九十]+[)）、.．]")
+#: The end of a sentence that introduces a table, and what else such a table may list.
+_SENTENCE = re.compile(r"如下|所示|情况[:：]?$")
+_OF_ANOTHER = re.compile(r"成本|费用|支出|贷款|存款|资产|负债|利润")
 _COLUMN_WORDS = re.compile(r"金额|成本|毛利|比重|增减|^营业收入$")
 _BY = re.compile(r"[分按](行业|产品|业务|板块|地区|区域)")
 _NAMES = re.compile(r"^(项目|分类标准|业务类别|类别|分类)$")
 
 _FIGURE = re.compile(r"^[-(（]?\d{1,3}(?:,\d{3})*(?:\.\d+)?[)）]?%?$|^[-(（]?\d+(?:\.\d+)?[)）]?%?$")
+#: An amount to the fen, and one cut off at a line's end.
+_TO_THE_FEN = re.compile(r"^[-(]?\d{1,3}(?:,\d{3})+\.\d\d\)?$")
+_CUT = re.compile(r"^[-(]?\d{1,3}(?:,\d{1,3})*[,.]?\d?$")
 _EMPTY = re.compile(r"^[-－—–]+$|^不适用$|^/$")
 _ONLY_YEAR = re.compile(r"^(19|20)\d\d$")
 #: How far above its first row a header can start, and how far apart its lines are.
@@ -119,7 +124,29 @@ def _cells(items: Sequence[cp.TextItem]) -> list[list[_Cell]]:
             lines[-1].append(cell)
         else:
             lines.append([cell])
-    return [_joined(sorted(line, key=lambda c: c.x)) for line in lines]
+    return _unwrapped([_joined(sorted(line, key=lambda c: c.x)) for line in lines])
+
+
+def _unwrapped(lines: Sequence[list[_Cell]]) -> list[list[_Cell]]:
+    """The lines with each amount set over two of them put together: 联影医疗's `13,152,331,220`
+    over `.92`. Only where the two make an amount to the fen and the first is none by itself, so a
+    figure over another row's is never joined to it."""
+    out = [list(line) for line in lines]
+    for n, line in enumerate(out):
+        for k, cell in enumerate(line):
+            if not _CUT.match(cell.s) or _TO_THE_FEN.match(cell.s):
+                continue
+            for below in out[n + 1 : n + 3]:
+                rest = next(
+                    (c for c in below if c.x < cell.end and c.end > cell.x
+                     and cell.y - c.y <= 18 and _TO_THE_FEN.match(cell.s + c.s)),
+                    None,
+                )  # fmt: skip
+                if rest is not None:
+                    line[k] = _Cell(cell.s + rest.s, min(cell.x, rest.x), max(cell.end, rest.end), cell.y)
+                    below.remove(rest)
+                    break
+    return [line for line in out if line]
 
 
 def _joined(line: Sequence[_Cell]) -> list[_Cell]:
@@ -239,10 +266,16 @@ def _header_at(lines: Sequence[list[_Cell]], first_row: int, scale: int | None, 
     # The fewest lines that say what the columns are, nearest the rows first: above them stand a title
     # and the end of the table before, 广深铁路's `业务` over `分地区`.
     whole_name, whole = columns_of(labels)
+    # The sentence that introduces the table, the nearest first.
+    said = next((t for n in block if len(t := _text(lines[n])) >= 8 and _SENTENCE.search(t)), "")
+    opens = "".join(c.s for c in lines[first_row] if c.centre < names_end)
+    of_revenue = ("收入" in said and not _OF_ANOTHER.search(said)) or (
+        "收入" in opens and _WHOLE.match(opens) is not None  # 国盛金控's `总收入合计`, over its lines
+    )
     for count in range(1, len(labels) + 1):
         used = labels[:count]
         name, columns = columns_of(used)
-        found = _roles(columns, whole, year)
+        found = _roles(columns, whole, year, of_revenue)
         if found is None:
             continue
         revenue, cost, expenditure = found
@@ -287,11 +320,12 @@ def _spanning(line: Sequence[_Cell], spans: Sequence[tuple[float, float]]) -> bo
 
 
 def _roles(
-    columns: Sequence[str], whole: Sequence[str], year: int
+    columns: Sequence[str], whole: Sequence[str], year: int, of_revenue: bool
 ) -> tuple[int, int | None, bool] | None:
     """The revenue column and its cost column, the first of each that is this year's, where the
     header says the table is one of revenue: a cost or a share of the revenue stands beside it.
-    `whole` is everything over each column, its year with it."""
+    `whole` is everything over each column, its year with it, and `of_revenue` whether the sentence
+    over the table, or the total it opens with, says that is what it lists."""
 
     def this_year(k: int) -> bool:
         last = str(year - 1) in whole[k] and str(year) not in whole[k]
@@ -303,8 +337,9 @@ def _roles(
         return None
     cost = next((k for k, c in enumerate(plain) if k > revenue and _COST.match(c)), None)
     shares = [c for c in plain[revenue + 1 :] if _SHARE.match(c)]
-    # `金额` and `占比` alone head anything: 中信银行's loans by region stand under them.
-    named = plain[revenue] != "金额" or any("收入" in c for c in shares)
+    # `金额` and `占比` alone head anything: 中信银行's loans by region stand under them, and 昊海生科's
+    # product lines under a sentence naming their revenue.
+    named = plain[revenue] != "金额" or of_revenue or any("收入" in c for c in shares)
     if cost is None and not (shares and named):
         return None
     return revenue, cost, cost is not None and "支出" in plain[cost]
