@@ -360,9 +360,12 @@ nohup ./xbrl_gate.sh ../../../../libs/muffin-ingest-lib /tmp/old.py /tmp/vocabul
 python3 xbrl_gate_read.py /tmp/gate1                      # while it runs, and after
 ```
 
-It takes about 45 minutes, against more than three hours beside production's runs on the node.
-`dart` and `nse` hold little enough (22,199 and 7,812 documents) to gate on the node in two
-containers with the branch's library on `PYTHONPATH`; their vocabularies differ, so gate them too.
+It takes about 45 minutes, against more than three hours beside production's runs on the node. With
+other work on this machine, `SHARDS=3`. `xbrl_gate_splits.py <out dir>` then counts what happened to
+the splits a reader is shown (`revenue over -> adds up`), and with a kind it prints examples.
+`xbrl_gate_dart.sh` does the same for Korea (4.5 GB, one process, resumes), with `xbrl_vocabulary.py
+dart`. `nse` holds 7,812 documents: gate it on the node in a container with the branch's library on
+`PYTHONPATH`. The vocabularies differ, so gate each regulator a change can touch.
 
 - **Read the list of splits that lost a line, not the counts.** On 2026-12-24 the first gate said
   "gained 394, lost 1", and its list held four defects: GE's products as a chance mix of lines and
@@ -376,6 +379,18 @@ containers with the branch's library on `PYTHONPATH`; their vocabularies differ,
   accession in a one-shot. SEC's parser version stays: a bump makes 150,000 filings due.
 
 ### A reader of PDFs, and two checks from outside the report
+
+- **`scripts/pdf_gate_both.py`** reads every stored Hong Kong report with two copies of the library, a
+  company at a time, so it needs little disk and resumes (4,300 reports, about 70 minutes with two
+  workers a side). `lost <out dir>` lists the reports where a value left, while it runs; `show <out dir>
+  <accession>` prints every figure that differs.
+- **`scripts/pdf_look.py`** shows one report from inside the reader: its splits by year, and for a label
+  the tables holding it and what each reading of them gave.
+- **`scripts/faults.py`** breaks one rule at a time in a copy of the library; every fault must be caught.
+- **One comparison can judge two changes.** Compare production with both together, then read the
+  reports that differ with each alone.
+- **Keep harnesses here, not in a temporary folder.** A restart on 2026-12-26 emptied it, and the
+  comparisons had to be written again.
 
 `scripts/pdf_gate.py` reads every stored Hong Kong report with one copy of the library, and
 `scripts/pdf_gate_checks.py` compares two such readings, then each report's year end with the day it

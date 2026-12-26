@@ -9,7 +9,7 @@
 # edit does not change a running gate. Then: xbrl_gate_read.py <out dir>.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-library="$(cd "$1" && pwd)" old="$2" vocabulary="$3" out="$4" shards=4
+library="$(cd "$1" && pwd)" old="$2" vocabulary="$3" out="$4" shards=${SHARDS:-4}
 raw=/mnt/data/ingest/raw/raw_sec_instance
 mkdir "$out" "$out/lib"
 cp -R "$library/src/muffin_ingest" "$out/lib/"
