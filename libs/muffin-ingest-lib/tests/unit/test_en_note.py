@@ -1466,6 +1466,37 @@ def test_a_title_over_several_columns_is_no_part_of_the_name_under_it() -> None:
     assert names_under(named, units)[0][0].startswith("Britain")
 
 
+def test_a_line_that_goes_on_with_the_name_above_it_is_no_title() -> None:
+    """`and watches` ends where `Retail of jewellery` over it does, and not where a bare `Note`
+    under it does (Chow Sang Sang FY2021): it was dropped for a title."""
+    rest = [NAMES[0], *NAMES[2:]]
+    lines = [
+        line(560, ("Retail", 255, 300)),
+        line(545, ("and", 262, 276), ("watches", 278, 300)),
+        line(530, rest[0], ("Note", 250, 266), *rest[1:]),
+    ]
+    assert names_under(*lines) == (
+        [NAMES[0][0], "Retail and watches Note", *(word for word, _, _ in NAMES[2:])], []
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize(("dash", "edge"), [(300, 300), (297, 303), (288, 303)])
+def test_a_dash_a_bracket_short_of_a_loss_moves_no_column(
+    dash: float, edge: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AMS Public Transport (FY2008): a dash ends 3 points before `(1,321)` does. A dash in the
+    middle of its column (Klabin) ends well before, and is moved."""
+    seen: list[float] = []
+    monkeypatch.setattr(pt, "_name_columns", lambda *a: seen.extend(a[3]))
+    rows = [
+        line(500, ("Revenue", 40, 80), ("1,234", 175, 200), ("\u2013", dash - 4, dash)),
+        line(485, ("Profit", 40, 80), ("5,678", 175, 200), ("\u2013", dash - 4, dash)),
+        line(470, ("Assets", 40, 80), ("9,012", 175, 200), ("(1,321)", 270, 303)),
+    ]
+    list(pt.page_blocks([line(515, ("Bus", 180, 200), ("Coach", 275, 300)), *rows]))
+    assert seen == [200, edge]
+
+
 def test_a_title_cut_by_a_boundary_is_one_title() -> None:
     """`Hong Kong banking operations`, over six columns of Bank of East Asia (FY2018), was cut in
     two and its first half read as part of `Treasury markets`."""

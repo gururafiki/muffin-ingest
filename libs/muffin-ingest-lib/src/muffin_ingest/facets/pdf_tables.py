@@ -546,13 +546,16 @@ def _grid(header: Sequence[Line], data: Sequence[tuple[Line, int | None]]) -> Gr
     size = statistics.median(ln.size for ln, _ in data)
     figures = [w for ln, k in data if k is not None for w in ln.words[k:]]
     # A DASH SET IN THE MIDDLE OF ITS COLUMN (Klabin) ends left of the column's figures and is no
-    # column of its own: it ends where the figures it stands under do.
+    # column of its own: it ends where the figures it stands under do. One that ends a bracket's
+    # width before a loss does stands where it should.
     amounts = [w for w in figures if w.s not in _DASHES]
     for ln, k in data:
         for n in range(k if k is not None else len(ln.words), len(ln.words)):
             w = ln.words[n]
             if w.s in _DASHES and (under := [a for a in amounts if a.x0 <= w.x0 and w.x1 <= a.x1]):
-                ln.words[n] = Word(w.s, w.x0, statistics.median(a.x1 for a in under), w.y, w.size)
+                edge = statistics.median(a.x1 for a in under)
+                if edge - w.x1 > 0.5 * size:
+                    ln.words[n] = Word(w.s, w.x0, edge, w.y, w.size)
     figures = [w for ln, k in data if k is not None for w in ln.words[k:]]
     rights = _right_edges(figures, size)
     while True:
@@ -718,6 +721,7 @@ def _name_columns(
     n = len(grid.names)
     header = _one_line_of_years(header, bounds[0])
     names: list[list[str]] = [[] for _ in range(n)]
+    named: list[list[Sequence[Word]]] = [[] for _ in range(n)]
     before: list[str] = []
     stub: list[str] = []
     years = [_years_over(line, bounds) for line in header]
@@ -740,7 +744,10 @@ def _name_columns(
             if (middle := (p[0].x0 + p[-1].x1) / 2) >= bounds[0] and column(middle) == over
             and not PERIOD.match(_text(p))
         ]  # fmt: skip
-        return _over_a_group(phrase, lower, near * header[at].size)
+        # A line set under a line of the name goes on with it (`Retail of jewellery`, `and watches`
+        # over a bare `Note`).
+        near *= header[at].size
+        return not _lines_up(phrase, named[over], near) and _over_a_group(phrase, lower, near)
 
     for at, (line, own) in enumerate(zip(header, years, strict=True)):
         if own is not None:
@@ -772,6 +779,7 @@ def _name_columns(
                         before.append(_text(phrase))
                     continue
                 names[column((x0 + x1) / 2)].append(_text(phrase))
+                named[column((x0 + x1) / 2)].append(phrase)
     # A NAME WIDER THAN ITS FIGURES starts left of the first column (Alupar's segments of 2011):
     # the one column without a name, where every other has one, is what it names.
     if len(before) == 1 and n > 2 and not names[0] and all(names[1:]):
@@ -791,16 +799,25 @@ _NO_NAME = re.compile(
 )
 
 
-def _over_a_group(phrase: Sequence[Word], lower: Sequence[Sequence[Word]], near: float) -> bool:
-    """Whether a phrase short enough to stand over one column is the title of several: the lines of
-    one name share an edge or their middle, and `Investments`, centred over four columns, shares
-    none with the `Australia` it happens to fall on (Power Assets)."""
-    names = [p for p in lower if not _NO_NAME.match(_text(p))]
+def _lines_up(phrase: Sequence[Word], others: Sequence[Sequence[Word]], near: float) -> bool:
+    """Whether a phrase shares an edge or its middle with another, as the lines of one name do."""
     x0, x1 = phrase[0].x0, phrase[-1].x1
-    return bool(names) and not YEAR.match(_text(phrase)) and not any(
+    return any(
         min(abs(p[0].x0 - x0), abs(p[-1].x1 - x1), abs(p[0].x0 + p[-1].x1 - x0 - x1) / 2) <= near
-        for p in names
-    )  # fmt: skip
+        for p in others
+        if not _NO_NAME.match(_text(p))
+    )
+
+
+def _over_a_group(phrase: Sequence[Word], lower: Sequence[Sequence[Word]], near: float) -> bool:
+    """Whether a phrase short enough to stand over one column is the title of several:
+    `Investments`, centred over four columns, lines up with nothing of the `Australia` it happens to
+    fall on (Power Assets)."""
+    return (
+        any(not _NO_NAME.match(_text(p)) for p in lower)
+        and not YEAR.match(_text(phrase))
+        and not _lines_up(phrase, lower, near)
+    )
 
 
 def _one_line_of_years(header: Sequence[Line], left: float) -> list[Line]:
