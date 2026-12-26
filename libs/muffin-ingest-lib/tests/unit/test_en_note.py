@@ -1539,6 +1539,17 @@ def test_a_line_stands_over_the_rows_that_add_up_to_it_in_every_column() -> None
     assert over_parts(grid(["Turnover", "Operating profit"], chance)) == {}
     one_figure = [("A", ["100", "\u2014"]), ("B", ["60", "\u2014"]), ("C", ["40", "\u2014"])]
     assert over_parts(grid(["Turnover", "Operating profit"], one_figure)) == {}
+    # The nearest run, not the first: 2014's two parts come to 212 for 211, and a third is (1).
+    nearest = [
+        ("CME", ["3,616", "211"]), ("i-CABLE", ["1,666", "(140)"]),
+        ("Telecommunications", ["1,950", "352"]), ("Others", ["\u2014", "(1)"]),
+    ]  # fmt: skip
+    assert over_parts(grid(["Turnover", "Operating profit"], nearest)) == {
+        "CME": ["i-CABLE", "Telecommunications", "Others"]
+    }
+    # Lines that are figures themselves are what a segment earned, not parts of it.
+    sales = [("Food", ["100", "20"]), ("External sales", ["60", "15"]), ("Fees", ["40", "5"])]
+    assert over_parts(grid(["Turnover", "Operating profit"], sales)) == {}
     # A column where a part prints nothing is not compared (Wharf's 2009, a figure lost).
     lost = [("A", ["100", "20", "9"]), ("B", ["60", "15", ""]), ("C", ["40", "5", "4"])]
     assert over_parts(grid(["Turnover", "Operating profit", "Other"], lost)) == {"A": ["B", "C"]}

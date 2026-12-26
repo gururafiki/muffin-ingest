@@ -1048,7 +1048,7 @@ def _lines_over_their_parts(
         whole = grid.rows[n]
         n += 1
         cells = [pt.amount(c) or 0.0 for c in whole.cells]
-        if sum(1 for v in cells if v) < 2 or not whole.label or _is_total(whole.label, vocabulary):
+        if not whole.label or _is_total(whole.label, vocabulary):
             continue
         if any(abs(v - total) <= 1 for v in cells for total in revenues):
             continue
