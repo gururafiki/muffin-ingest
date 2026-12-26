@@ -52,12 +52,15 @@ def page_words(document: object, index: int) -> list[Word]:
     """One page's words, y growing upward.
 
     TEXT SET SIDEWAYS IS DROPPED (page tabs down a margin), unless most of the page is: a wide
-    table is often printed turned, and is turned back here."""
+    table is often printed turned, and is turned back here. SO ARE A FEW WORDS OFF THE PAGE, which
+    nobody sees: Sino Land keeps its layout's style names left of the paper (FY2021). Many are the
+    other half of a spread saved as two pages (NWS Holdings), and its tables run on there."""
     import pypdfium2 as pdfium
     import pypdfium2.raw as raw
 
     assert isinstance(document, pdfium.PdfDocument)
     page = document[index]
+    west, south, east, north = page.get_cropbox()
     textpage = page.get_textpage()
     try:
         handle = textpage.raw
@@ -66,6 +69,7 @@ def page_words(document: object, index: int) -> list[Word]:
         #: (char, x0, x1, y, size, quarter turns); a break is a None.
         chars: list[tuple[str, float, float, float, float, int] | None] = []
         turns: Counter[int] = Counter()
+        off_page: list[int] = []
         for i in range(raw.FPDFText_CountChars(handle)):
             code = raw.FPDFText_GetUnicode(handle, i)
             ch = chr(code) if 0x20 <= code < 0x110000 and code not in (0xFFFE, 0xFFFF) else ""
@@ -73,6 +77,8 @@ def page_words(document: object, index: int) -> list[Word]:
                 chars.append(None)
                 continue
             raw.FPDFText_GetCharOrigin(handle, i, x, y)
+            if not (west <= x.value <= east and south <= y.value <= north):
+                off_page.append(len(chars))
             raw.FPDFText_GetLooseCharBox(handle, i, box)
             size, turn = float(raw.FPDFText_GetFontSize(handle, i)), 0
             if raw.FPDFText_GetMatrix(handle, i, matrix):
@@ -89,6 +95,9 @@ def page_words(document: object, index: int) -> list[Word]:
         if not turns:
             return []
         upright = turns.most_common(1)[0][0]
+        if len(off_page) < 0.1 * turns.total():
+            for i in off_page:
+                chars[i] = None
     finally:
         textpage.close()
         page.close()
@@ -116,7 +125,7 @@ def page_words(document: object, index: int) -> list[Word]:
     return [w for w in (_english(w) for w in words) if w is not None]
 
 
-_DASHES = frozenset("-\u2013\u2014\u2212\u2015")
+_DASHES = frozenset("-\u2010\u2013\u2014\u2212\u2015")
 
 
 def _english(word: Word) -> Word | None:
@@ -189,6 +198,17 @@ def page_columns(words: Sequence[Word]) -> list[list[Word]]:
         [w for w in words if (w.x0 + w.x1) / 2 >= at],
     ]
     if min(map(len, sides)) < 30:
+        return [list(words)]
+
+    # A GUTTER IS WIDER THAN A SPACE. Longfor prints Chinese beside its English, whose lines are
+    # running text, and one gap ran through its table's labels (`Additions to non-current` and
+    # `assets`).
+    def crossed(ln: Line) -> bool:
+        return any(w.x0 < at < w.x1 for w in ln.words) or any(
+            a.x1 <= at <= b.x0 and b.x0 - a.x1 < 0.6 * ln.size for a, b in pairwise(ln.words)
+        )
+
+    if sum(1 for ln in page_lines(words) if crossed(ln)) > 3:
         return [list(words)]
     if all(_labelled_lines(side) >= 8 for side in sides):
         return sides
@@ -296,7 +316,7 @@ def _unspaced(words: list[Word]) -> list[Word]:
 #: An amount, a dash for nothing, or a percentage. `$` may be glued to it.
 _FIGURE = re.compile(
     r"^[(\-\u2013\u2014\u2212]?\s*(?:HK|US|RMB)?\$?\s*[(\-\u2013\u2212]?"
-    r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\)?%?\)?$|^[-\u2013\u2014\u2212\u2015]+$|^(?:nil|n/a)$",
+    r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\)?%?\)?$|^[-\u2010\u2013\u2014\u2212\u2015]+$|^(?:nil|n/a)$",
     re.I,
 )
 YEAR = re.compile(r"^(?:19|20)\d\d(?:/\d\d(?:\d\d)?)?$")
@@ -326,11 +346,21 @@ def _text(words: Sequence[Word]) -> str:
 
 
 _NOTE_WORD = re.compile(r"(?i)^\(?notes?\.?$")
+_FOOTNOTE = re.compile(r"^\(\d{1,2}\)$")
 
 
 def _before_note(label: Sequence[Word]) -> Sequence[Word]:
     at = next((n for n, w in enumerate(label) if n and _NOTE_WORD.match(w.s)), None)
     return label if at is None else label[:at]
+
+
+def _marks_alone(words: Sequence[Word]) -> bool:
+    """A line of footnote marks under the names they mark (Bradesco's `(1)` and `(2)`): numbered one
+    after another, which a line of small losses is not."""
+    if not all(_FOOTNOTE.match(w.s) for w in words):
+        return False
+    marks = [int(w.s[1:-1]) for w in words]
+    return all(b == a + 1 for a, b in pairwise(marks))
 
 
 def _figures_from(line: Line) -> int | None:
@@ -342,11 +372,29 @@ def _figures_from(line: Line) -> int | None:
     # `(Note 8)` closes a label: its number is no figure (Budweiser APAC's non-underlying items).
     while 0 < k < len(line.words) and _NOTE_WORD.match(line.words[k - 1].s):
         k += 1
+    # A YEAR OR A FOOTNOTE'S MARK CLOSING THE LABEL (`Total assets - 2025`, `Costs (2)`), an
+    # ordinary space after it, is no figure; nor is a mark alone at the end of a line of names
+    # (Cemig's `Holding (1)`).
+    for n in (k + 1, k):
+        if (
+            k > 0 and n + 1 < len(line.words)
+            and (YEAR.match(line.words[n].s) or (n == k and _FOOTNOTE.match(line.words[n].s)))
+            and all(w.s in _DASHES for w in line.words[k:n])
+            and all(b.x0 - a.x1 < 0.6 * line.size for a, b in pairwise(line.words[k - 1 : n + 1]))
+            and not all(YEAR.match(w.s) for w in line.words[n + 1 :])
+        ):  # fmt: skip
+            k = n + 1
+            break
+    if _marks_alone(line.words):
+        return None
+    alone = 0 < k == len(line.words) - 1 and _FOOTNOTE.match(line.words[k].s)
+    if alone and len(line.phrases) > 3:
+        return None
     # A NOTE NUMBER (`5`, `4(a)`) before the figures belongs to the label; the caller drops it.
     figures = line.words[k:]
     if not figures or all(YEAR.match(w.s) for w in figures):
         return None
-    if all(re.fullmatch(r"[-\u2013\u2014\u2212\u2015]+", w.s) for w in figures) and k == 0:
+    if all(re.fullmatch(r"[-\u2010\u2013\u2014\u2212\u2015]+", w.s) for w in figures) and k == 0:
         return None
     if k == 0:
         return k
@@ -377,6 +425,8 @@ class Grid:
     #: What names the rows' own column, and every phrase over several columns.
     stub: str = ""
     groups: list[str] = field(default_factory=list)
+    #: The title over each column, where one line of the header sets two or more titles.
+    titles: list[str] = field(default_factory=list)
 
 
 Block = str | Grid
@@ -387,6 +437,7 @@ MAX_HEADER_LINES = 12
 
 def page_blocks(lines: Sequence[Line]) -> list[Block]:
     """The page as paragraphs and grids, in reading order."""
+    lines = _without_page_number(lines)
     if not lines:
         return []
     space = _usual_space(lines)
@@ -418,16 +469,39 @@ def page_blocks(lines: Sequence[Line]) -> list[Block]:
     return out
 
 
+def _without_page_number(lines: Sequence[Line]) -> list[Line]:
+    """The page without the NUMBER PRINTED IN ITS MARGIN between two rows (`68 69` for a spread): a
+    line of short numbers that no other figure of the page ends under. Asia Commercial's made a
+    first column of its own, which took a line of the rows' names for its name."""
+
+    def stands_alone(w: Word, line: Line) -> bool:
+        return re.fullmatch(r"\d{1,3}", w.s) is not None and not any(
+            abs(end - w.x1) <= COLUMN * line.size for end, other in ends if other is not line
+        )
+
+    ends = [(w.x1, ln) for ln in lines for w in ln.words if is_figure(w.s)]
+    return [ln for ln in lines if not all(stands_alone(w, ln) for w in ln.words)]
+
+
+_JOINING = re.compile(r"(?i)^(?:of|the|for|and|to|in|is|are|was|were|by|from|with|as|at|on|a|an)$")
+
+
 def _prose(line: Line, width: float) -> bool:
     """A line of a sentence: one phrase over most of the page, or many words in few phrases. The
     second is what a BILINGUAL page prints, its English set in half the width; and JUSTIFIED text
-    stretches its spaces, so a sentence can hold a gap or two that would part two cells."""
+    stretches its spaces, so a sentence can hold a gap or two that would part two cells, or be all
+    gaps, none of them as wide as a letter is high (Seazen). Such a line has the small words of a
+    sentence, which a line of names set close has not (`Property development Property leasing`)."""
     phrases = line.phrases
     longest = max(phrases, key=lambda p: p[-1].x1 - p[0].x0)
     if longest[-1].x1 - longest[0].x0 > 0.55 * width:
         return True
     lower = sum(1 for w in line.words if re.fullmatch(r"[a-z\u2019']{2,}[,;.]?", w.s))
     if len(line.words) >= 7 and lower >= 4 and len(phrases) <= len(line.words) / 4:
+        return True
+    gap = max((b.x0 - a.x1 for a, b in pairwise(line.words)), default=0.0)
+    joining = sum(1 for w in line.words if _JOINING.match(w.s))
+    if len(line.words) >= 7 and joining >= 3 and gap < line.size:
         return True
     # The last line of a paragraph.
     return len(phrases) == 1 and lower >= 2 and line.words[-1].s.endswith((".", ":", ";"))
@@ -517,14 +591,35 @@ def _header_top(
 def _grid(header: Sequence[Line], data: Sequence[tuple[Line, int | None]]) -> Grid:
     size = statistics.median(ln.size for ln, _ in data)
     figures = [w for ln, k in data if k is not None for w in ln.words[k:]]
-    edges = sorted(w.x1 for w in figures)
-    clusters: list[list[float]] = []
-    for e in edges:
-        if clusters and e - clusters[-1][-1] <= COLUMN * size:
-            clusters[-1].append(e)
-        else:
-            clusters.append([e])
-    rights = [statistics.median(c) for c in clusters]
+    # A DASH SET IN THE MIDDLE OF ITS COLUMN (Klabin) ends left of the column's figures and is no
+    # column of its own: it ends where the figures it stands under do. One that ends a bracket's
+    # width before a loss does stands where it should.
+    amounts = [w for w in figures if w.s not in _DASHES]
+    for ln, k in data:
+        for n in range(k if k is not None else len(ln.words), len(ln.words)):
+            w = ln.words[n]
+            if w.s in _DASHES and (under := [a for a in amounts if a.x0 <= w.x0 and w.x1 <= a.x1]):
+                edge = statistics.median(a.x1 for a in under)
+                if edge - w.x1 > 0.5 * size:
+                    ln.words[n] = Word(w.s, w.x0, edge, w.y, w.size)
+    figures = [w for ln, k in data if k is not None for w in ln.words[k:]]
+    rights = _right_edges(figures, size)
+    while True:
+        alone = _dashes_alone(data, rights)
+        if alone is None:
+            break
+        # A COLUMN OF DASHES beside figures that stand on none of its lines is theirs, its dashes
+        # set at the other side of the column (Caixa Seguridade).
+        at, into = alone
+        for ln, k in data:
+            for n in range(k if k is not None else len(ln.words), len(ln.words)):
+                w = ln.words[n]
+                if _nearest(rights, w.x1) == at:
+                    ln.words[n] = Word(
+                        w.s, min(w.x0, rights[into] - 0.1), rights[into], w.y, w.size
+                    )
+        figures = [w for ln, k in data if k is not None for w in ln.words[k:]]
+        rights = _right_edges(figures, size)
     # A NOTE COLUMN: small whole numbers left of the first amounts.
     columns: list[list[Word]] = [[] for _ in rights]
     for w in figures:
@@ -546,6 +641,32 @@ def _grid(header: Sequence[Line], data: Sequence[tuple[Line, int | None]]) -> Gr
     return grid
 
 
+def _right_edges(figures: Sequence[Word], size: float) -> list[float]:
+    clusters: list[list[float]] = []
+    for e in sorted(w.x1 for w in figures):
+        if clusters and e - clusters[-1][-1] <= COLUMN * size:
+            clusters[-1].append(e)
+        else:
+            clusters.append([e])
+    return [statistics.median(c) for c in clusters]
+
+
+def _dashes_alone(
+    data: Sequence[tuple[Line, int | None]], rights: Sequence[float]
+) -> tuple[int, int] | None:
+    """A column holding nothing but dashes, and the one beside it, right before left, that has a
+    figure on none of its lines."""
+    lines = [{_nearest(rights, w.x1): w.s for w in ln.words[k:]} for ln, k in data if k is not None]
+    for at in range(len(rights)):
+        with_it = [cells for cells in lines if at in cells]
+        if any(cells[at] not in _DASHES for cells in with_it):
+            continue
+        for into in (at + 1, at - 1):
+            if 0 <= into < len(rights) and not any(into in cells for cells in with_it):
+                return at, into
+    return None
+
+
 def _nearest(points: Sequence[float], x: float) -> int:
     return min(range(len(points)), key=lambda k: abs(points[k] - x))
 
@@ -559,13 +680,35 @@ def _boundaries(
 ) -> list[float]:
     """Where each column starts, then where the last one ends. Between two columns' figures the
     boundary goes through the gap that cuts the fewest header words, the widest such gap."""
-    words = [w for ln in header for w in ln.words]
+    # A PERIOD OVER THE COLUMNS names none of them, so its words mark no boundary.
+    phrases = [
+        (phrase, len(ln.phrases) == 1)
+        for ln in header for phrase in ln.phrases
+        if not PERIOD.match(_text(phrase)) and re.search(r"\w", _text(phrase))
+    ]  # fmt: skip
+    words = [w for phrase, _ in phrases for w in phrase]
+    # NOR DOES A TITLE ALONE ON ITS LINE: where every boundary would cut a word, its words are left
+    # out (Banco do Brasil's `Informações Gerenciais por Segmento` over eight names). A long word of
+    # one name is no title (`transportation`).
+    naming = [w for phrase, alone in phrases if not (alone and len(phrase) >= 3) for w in phrase]
     out = []
     for k in range(len(rights)):
         lo, hi = (rights[k - 1], lefts[k]) if k else (min(label_right, lefts[0] - size), lefts[0])
+        # A NAME BETWEEN ONE COLUMN'S RIGHT EDGE AND THE NEXT'S IS THE NEXT'S, so the boundary
+        # stands before it: CITIC's went through the gap in `Hong Kong`, which left the column
+        # without a name.
+        hi = min(
+            [
+                hi,
+                *(p[0].x0 for p, _ in phrases if k and lo <= p[0].x0 and p[-1].x1 <= rights[k] + 1),
+            ]
+        )
         lo, hi = min(lo, hi - 0.5), max(hi, lo + 0.5)
         steps = [lo + (hi - lo) * n / 24 for n in range(25)]
         cuts = [sum(1 for w in words if w.x0 + 0.3 < x < w.x1 - 0.3) for x in steps]
+        if min(cuts):
+            fewer = [sum(1 for w in naming if w.x0 + 0.3 < x < w.x1 - 0.3) for x in steps]
+            cuts = cuts if min(fewer) else fewer
         least = min(cuts)
         runs: list[list[float]] = []
         for x, c in zip(steps, cuts, strict=True):
@@ -632,7 +775,10 @@ def _name_columns(
     grid: Grid, header: Sequence[Line], bounds: Sequence[float], rights: Sequence[float]
 ) -> None:
     n = len(grid.names)
+    header = _one_line_of_years(header, bounds[0])
     names: list[list[str]] = [[] for _ in range(n)]
+    named: list[list[Sequence[Word]]] = [[] for _ in range(n)]
+    before: list[str] = []
     stub: list[str] = []
     years = [_years_over(line, bounds) for line in header]
     repeated = next((y for y in years if y is not None), None)
@@ -647,14 +793,49 @@ def _name_columns(
     def column(x: float) -> int:
         return max([0, *(k for k in range(n) if x >= bounds[k])])
 
-    for line, own in zip(header, years, strict=True):
+    def titles_several(phrase: Sequence[Word], at: int, near: float = 0.5) -> bool:
+        over = column((phrase[0].x0 + phrase[-1].x1) / 2)
+        lower = [
+            p for ln in header[at + 1 :] for p in ln.phrases
+            if (middle := (p[0].x0 + p[-1].x1) / 2) >= bounds[0] and column(middle) == over
+            and not PERIOD.match(_text(p))
+        ]  # fmt: skip
+        # A line set under a line of the name goes on with it (`Retail of jewellery`, `and watches`
+        # over a bare `Note`).
+        near *= header[at].size
+        # One that ends where its column's figures do is that column's (Kerry's `Non current` over
+        # `assets*`, whose mark hangs out).
+        if abs(phrase[-1].x1 - rights[over]) <= near:
+            return False
+        return not _lines_up(phrase, named[over], near) and _over_a_group(phrase, lower, near)
+
+    def beside_the_name(phrase: Sequence[Word], line: Line) -> bool:
+        """`Eliminated` and `Total` set well apart on one line name two columns. Where the first has
+        no figure in this part of the table (Sinofert's results), it names none of them."""
+        over = column((phrase[0].x0 + phrase[-1].x1) / 2)
+        return any(
+            column((p[0].x0 + p[-1].x1) / 2) == over
+            and abs(p[-1].x1 - rights[over]) <= 0.6 * line.size
+            and p[0].x0 - phrase[-1].x1 > 2 * line.size
+            for p in line.phrases
+        )
+
+    for at, (line, own) in enumerate(zip(header, years, strict=True)):
         if own is not None:
             continue
+        titles: list[Sequence[Word]] = []
         for whole in line.phrases:
+            if whole[0].x0 >= bounds[0] and beside_the_name(whole, line):
+                continue
             if PERIOD.match(_text(whole)):
                 grid.groups.append(_text(whole))
                 continue
-            for phrase in _parted(whole, bounds, rights, line.size) if per == 1 else [whole]:
+            pieces = _parted(whole, bounds, rights, line.size) if per == 1 else [whole]
+            # A TITLE CUT BY A BOUNDARY is one title still (`Hong Kong banking operations` over six
+            # columns of Bank of East Asia): its halves only come near the names they fall on.
+            if len(pieces) > 1 and any(titles_several(part, at, 0.25) for part in pieces):
+                pieces = [whole]
+            for phrase in pieces:
                 x0, x1 = phrase[0].x0, phrase[-1].x1
                 if x1 <= bounds[0] + 0.3 * line.size or (x0 + x1) / 2 < bounds[0]:
                     stub.append(_text(phrase))
@@ -664,15 +845,99 @@ def _name_columns(
                     for k in range(first, first + per):
                         names[k].append(_text(phrase))
                     continue
-                if any(x0 + 0.5 < b < x1 - 0.5 for b in bounds[1:-1]) or x0 < bounds[0] - line.size:
+                cut = any(x0 + 0.5 < b < x1 - 0.5 for b in bounds[1:-1])
+                crosses = cut or titles_several(phrase, at)
+                if crosses or x0 < bounds[0] - 1.25 * line.size:
                     grid.groups.append(_text(phrase))
+                    if crosses:
+                        titles.append(phrase)
+                    else:
+                        before.append(_text(phrase))
                     continue
                 names[column((x0 + x1) / 2)].append(_text(phrase))
+                named[column((x0 + x1) / 2)].append(phrase)
+        if len(titles) > 1:
+            middles = [(p[0].x0 + p[-1].x1) / 2 for p in titles]
+            columns = [(a + b) / 2 for a, b in pairwise([*bounds[:-1], rights[-1]])]
+            grid.titles = [_text(titles[_nearest(middles, c)]) for c in columns]
+    # A NAME WIDER THAN ITS FIGURES starts left of the first column (Alupar's segments of 2011):
+    # the one column without a name, where every other has one, is what it names.
+    if len(before) == 1 and n > 2 and not names[0] and all(names[1:]):
+        names[0].append(before[0])
+        grid.groups.remove(before[0])
     for k, parts in enumerate(names):
-        for part in [p for p in parts if YEAR.match(p)]:
+        # A line of years over the columns is not undone by a year above it, in the sentence that
+        # introduces the table (Seazen's `for the years ended 31 December 2013 and 2012`).
+        for part in [p for p in parts if YEAR.match(p)] if grid.years[k] is None else []:
             grid.years[k] = int(part[:4])
         grid.names[k] = _joined([p for p in parts if not YEAR.match(p)])
     grid.stub = " ".join(stub)
+    _years_of_the_halves(grid)
+
+
+#: What a header sets under a name that is no name: a unit, a year, a mark.
+_NO_NAME = re.compile(
+    r"(?i)^\W+$|^\W*(?:(?:H\s?K|US|RMB|R)?\s?\$|RMB|HKD|USD|milli?on|mn|bn|mil\b|milh|audited|unaudited|\d)"
+)
+
+
+def _lines_up(phrase: Sequence[Word], others: Sequence[Sequence[Word]], near: float) -> bool:
+    """Whether a phrase shares an edge or its middle with another, as the lines of one name do."""
+    x0, x1 = phrase[0].x0, phrase[-1].x1
+    return any(
+        min(abs(p[0].x0 - x0), abs(p[-1].x1 - x1), abs(p[0].x0 + p[-1].x1 - x0 - x1) / 2) <= near
+        for p in others
+        if not _NO_NAME.match(_text(p))
+    )
+
+
+def _over_a_group(phrase: Sequence[Word], lower: Sequence[Sequence[Word]], near: float) -> bool:
+    """Whether a phrase short enough to stand over one column is the title of several:
+    `Investments`, centred over four columns, lines up with nothing of the `Australia` it happens to
+    fall on (Power Assets)."""
+    return (
+        any(not _NO_NAME.match(_text(p)) for p in lower)
+        and not YEAR.match(_text(phrase))
+        and not _lines_up(phrase, lower, near)
+    )
+
+
+def _one_line_of_years(header: Sequence[Line], left: float) -> list[Line]:
+    """YEARS SET AT TWO HEIGHTS IN ONE ROW are one line of years: a year with `(restated)` under it
+    stands half a line above its neighbours (Totvs), and alone names only its own columns."""
+    out: list[Line] = []
+    for line in header:
+        over = [w for w in line.words if (w.x0 + w.x1) / 2 >= left]
+        before = [w for w in out[-1].words if (w.x0 + w.x1) / 2 >= left] if out else []
+        if (
+            over
+            and before
+            and all(YEAR.match(w.s) for w in (*over, *before))
+            and abs(out[-1].y - line.y) < line.size
+            and not any(a.x0 < b.x1 and b.x0 < a.x1 for a in over for b in before)
+        ):
+            words = sorted((*out[-1].words, *line.words), key=lambda w: w.x0)
+            out[-1] = Line(line.y, line.size, words, line.space)
+        else:
+            out.append(line)
+    return out
+
+
+def _years_of_the_halves(grid: Grid) -> None:
+    """A YEAR OVER EACH HALF OF A TABLE THAT NAMES ITS COLUMNS TWICE is every column's of that half,
+    wherever it stands: Motiva sets `2024` a line above `2025`, over `(restated)`, and each year was
+    taken for the one column under it."""
+    half = len(grid.names) // 2
+    bare = [re.sub(r"\s*\([^)]*\)\s*", " ", name).strip() for name in grid.names]
+    sides = [{y for y in side if y is not None} for side in (grid.years[:half], grid.years[half:])]
+    if (
+        half > 1
+        and all(bare)
+        and bare[:half] == bare[half:]
+        and [len(side) for side in sides] == [1, 1]
+        and sides[0] != sides[1]
+    ):
+        grid.years = [y for side in sides for y in list(side) * half]
 
 
 _YEAR_WORD = re.compile(r"(?i)^(?:year|fy)$")
@@ -738,6 +1003,11 @@ PERIOD = re.compile(
     rf"(?i)^\(?(?:for\s+the\s+)?(?:financial\s+)?(?:years?|periods?|\w+\s+months)\s+ended\b"
     rf"|^(?:as\s+)?at\s+(?:\d{{1,2}}\s+)?(?:{_MONTHS})\b|^\d{{1,2}}\s+(?:{_MONTHS})\b"
     rf"|^(?:{_MONTHS})\s+\d"
+    # Portuguese, and the unit set beside it: `Exercício/2025`, `31 de dezembro de 2025`, `R$ mil`.
+    r"|^(?:no\s+)?exerc[ií]cios?\b(?:\s*/|\s+(?:de|findos?|encerrados?|social)\b|$)"
+    r"|^(?:em\s+)?\d{1,2}\s+de\s+[a-zç]+(?:\s+de\s+(?:19|20)\d\d)?$"
+    r"|^\(?(?:em\s+)?R\$\s+(?:mil|milh)"
+    r"|^\(?(?:valores\s+)?(?:expresso\w*\s+)?em\s+milh"
 )
 
 
@@ -761,8 +1031,8 @@ def amount(cell: str) -> float | None:
         r"(?i)^\(?(?:hk|us|rmb)?\$|rmb", lambda m: "(" if m.group(0)[0] == "(" else "", cell
     )
     text = text.replace(",", "").replace(" ", "")
-    negative = text.startswith(("(", "-", "\u2013", "\u2212"))
-    text = text.strip("()-\u2013\u2212")
+    negative = text.startswith(("(", "-", "\u2010", "\u2013", "\u2212"))
+    text = text.strip("()-\u2010\u2013\u2212")
     if not re.fullmatch(r"\d+(?:\.\d+)?", text):
         return None
     return -float(text) if negative else float(text)

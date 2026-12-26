@@ -20,11 +20,16 @@ figure asserted here was read off the page.
 
 from __future__ import annotations
 
+import ctypes
 import json
 import re
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
 
+import pypdfium2 as pdfium
+import pypdfium2.raw as pdfium_c
 import pytest
 
 from muffin_ingest.facets import cn_child, en_note
@@ -1246,6 +1251,30 @@ def test_a_split_no_reading_found_before(
     assert sorted(split(read(name), axis, "revenue", f"{year}-12-31").values()) == expected
 
 
+def test_a_list_of_a_table_stands_under_the_table_s_own_heading() -> None:
+    """Swire's `Expenses by Nature` is printed in sections (`Amortisation of`, `Auditors'
+    remuneration`), whose titles pushed the table's heading out of what was looked at, and its costs
+    were read as revenue by type."""
+    sections = ["Depreciation of", "Amortisation of", "Impairment of", "Lease rentals", "Audit"]
+    groups: list[str] = []
+
+    def rows(*names: str) -> pt.Grid:
+        body = [pt.Row(name, ["2", "2"]) for name in names]
+        return pt.Grid(["", ""], body, [2019, 2018], "", groups)
+
+    def folded(heading: str) -> list[pt.Block]:
+        page: list[pt.Block] = [heading, "The details", "as follows:", rows("Stocks", "Staff")]
+        for title in sections:
+            page += [title, rows("land", "plant")]
+        page += [pt.ONE_LIST, rows("Stocks", "Staff", *sections)]
+        return en_note._read_as(page, 2019, {14.0}, VOCABULARY.note, folded=True)[0]
+
+    assert en_note.DOWN_THE_ROWS not in folded("6. Expenses by Nature")
+    assert en_note.DOWN_THE_ROWS in folded("6. Revenue")
+    # TravelSky's services stand under how their revenue is recognised.
+    assert en_note.DOWN_THE_ROWS in folded("Timing of revenue recognition: over time")
+
+
 def test_a_list_goes_on_under_its_subtotal() -> None:
     blocks = pt.by_section(conch_venture())
     lists = [[r.label for r in b.rows] for b in blocks if isinstance(b, pt.Grid)]
@@ -1430,3 +1459,496 @@ def test_the_number_of_a_note_closing_a_label_is_no_figure() -> None:
     noted = line(600, ("items", 90, 120), ("(Note", 123, 140), ("8)", 142, 150), ("(83)", 460, 480))
     assert pt._figures_from(noted) == 3
     assert [w.s for w in pt._before_note(noted.words[:3])] == ["items"]
+
+
+NAMES = (
+    ("Britain", 165, 200),
+    ("Australia", 258, 300),
+    ("Others", 370, 400),
+    ("Total", 478, 500),
+)
+
+
+def test_a_first_year_in_the_header_dates_the_rows_above_the_second() -> None:
+    """Wharf's `For the year ended 2010` stands among the units over its table and `For the year
+    ended 2009` over the lower half of it: 2010's figures were stored under 2009."""
+
+    def years(groups: list[str], stub: str) -> list[tuple[list[str], list[str]]]:
+        rows = [
+            pt.Row("Property", ["8,669", "6,545"]),
+            pt.Row("Logistics", ["3,426", "1,792"]),
+            pt.Row("For the year ended 2009", []),
+            pt.Row("Property", ["8,192", "6,191"]),
+            pt.Row("Logistics", ["3,091", "1,418"]),
+        ]
+        grid = pt.Grid(["Turnover", "Operating profit"], rows, [None, None], stub, groups)
+        return [
+            (g.groups, [r.cells[0] for r in g.rows if r.cells]) for g in en_note._years_down(grid)
+        ]
+
+    apart = [
+        (["For the year 2010"], ["8,669", "3,426"]),
+        (["For the year 2009"], ["8,192", "3,091"]),
+    ]
+    assert years([], "For the year ended 2010") == apart
+    assert years(["For the year ended 2010"], "") == apart
+    # With no year over it, or two, nothing says when the first half is of.
+    whole = ["8,669", "3,426", "8,192", "3,091"]
+    assert years([], "") == [([], whole)]
+    assert years(["2010 and 2009"], "") == [(["2010 and 2009"], whole)]
+
+
+#: Wharf's segments for 2010, each over what it is made of (some lines and columns left out).
+WHARF = [
+    ("Property investment", ["8,669", "6,545", "87", "35,491"]),
+    ("Hong Kong", ["7,043", "5,991", "\u2014", "32,618"]),
+    ("Mainland China", ["470", "223", "87", "2,550"]),
+    ("Hotels", ["1,156", "331", "\u2014", "323"]),
+    ("Logistics", ["3,426", "1,792", "447", "2,477"]),
+    ("Terminals", ["3,252", "1,712", "10", "1,805"]),
+    ("Others", ["174", "80", "437", "672"]),
+    ("CME", ["3,682", "(62)", "1", "(102)"]),
+    ("i-CABLE", ["2,002", "(250)", "1", "(290)"]),
+    ("Telecommunications", ["1,680", "201", "\u2014", "201"]),
+    ("Others", ["\u2014", "(13)", "\u2014", "(13)"]),
+    ("Investment and others", ["291", "188", "116", "(18)"]),
+    ("Inter-segment revenue", ["(297)", "\u2014", "\u2014", "\u2014"]),
+    ("Group total", ["15,771", "8,463", "651", "37,848"]),
+]
+WHARF_COLUMNS = ["Turnover", "Operating profit", "Other", "Profit before taxation"]
+
+
+def over_parts(table: pt.Grid, revenue: float = 15_771.0) -> dict[str, list[str]]:
+    found = en_note._lines_over_their_parts(table, {revenue}, VOCABULARY.note)
+    return {whole.label: [p.label for p in parts] for whole, parts in found}
+
+
+def test_a_segment_printed_over_its_parts_keeps_the_split_and_its_parts_stand_beside_it() -> None:
+    """Wharf's `Logistics` stands over `Terminals` and `Others`: read as one list, the segments
+    came to the revenue only by leaving some out and counting parts of others."""
+    statement = en_note.Statement(0, en_note.Unit("HKD", 1e6), [("Revenue", 15_771.0, 0)])
+    table: pt.Block = grid(WHARF_COLUMNS, WHARF)
+    blocks = ["Segment information", "Year ended 31 December 2010", table]
+    note = en_note._read_blocks(
+        blocks, VOCABULARY.note, statement, statement.unit, (2010, 12, 31), "hkex:",
+        dict(VOCABULARY.axes),
+    )  # fmt: skip
+    stored = {
+        (f.member_code.removeprefix("hkex:"), f.partition_id): round(f.value / 1e6)
+        for f in note.facts
+        if f.metric_code == "revenue"
+    }
+    assert {name: v for (name, placed), v in stored.items() if placed} == {
+        "Property investment": 8_669, "Logistics": 3_426, "CME": 3_682,
+        "Investment and others": 291,
+    }  # fmt: skip
+    assert {name: v for (name, placed), v in stored.items() if not placed} == {
+        "Property investment \u2013 Hong Kong": 7_043,
+        "Property investment \u2013 Mainland China": 470,
+        "Property investment \u2013 Hotels": 1_156,
+        "Logistics \u2013 Terminals": 3_252,
+        "Logistics \u2013 Others": 174,
+        "CME \u2013 i-CABLE": 2_002,
+        "CME \u2013 Telecommunications": 1_680,
+        "Inter-segment revenue elimination": -297,
+    }
+    # Every row the page prints is kept as printed.
+    assert [r[0] for r in note.printed[0].rows if r[0]] == [label for label, _ in WHARF]
+
+
+def test_a_line_worth_the_same_in_two_years_has_each_year_s_own_parts() -> None:
+    """Wharf's depreciation of CME is 890 in 2008 and in 2007, and its parts are not the same."""
+    rows = [
+        ("CME", ["890", "700", "890", "600"]),
+        ("Pay television", ["328", "400", "318", "350"]),
+        ("Telecommunications", ["562", "300", "572", "250"]),
+    ]
+    table = pt.Grid(
+        ["Depreciation", "Capital expenditure"] * 2, [pt.Row(a, b) for a, b in rows],
+        [2008, 2008, 2007, 2007],
+    )  # fmt: skip
+
+    def parts(blocks: list[pt.Block], *facts: tuple[str, str, float]) -> dict[str, float]:
+        note = sn.NoteRead()
+        note.facts = [
+            SegmentFact(
+                axis="hkex:segments",
+                member_code="hkex:CME",
+                metric_code=metric,
+                period_type="annual",
+                period_start="",
+                period_ending=end,
+                value=value * 1e6,
+                currency="HKD",
+                parent_axis=None,
+                parent_member=None,
+                reconciled_to=None,
+                partition_id=1,
+            )
+            for metric, end, value in facts
+        ]
+        kept = en_note._parts_of(blocks, 2008, {9_999.0}, VOCABULARY.note, note, "hkex:", 1e6)
+        return {
+            f"{str(f.period_ending)[:4]} {f.member_code[5:]}": round(f.value / 1e6) for f in kept
+        }
+
+    assert parts([table], ("depreciation", "2007-12-31", 890.0)) == {
+        "2007 CME \u2013 Pay television": 318, "2007 CME \u2013 Telecommunications": 572,
+    }  # fmt: skip
+    assert parts([table], ("depreciation", "2008-12-31", 890.0)) == {
+        "2008 CME \u2013 Pay television": 328, "2008 CME \u2013 Telecommunications": 562,
+    }  # fmt: skip
+    # The figure decides between two of one year; a year no column has leaves two answers, so none.
+    level = [pt.Row(r.label, [r.cells[0], r.cells[2]]) for r in table.rows]
+    same = pt.Grid(["Depreciation", "Capital expenditure"], level, [2008, 2008])
+    assert parts([same], ("capital_expenditure", "2008-12-31", 890.0)) == {
+        "2008 CME \u2013 Pay television": 318, "2008 CME \u2013 Telecommunications": 572,
+    }  # fmt: skip
+    assert parts([table], ("depreciation", "2005-12-31", 890.0)) == {}
+
+
+def test_a_line_stands_over_the_rows_that_add_up_to_it_in_every_column() -> None:
+    names = ["Hong Kong", "Mainland China", "Hotels"]
+    # The run nearest the line: CME's third part is all dashes but a result of (13).
+    assert over_parts(grid(WHARF_COLUMNS, WHARF)) == {
+        "Property investment": names,
+        "Logistics": ["Terminals", "Others"],
+        "CME": ["i-CABLE", "Telecommunications", "Others"],
+    }
+    # Two rows that come to a third in one column say nothing: 100 is 60 and 40 by chance.
+    chance = [("A", ["100", "20"]), ("B", ["60", "30"]), ("C", ["40", "10"])]
+    assert over_parts(grid(["Turnover", "Operating profit"], chance)) == {}
+    one_figure = [("A", ["100", "\u2014"]), ("B", ["60", "\u2014"]), ("C", ["40", "\u2014"])]
+    assert over_parts(grid(["Turnover", "Operating profit"], one_figure)) == {}
+    # The nearest run, not the first: 2014's two parts come to 212 for 211, and a third is (1).
+    nearest = [
+        ("CME", ["3,616", "211"]), ("i-CABLE", ["1,666", "(140)"]),
+        ("Telecommunications", ["1,950", "352"]), ("Others", ["\u2014", "(1)"]),
+    ]  # fmt: skip
+    assert over_parts(grid(["Turnover", "Operating profit"], nearest)) == {
+        "CME": ["i-CABLE", "Telecommunications", "Others"]
+    }
+    # Lines that are figures themselves are what a segment earned, not parts of it.
+    sales = [("Food", ["100", "20"]), ("External sales", ["60", "15"]), ("Fees", ["40", "5"])]
+    assert over_parts(grid(["Turnover", "Operating profit"], sales)) == {}
+    # A column where a part prints nothing is not compared (Wharf's 2009, a figure lost).
+    lost = [("A", ["100", "20", "9"]), ("B", ["60", "15", ""]), ("C", ["40", "5", "4"])]
+    assert over_parts(grid(["Turnover", "Operating profit", "Other"], lost)) == {"A": ["B", "C"]}
+    # The company's own revenue over its segments is no segment over its parts.
+    assert over_parts(grid(["Turnover", "Operating profit"], [*lost]), 100.0) == {}
+    # Years down the columns, or segments across them: the rows are lists, and `_read_as` has
+    # rules of its own for those.
+    assert over_parts(grid(["2010", "2009", ""], lost)) == {}
+
+
+def test_what_segments_sell_each_other_is_taken_out_only_where_they_are_the_rows() -> None:
+    def label(name: str, cells: list[str]) -> str:
+        return en_note._taken_out(pt.Row(name, cells), VOCABULARY.note).label
+
+    assert (
+        label("Inter-segment revenue", ["(297)", "\u2014"]) == "Inter-segment revenue elimination"
+    )
+    # A sale, not what is taken out; nothing at all; and a segment that lost money.
+    assert label("Inter-segment revenue", ["297", "\u2014"]) == "Inter-segment revenue"
+    assert label("Inter-segment revenue", ["\u2014", "\u2014"]) == "Inter-segment revenue"
+    assert label("CME", ["(62)", "(102)"]) == "CME"
+
+
+def names_under(*header: pt.Line) -> tuple[list[str], list[str]]:
+    """The names and the titles of a table of four columns ending at 200, 300, 400 and 500."""
+    lines = {"Revenue": "1,234", "Profit": "5,678", "Assets": "9,012"}
+    rows = [
+        line(500 - 15 * n, (name, 40, 80), *((v, x - 25, x) for x in (200, 300, 400, 500)))
+        for n, (name, v) in enumerate(lines.items())
+    ]
+    (grid,) = [b for b in pt.page_blocks([*header, *rows]) if isinstance(b, pt.Grid)]
+    return grid.names, grid.groups
+
+
+def test_a_title_over_several_columns_is_no_part_of_the_name_under_it() -> None:
+    """`Investments`, over three columns, fell on `Australia` alone (Power Assets FY2024)."""
+    names = [word for word, _, _ in NAMES]
+    title = line(545, ("Investments", 238, 290))
+    assert names_under(title, line(530, *NAMES)) == (names, ["Investments"])
+    # The first line of a name shares an edge, or its middle, with the rest of it.
+    for first in (("South", 275, 300), ("New", 258, 276), ("Eastern", 262, 296)):
+        found, titles = names_under(line(545, first), line(530, *NAMES))
+        assert (found[1], titles) == (f"{first[0]} Australia", []), first
+    # A unit under the names is no name, however it is spaced: what stands over it is its column's.
+    named = line(530, ("Britain", 160, 192), *NAMES[1:])
+    for unit in ("$m", "HK$\u2019000", "H K$\u2019000"):
+        units = line(515, *((unit, x - 12, x) for x in (200, 300, 400, 500)))
+        assert names_under(named, units)[0][0].startswith("Britain"), unit
+
+
+def test_a_line_that_goes_on_with_the_name_above_it_is_no_title() -> None:
+    """`and watches` ends where `Retail of jewellery` over it does, and not where a bare `Note`
+    under it does (Chow Sang Sang FY2021): it was dropped for a title."""
+    rest = [NAMES[0], *NAMES[2:]]
+    lines = [
+        line(560, ("Retail", 255, 300)),
+        line(545, ("and", 262, 276), ("watches", 278, 300)),
+        line(530, rest[0], ("Note", 250, 266), *rest[1:]),
+    ]
+    assert names_under(*lines) == (
+        [NAMES[0][0], "Retail and watches Note", *(word for word, _, _ in NAMES[2:])], []
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize(("dash", "edge"), [(300, 300), (297, 303), (288, 303)])
+def test_a_dash_a_bracket_short_of_a_loss_moves_no_column(
+    dash: float, edge: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AMS Public Transport (FY2008): a dash ends 3 points before `(1,321)` does. A dash in the
+    middle of its column (Klabin) ends well before, and is moved."""
+    seen: list[float] = []
+    monkeypatch.setattr(pt, "_name_columns", lambda *a: seen.extend(a[3]))
+    rows = [
+        line(500, ("Revenue", 40, 80), ("1,234", 175, 200), ("\u2013", dash - 4, dash)),
+        line(485, ("Profit", 40, 80), ("5,678", 175, 200), ("\u2013", dash - 4, dash)),
+        line(470, ("Assets", 40, 80), ("9,012", 175, 200), ("(1,321)", 270, 303)),
+    ]
+    list(pt.page_blocks([line(515, ("Bus", 180, 200), ("Coach", 275, 300)), *rows]))
+    assert seen == [200, edge]
+
+
+def test_a_boundary_stands_before_a_name_and_not_in_a_gap_of_it() -> None:
+    """`Property` over `Mainland` and `Hong Kong` (CITIC Pacific FY2013): the one gap that cut no
+    word was the one inside `Hong Kong`, whose column was left without a name."""
+    title = line(545, ("Property", 296, 356))
+    under = line(530, NAMES[0], NAMES[1], ("Hong", 350, 362), ("Kong", 366, 400), NAMES[3])
+    names, titles = names_under(title, under)
+    assert names == [NAMES[0][0], NAMES[1][0], "Hong Kong", NAMES[3][0]]
+    assert titles == ["Property"]
+
+
+def test_a_title_cut_by_a_boundary_is_one_title() -> None:
+    """`Hong Kong banking operations`, over six columns of Bank of East Asia (FY2018), was cut in
+    two and its first half read as part of `Treasury markets`."""
+    title = line(545, ("Hong", 265, 283), ("Kong", 285, 304), ("banking", 307, 335),
+                 ("operations", 338, 398))  # fmt: skip
+    assert names_under(title, line(530, *NAMES))[0] == [word for word, _, _ in NAMES]
+
+
+def test_a_first_name_wider_than_its_figures_names_the_first_column() -> None:
+    wide = ("Bulk", 70, 95), ("Materials", 98, 200)
+    assert names_under(line(530, *wide, *NAMES[1:]))[0][0] == "Bulk Materials"
+
+
+def test_a_statement_of_changes_in_equity_is_no_split() -> None:
+    """MTR's FY2010 total comprehensive income, 12,459 m by reserve and retained profits, came
+    within half a percent of a revenue its notes print."""
+    grid = pt.Grid(["Share capital", "Hedging reserve", "Retained profits", "Total equity"], [])
+    assert en_note._of_equity(grid)
+    assert not en_note._of_equity(pt.Grid(["Property", "Equity trading", "Reserves", "Total"], []))
+
+
+def test_a_row_label_level_with_the_units_makes_no_title_of_a_name() -> None:
+    """`Turnover` over `HK$ Million`, on the line `For the year ended 2010` starts (Wharf)."""
+    said = (
+        ("For", 40, 55),
+        ("the", 57, 70),
+        ("year", 72, 90),
+        ("ended", 92, 118),
+        ("2010", 120, 138),
+    )
+    units = line(515, *said, *(("$m", x - 14, x) for x in (200, 300, 400, 500)))
+    first = ("Turnover", 150, 192)
+    assert names_under(line(530, first, *NAMES[1:]), units)[0][0].startswith("Turnover")
+
+
+def test_a_footnote_mark_under_a_name_is_no_name() -> None:
+    """`Others *` with a second `*` set just under it (Asia Commercial FY2007): the mark put a
+    boundary through the name, and made a title of the name beside it."""
+    marked = line(530, NAMES[0], ("Others", 270, 296), ("*", 296.5, 299), *NAMES[2:])
+    names, titles = names_under(marked, line(522, ("*", 301, 303)))
+    assert [names[1][:6], *names[2:]] == ["Others", *(word for word, _, _ in NAMES[2:])]
+    assert titles == []
+    # Nor is the name over it a title, where the mark stands under no edge of it.
+    assert names_under(line(530, *NAMES), line(522, ("*", 391, 393)))[1] == []
+
+
+def test_a_name_whose_column_holds_nothing_is_no_part_of_the_next_ones() -> None:
+    """`Eliminated` and `Total` (Sinofert FY2007): the results of the segments print nothing under
+    the first, and the total was `Eliminated Total`, a third segment."""
+    header = line(530, *NAMES[:3], ("Eliminated", 425, 455), ("Total", 482, 500))
+    assert names_under(header)[0] == [*(word for word, _, _ in NAMES[:3]), "Total"]
+    # Two words of one name stand closer than two names do.
+    header = line(530, *NAMES[:3], ("Mainland", 445, 474), ("China", 480, 500))
+    assert names_under(header)[0][3] == "Mainland China"
+
+
+def test_a_page_number_in_the_margin_is_no_column() -> None:
+    """`68 69`, printed beside two rows of a table (Asia Commercial FY2010), made a first column,
+    which took a line of the rows' names (`The People's Republic of`) for its name."""
+    rows = [
+        line(500 - 15 * n, (name, 40, 80), *(("1,234", x - 25, x) for x in (200, 300, 400, 500)))
+        for n, name in enumerate(("Revenue", "Profit", "Assets"))
+    ]
+    header = line(530, *NAMES)
+    (grid,) = pt.page_blocks(
+        [header, *rows[:2], line(478, ("68", 10, 20), ("69", 120, 130)), rows[2]]
+    )
+    assert isinstance(grid, pt.Grid)
+    assert grid.names == [word for word, _, _ in NAMES]
+    assert [r.label for r in grid.rows] == ["Revenue", "Profit", "Assets"]
+    # A row's one figure, under the others of its column, is a figure.
+    (grid,) = pt.page_blocks([header, *rows[:2], line(478, ("69", 290, 300)), rows[2]])
+    assert isinstance(grid, pt.Grid)
+    assert ["", "69", "", ""] in [r.cells for r in grid.rows]
+
+
+def words_of_a_page(*texts: tuple[str, float]) -> list[str]:
+    """The words read off a page 300 points wide with each text set at its x."""
+    document = pdfium.PdfDocument.new()
+    page = document.new_page(300, 200)
+    font = pdfium_c.FPDFText_LoadStandardFont(document.raw, b"Helvetica")
+    for text, x in texts:
+        shape = pdfium_c.FPDFPageObj_CreateTextObj(document.raw, font, 10)
+        pdfium_c.FPDFText_SetText(shape, (ctypes.c_ushort * (len(text) + 1))(*map(ord, text), 0))
+        pdfium_c.FPDFPageObj_Transform(shape, 1, 0, 0, 1, x, 100)
+        pdfium_c.FPDFPage_InsertObject(page.raw, shape)
+    pdfium_c.FPDFPage_GenerateContent(page.raw)
+    return [w.s for w in pt.page_words(document, 0)]
+
+
+def test_a_few_words_off_the_page_are_not_read() -> None:
+    """Sino Land's report of 2021 keeps its layout's style names left of the paper: they were the
+    page's left edge, so the heading above a table read as part of its header."""
+    printed = [("Revenue" * 6, 5), ("Profit" * 6, 5)]
+    assert len(words_of_a_page(("Body", -80), *printed, ("X", 320))) == 2
+
+
+def test_the_other_half_of_a_spread_is_read() -> None:
+    """NWS Holdings saves a spread as two pages, each with the words of both (FY2020 to FY2023):
+    its segments' columns run from one to the other."""
+    assert words_of_a_page(("Roads", 40), ("Construction", 340)) == ["Roads", "Construction"]
+
+
+def test_a_total_without_a_label_is_what_its_column_comes_to() -> None:
+    """Asia Commercial's places (FY2010) end in a line of totals with no label: its non-current
+    assets add up to theirs and stood beside the split."""
+    places = [("China", ["646", "20"]), ("Hong Kong", ["130", "61"]), ("Switzerland", ["1", "22"])]
+    names = ["Revenues from external customers", "Non-current assets"]
+
+    def found_in(rows: list[tuple[str, list[str]]], revenue: float) -> dict[str, tuple[int, float]]:
+        return en_note._totals_down(grid(names, rows), VOCABULARY.note, revenue)
+
+    found = found_in([*places, ("", ["777", "103"])], 777)
+    assert found["long_lived_assets"] == (3, 103)
+    # One that adds up nothing is a place whose name is lost.
+    lost = [*places, ("", ["223", "7"]), ("Total", ["1,000", "110"])]
+    found = found_in(lost, 1000)
+    assert found["long_lived_assets"] == (4, 110)
+    # A place that happens to equal the ones above it has a name.
+    equal = [*places[:2], ("Switzerland", ["776", "81"]), ("Total", ["1,552", "162"])]
+    found = found_in(equal, 1000)
+    assert found["long_lived_assets"] == (3, 162)
+    # Kerry's results by market (FY2025) have one under each kind of property, and one of all.
+    kinds = [("China", ["3,760", "20"]), ("Hong Kong", ["1,040", "61"]), ("", ["4,800", "81"])]
+    found = found_in([*kinds, *kinds, ("", ["9,600", "162"])], 9_600)
+    assert "long_lived_assets" not in found
+    # With more places after it, it is a part of the company.
+    found = found_in([*kinds, ("Japan", ["4,800", "5"])], 4_800)
+    assert "long_lived_assets" not in found
+    # What a new standard adds to each segment (Hong Kong and China Gas FY2019) is no split.
+    assert "long_lived_assets" not in found_in([*places, ("", ["777", "103"])], 40_628)
+
+
+def test_a_first_line_that_ends_where_the_figures_do_is_no_title() -> None:
+    """Kerry's `Non current` over `assets*` (FY2009): the mark hangs out of the column, so the two
+    lines share no edge."""
+    header = line(530, *NAMES[:3], ("assets*", 474, 506))
+    names, titles = names_under(line(545, ("Non", 448, 466), ("current", 469, 500)), header)
+    assert (names[3], titles) == ("Non current assets*", [])
+
+
+def test_columns_named_alike_are_told_apart_by_their_titles() -> None:
+    """Hopson sets `SC` and `NC` under `Property development` and under `Commercial properties`."""
+    names = [("SC", 188, 200), ("NC", 288, 300), ("SC", 388, 400), ("NC", 488, 500)]
+    titles = line(545, ("Property", 200, 235), ("development", 238, 290),
+                  ("Commercial", 402, 440), ("properties", 443, 485))  # fmt: skip
+    rows = [
+        line(500 - 15 * n, (name, 40, 80), *(("1,234", x - 25, x) for x in (200, 300, 400, 500)))
+        for n, name in enumerate(("Revenue", "Profit", "Assets"))
+    ]
+
+    def named(*columns: tuple[str, float, float]) -> list[str]:
+        # The unit over the figures, and one title of them all, stand between.
+        units = line(515, *(("HK$\u2019000", x - 24, x) for x in (200, 300, 400, 500)))
+        whole = line(538, ("Reportable", 270, 330), ("segments", 333, 380))
+        page = pt.page_blocks([titles, whole, line(530, *columns), units, *rows])
+        report = cast("en_note.Report", SimpleNamespace(blocks=lambda _: page))
+        (table,) = en_note.note_blocks(report, [0], 2025)
+        assert isinstance(table, pt.Grid)
+        return table.names
+
+    one, two = "Property development \u2013 ", "Commercial properties \u2013 "
+    assert named(*names) == [f"{one}SC", f"{one}NC", f"{two}SC", f"{two}NC"]
+    # Two figures of each segment, and names that differ already, are left as they are.
+    figures = [("Revenue", 170, 200), ("Results", 270, 300), ("Revenue", 370, 400),
+               ("Results", 470, 500)]  # fmt: skip
+    assert named(*figures) == ["Revenue", "Results", "Revenue", "Results"]
+    assert named(*NAMES) == [word for word, _, _ in NAMES]
+
+
+def test_a_name_printed_in_two_columns_is_one_name() -> None:
+    assert en_note._labelled("Giordano Ladies Giordano Ladies") == "Giordano Ladies"
+    assert en_note._labelled("BSX BSX") == "BSX"
+    assert en_note._labelled("Hong Kong") == "Hong Kong"
+
+
+def test_a_year_in_the_sentence_above_does_not_undo_the_line_of_years() -> None:
+    """Seazen's revenue (FY2013): the sentence that introduces it, set wide, ends in `2013`, over
+    the column of 2012."""
+    rows = [
+        line(500 - 15 * n, (name, 40, 80), ("1,234", 175, 200), ("5,678", 275, 300))
+        for n, name in enumerate(("Sales", "Rents", "Others"))
+    ]
+    years = line(530, ("2013", 180, 200), ("2012", 280, 300))
+    said = line(545, ("ended", 178, 200), ("2013", 280, 300))
+    (table,) = pt.page_blocks([said, years, *rows])
+    assert isinstance(table, pt.Grid)
+    assert table.years == [2013, 2012]
+
+
+@pytest.mark.parametrize(("gap", "columns"), [(2.0, 1), (24.0, 2)])
+def test_a_gutter_is_wider_than_a_space(gap: float, columns: int) -> None:
+    """Longfor's page (FY2022): its English is running text set to the right of a table's labels,
+    and one space ran down through them."""
+    words: list[pt.Word] = []
+    for n in range(12):
+        y = 700 - 15 * n
+        words += [pt.Word("Additions", 60, 110, y, 8), pt.Word("to", 113, 125, y, 8),
+                  pt.Word("current", 128, 250, y, 8)]  # fmt: skip
+        words += [pt.Word("assets", 250 + gap + 30 * k, 276 + gap + 30 * k, y, 8) for k in range(8)]
+    assert len(pt.page_columns(words)) == columns
+
+
+def test_a_sentence_set_wide_is_no_line_of_names() -> None:
+    """Seazen's `Turnover of the Group consists of the following` (FY2013) is stretched to its
+    column, each word a space and a half from the next: seven names over the table."""
+    said = ["Turnover", "of", "the", "group", "consists", "of", "the", "following"]
+    stretched = [(w, 60 + 55 * n, 60 + 55 * n + 49.0) for n, w in enumerate(said)]
+    assert pt._prose(line(545, *stretched), 1000)
+    # Names set as close (Henderson Land FY2011) have none of a sentence's small words.
+    names = ["Property", "development", "Property", "leasing", "Hotel", "operation",
+             "Department", "store"]  # fmt: skip
+    close = [(w, 60 + 55 * n, 60 + 55 * n + 49.0) for n, w in enumerate(names)]
+    assert not pt._prose(line(545, *close), 1000)
+    # Names stand further apart than that.
+    apart = [(w, 60 + 65 * n, 60 + 65 * n + 49.0) for n, w in enumerate(said)]
+    assert not pt._prose(line(545, *apart), 1000)
+
+
+def test_a_list_of_expenses_is_given_no_heading_of_revenue() -> None:
+    """Swire's `Expenses by Nature` (FY2019), 75,263 m of a revenue of 85,652 m, was read as what
+    its revenue is earned from, under the heading of the page before it."""
+    costs = grid([""], [("Cost of goods sold", ["36,285"]), ("Staff costs", ["17,656"])])
+    titles = ["6. Expenses by Nature", "Expenses included in cost of sales are as follows:"]
+    for title in (titles[0], "COSTS AND EXPENSES BY NATURE"):
+        over = [title, titles[1]]
+        page: list[pt.Block] = [*over, costs]
+        assert list(en_note._headed(page, en_note.REVENUE_NOTE, VOCABULARY.note)) == page
+        assert sn.kind_of_headings([en_note.REVENUE_NOTE, *over], VOCABULARY.note) == "skip"
+    assert sn.kind_of_headings(["Revenue by nature"], VOCABULARY.note) == "product"

@@ -424,3 +424,22 @@ report (`/listedco/listconews/sehk/2026/0409/2026040901231.pdf`), cut with
 To re-capture a report: fetch its PDF from the link its list row gives, then for each page write
 `en_note.open_report(document).texts[n]`, `pdf_tables.page_words(document, n)` and
 `en_note.open_report(document).running`.
+
+## `br_note/*.json` and `cvm/*.zip` — Brazil's CVM, captured 2026-12-25
+
+`br_note/<company>_<year>.json` holds pages of the notes filed with one annual report (DFP), as
+`br_note.open_notes` gave them: each page's text, and its words with their positions, plus the
+accounts the reader uses from the same filing (`1`, `3.01`, `3.03`, `3.05`), its year end and its
+scale. What each shows is in the docstring of `tests/unit/test_br_note.py`.
+
+The filings come from the link each row of CVM's yearly DFP file gives (`LINK_DOC`,
+`www.rad.cvm.gov.br/ENET/frmDownloadDocumento.aspx?…`): a ZIP of 1 to 30 MB with the accounts as XML
+and the notes as a PDF. Filings before about 2018 are packed by CVM's earlier program, a ZIP inside
+the ZIP (`br_note.parse_dfp` reads both). To capture a page again: `br_note.parse_dfp(body)`, then
+`open_notes(PdfDocument(dfp.notes[0]))`, and write `texts[n]` and `words_of(n)`.
+
+`cvm/dfp_cia_aberta_2025.zip` and `cvm/fca_cia_aberta_{2025,2026}.zip` are CVM's yearly files of
+2026-12-25 (`dados.cvm.gov.br/dados/CIA_ABERTA/DOC/{DFP,FCA}/DADOS/`), cut to five companies and to
+the members the lane reads, in their own encoding (ISO-8859-1) and packed again.
+
+The data is CVM's, under the Open Database Licence (ODbL).
