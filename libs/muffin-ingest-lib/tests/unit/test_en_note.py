@@ -1271,6 +1271,8 @@ def test_a_list_of_a_table_stands_under_the_table_s_own_heading() -> None:
 
     assert en_note.DOWN_THE_ROWS not in folded("6. Expenses by Nature")
     assert en_note.DOWN_THE_ROWS in folded("6. Revenue")
+    # TravelSky's services stand under how their revenue is recognised.
+    assert en_note.DOWN_THE_ROWS in folded("Timing of revenue recognition: over time")
 
 
 def test_a_list_goes_on_under_its_subtotal() -> None:

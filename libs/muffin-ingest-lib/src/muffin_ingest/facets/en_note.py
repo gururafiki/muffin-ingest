@@ -1217,8 +1217,12 @@ def _read_as(
         if block == pt.ONE_LIST or (n and blocks[n - 1] == pt.ONE_LIST):
             if folded and isinstance(block, pt.Grid):
                 above = headed.get(id(block.groups), over)
-                if sn.kind_of_headings(above, vocabulary) == "skip":
-                    continue  # Swire's `Expenses by Nature`
+                if sn.kind_of_headings(above, vocabulary) == "skip" and not any(
+                    map(_HOW.search, above)
+                ):
+                    # Swire's `Expenses by Nature`. A list under `Timing of revenue recognition` is
+                    # of what is recognised (TravelSky's services).
+                    continue
                 after.extend([DOWN_THE_ROWS, block])
                 if _states(block, revenues):
                     # It reaches the company's revenue, and the lists of its own table only parts
