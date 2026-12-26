@@ -3,11 +3,12 @@
 A CHECK ON AN ASSET IS EVALUATED ONLY WHEN THE ASSET MATERIALISES, so a floor that stopped would
 also stop the check that should report it. EDINET learned this first (`edinet_read_check`,
 2026-12-04): its check last evaluated four days before anyone noticed its queue had stopped. These
-six lanes are checked the same way, in one daily job.
+seven lanes are checked the same way, in one daily job.
 """
 
 import dagster as dg
 
+from muffin_ingest_dagster.defs.cvm.checks import every_cvm_report_was_read
 from muffin_ingest_dagster.defs.esef.checks import every_esef_filing_was_read
 from muffin_ingest_dagster.defs.hkex.checks import every_hkex_report_was_read
 from muffin_ingest_dagster.defs.mops.checks import every_mops_report_was_read
@@ -21,7 +22,7 @@ from muffin_ingest_dagster.lib.runtime import SHORT_RUN
 #: THE NAME IS STATE (`tests/test_definitions_snapshot.py`).
 SEGMENT_READ_CHECKS_JOB = "segment_read_checks"
 
-#: Six queries, each a few seconds.
+#: Seven queries, each a few seconds.
 segment_read_checks_job = dg.define_asset_job(
     SEGMENT_READ_CHECKS_JOB,
     selection=dg.AssetSelection.checks(
@@ -31,6 +32,7 @@ segment_read_checks_job = dg.define_asset_job(
         every_esef_filing_was_read,
         every_hkex_report_was_read,
         every_mops_report_was_read,
+        every_cvm_report_was_read,
     ),
     run_tags=SHORT_RUN,
 )
@@ -41,7 +43,7 @@ segment_read_checks_job = dg.define_asset_job(
     cron_schedule="20 16 * * *",
     execution_timezone="UTC",
     default_status=dg.DefaultScheduleStatus.RUNNING,
-    description="CNINFO, DART, NSE, ESEF, HKEX and MOPS read checks, daily 16:20 UTC.",
+    description="CNINFO, DART, NSE, ESEF, HKEX, MOPS and CVM read checks, daily 16:20 UTC.",
 )
 def segment_read_checks_daily(context: dg.ScheduleEvaluationContext) -> dg.RunRequest:
     return dg.RunRequest(run_key=context.scheduled_execution_time.date().isoformat())

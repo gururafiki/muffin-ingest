@@ -82,6 +82,9 @@ class NoteVocabulary:
     #: income, over the line's label (`_concept_decides`). Europe only: its labels are ambiguous
     #: across industries, and a Japanese label (業務粗利益) is not.
     concept_decides: bool = False
+    #: A split must add up to its total within the table's own rounding, not within half a percent:
+    #: Brazil's notes print to the unit, and Banco do Brasil's six lines less one were 0.05% short.
+    exact: bool = False
     #: A line LABELLED AS REVENUE (or a bank's total income) may add up to its total less its
     #: adjustment columns, a figure derived and offered beside the tagged one (`_read_lines`).
     #: Japan: an adjustment column there can carry revenue of its own. Europe derives it for every
@@ -2725,6 +2728,12 @@ def read_note(
             None,
         )  # fmt: skip
         facts, refused = attempt(table, table_kind, scale, hint, by_tag=False)
+        if refused and not facts and vocabulary.exact and kind in axes and kind != table_kind:
+            # SEGMENTS ACROSS, REGIONS DOWN (Suzano's pulp and paper over Asia, Europe, …): most
+            # names are places, and the line that adds up is by segment, as the heading says. In
+            # Brazil only: no other regulator's reports have been read with this rule.
+            table_kind = kind
+            facts, refused = attempt(table, table_kind, scale, hint, by_tag=False)
         if refused and not facts:
             # A geography table whose every reading is of things that are not places: the kind
             # was not established, so nothing is guessed (`_read_table`).
@@ -3431,7 +3440,7 @@ def _read_lines(
 
     def partitions_of(m: _Match) -> dict[str, int]:
         members = [(f"{prefix}{name}", value * scale) for name, value in m.line.members]
-        if to_rounding and m.anchor.value:
+        if (to_rounding or vocabulary.exact) and m.anchor.value:
             slack = scale * (len(members) + 1)
             return assign_partitions(members, m.anchor.value, slack / abs(m.anchor.value))
         return assign_partitions(members, m.anchor.value)
