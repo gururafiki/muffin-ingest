@@ -348,7 +348,8 @@ def test_two_regulators_reads_what_it_found_and_an_empty_answer() -> None:
     assert segments.two_regulators(Conn([(0, 0, None)])) == segments.TwoRegulators(0, 0, ())
     text = " ".join(segments.TWO_REGULATORS.split())
     assert "partition_id > 0" in text and "parent_member is null" in text
-    assert "having count(distinct g.source_code) > 1" in text
+    assert "having min(g.source_code) <> max(g.source_code)" in text
+    assert "distinct g.source_code" not in text  # it sorts every row: two minutes at 5.4 M
 
 
 # ── A US bank's total income ───────────────────────────────────────────────────────────────────

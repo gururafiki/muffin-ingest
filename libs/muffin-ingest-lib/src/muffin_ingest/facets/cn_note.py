@@ -156,6 +156,23 @@ class Item:
         return (self.x + self.end) / 2
 
 
+@dataclass(frozen=True, slots=True)
+class Joined(Item):
+    """Items set apart and read as one, with where each character stands. Cathay's headings set
+    `證 券 業 務` 7 pt apart and the next one 3 pt on, so two headings are one item, and its
+    characters are not evenly spaced."""
+
+    places: tuple[tuple[str, float], ...] = ()
+
+
+def places_of(item: Item) -> tuple[tuple[str, float], ...]:
+    """Each character of an item and its centre, evenly spaced where nothing says otherwise."""
+    if isinstance(item, Joined):
+        return item.places
+    width = (item.end - item.x) / max(len(item.s), 1)
+    return tuple((ch, item.x + width * (k + 0.5)) for k, ch in enumerate(item.s))
+
+
 @dataclass(slots=True)
 class NoteResult:
     facts: list[SegmentFact] = field(default_factory=list)
@@ -224,7 +241,8 @@ def _joined(line: list[Item]) -> list[Item]:
             and spaced[-1]
             and 0 <= item.x - prev.end <= 1.5 * (item.end - item.x)
         ):
-            out[-1] = Item(prev.s + item.s, prev.x, prev.y, item.end)
+            places = (*places_of(prev), *places_of(item))
+            out[-1] = Joined(prev.s + item.s, prev.x, prev.y, item.end, places)
             continue
         out.append(item)
         spaced.append(one)

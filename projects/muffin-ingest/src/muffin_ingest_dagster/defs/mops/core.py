@@ -200,7 +200,7 @@ def mops_segment(
                     written_list = upsert(
                         cur,
                         "market.security_filing",
-                        fm.filing_rows(filer.security_ids, listing.reports),
+                        fm.filing_rows(filer.security_ids, listing),
                         conflict=["security_id", "accession_number"],
                         update=[
                             "report_type",
@@ -212,7 +212,7 @@ def mops_segment(
                         ],
                     )
                 conn.commit()
-                stats["annual_reports_listed"] += sum(r.is_annual for r in listing.reports)
+                stats["annual_reports_listed"] += len(listing.annual)
                 stats["filing_rows_changed"] += written_list.changed or 0
             due = fm.filings(conn, filer.security_ids, fetched_now)
 

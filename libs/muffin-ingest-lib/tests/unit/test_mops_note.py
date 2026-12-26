@@ -24,6 +24,9 @@ in, each for the rule it needed:
     the two balance dates beside them;
   - FPCC (6505): the metric on an unnumbered line above the years (`來自外部客戶收入:`);
   - Largan (3008): `收 入` above the region table and `非流動資產` opening the next section.
+The eight of the financial holding companies (2026-12-26), whose total is their net revenue, each
+from its note's heading on: Cathay (2882) FY2025, FY2021 and FY2016, Fubon (2881), CTBC (2891), KGI
+(2883) and Taishin (2887) FY2025, and SinoPac (2890) FY2021.
 Re-capture: tests/fixtures/capture.md (mops_note).
 """
 
@@ -256,9 +259,10 @@ def test_a_dash_is_no_part_of_a_member_s_name() -> None:
 
 
 def test_regions_as_segments_take_their_adjustment_column_by_its_name() -> None:
-    # `調節沖銷` stands between `小計` and `總計`: depreciation adds up only less it.
+    # `調節沖銷` stands between `小計` and `總計`: depreciation adds up only less it. The note
+    # splits its sales by place as well, so its segments, regions too, are read as its segments.
     result = read("unimicron")
-    assert sum(split(result, "地區別", "depreciation", "2025-12-31").values()) == 18_712_654
+    assert sum(split(result, "部門", "depreciation", "2025-12-31").values()) == 18_712_654
 
 
 def test_revenue_over_two_years_beside_two_balance_dates_is_read() -> None:
@@ -519,4 +523,213 @@ def test_a_balance_date_in_dots_ends_the_revenue_table() -> None:
     assert split(read("allis"), "地區別", "revenue", "2025-12-31") == {
         "台灣": 9_469_419,
         "其他國家": 1_101_238,
+    }
+
+
+# ── Financial holding companies ────────────────────────────────────────────────────────────────
+
+
+def test_headings_run_together_are_parted_where_their_characters_stand() -> None:
+    # `證 券 業 務 其 他 業 務 合` is one item, its nine characters not evenly spaced, and `合`
+    # stands under the last segment's reach but past where the total's figures begin.
+    result = read("cathay")
+    assert split(result, "部門", "total_income", "2021-12-31") == {
+        "銀行業務": 56_675_232,
+        "人身保險業務": 542_599_197,
+        "財產保險業務": 7_782_149,
+        "證券業務": 6_339_514,
+        "其他業務": 12_566_513,
+    }
+    assert sum(split(result, "部門", "total_income", "2020-12-31").values()) == 629_914_485
+
+
+def test_a_table_naming_no_metric_takes_the_one_an_earlier_total_states() -> None:
+    result = read("cathay")
+    assert split(result, "地區別", "total_income", "2021-12-31") == {
+        "台灣": 594_259_105,
+        "亞洲": 22_667_272,
+        "其他國家": 9_036_228,
+    }
+    pages = json.loads((FIXTURES / "cathay.json").read_text())["items"]["182"]
+    raw = [SimpleNamespace(s=s, x=x, y=y, end=e) for s, x, y, e in pages]
+    alone = mops_note.read_page_lines(
+        [(182, mops_note.lines(raw))], "-12-31", rules.vocabulary(), default_scale=THOUSANDS
+    )
+    assert not alone.facts
+
+
+def test_the_captions_of_a_table_s_axes_are_no_part_of_its_names() -> None:
+    # `業務別` stands over `項目`, on the line that opens `人身保險` / `業務`.
+    result = read("cathay_2016")
+    assert split(result, "部門", "total_income", "2016-12-31") == {
+        "銀行業務": 39_496_966,
+        "人身保險業務": 478_645_034,
+        "財產保險業務": 8_925_378,
+        "證券業務": 2_028_091,
+        "其他業務": 10_184_715,
+    }
+
+
+def test_dashes_centred_in_a_column_are_no_column() -> None:
+    result = read("fubon")
+    assert split(result, "部門", "total_income", "2025-12-31") == {
+        "銀行業務": 108_598_279,
+        "產險業務": 23_456_148,
+        "壽險業務": 223_013_523,
+        "證券業務": 27_944_420,
+        "其他業務及調整沖銷": -1_706_235,
+    }
+
+
+def test_a_bracket_at_the_edge_of_its_cell_is_its_figure_s() -> None:
+    # `(` 70 pt before `27` and `)` after it; and a subtotal before the last.
+    result = read("sinopac")
+    assert split(result, "部門", "total_income", "2021-12-31") == {
+        "銀行業務": 30_711_343,
+        "證券業務": 14_066_881,
+        "創投業務": -27,
+        "其他營運部門": 1_242_482,
+        "非營運部門": -317_437,
+    }
+
+
+def test_a_year_beside_the_segments_names_dates_the_table() -> None:
+    result = read("ctbc")
+    assert split(result, "部門", "total_income", "2025-12-31") == {
+        "法人金融事業": 71_450_220,
+        "個人金融事業": 91_019_011,
+        "人壽保險事業": 63_884_398,
+        "其他": 18_541_042,
+    }
+
+
+def test_a_total_called_a_number_is_the_total() -> None:
+    result = read("kgi")
+    assert split(result, "部門", "total_income", "2025-12-31") == {
+        "商銀部門": 17_748_550,
+        "證券部門": 29_677_894,
+        "創投部門": 2_406_225,
+        "保險部門": 16_618_400,
+        "其他": -2_146_863,
+    }
+
+
+def test_the_year_s_last_day_over_a_table_of_income_dates_it() -> None:
+    result = read("taishin")
+    segments = split(result, "部門", "total_income", "2025-12-31")
+    assert len(segments) == 8
+    assert segments["台新銀行合併"] == 58_322_192
+    assert segments["新光人壽合併"] == 12_109_292
+
+
+def test_a_date_that_ends_no_year_of_the_company_s_dates_nothing() -> None:
+    assert mops_note._year_ending(["105年12月31日"], "-12-31") == ("2016-01-01", "2016-12-31")
+    assert mops_note._year_ending(["114.9.30"], "-12-31") is None
+    assert mops_note._year_ending([], "-12-31") is None
+
+
+def test_a_heading_belongs_to_the_column_whose_figures_begin_before_it() -> None:
+    # Cathay's FY2025 columns stand 6 pt apart: `合` is under the last segment's reach too.
+    result = read("cathay_2025")
+    assert split(result, "部門", "total_income", "2025-12-31") == {
+        "銀行業務": 108_848_012,
+        "人身保險業務": 207_548_749,
+        "財產保險業務": 13_681_297,
+        "證券業務": 11_396_373,
+        "其他業務": 8_930_484,
+    }
+
+
+def _page(*rows: list[tuple[str, float]]) -> list[tuple[int, list[list[cn_note.Item]]]]:
+    """A page of lines 14 pt apart, each item 8 pt a character from its x."""
+    return [
+        (1, [[cn_note.Item(s, x, 700.0 - 14 * n, x + 8.0 * len(s)) for s, x in row]
+             for n, row in enumerate(rows)])
+    ]  # fmt: skip
+
+
+def test_an_adjustment_with_a_footnote_is_an_adjustment() -> None:
+    # Fubon FY2021: `調整及沖銷(註)`, 152 bn, was served as a segment.
+    pages = _page(
+        [("(二)營運部門資訊", 60)],
+        [("114年度", 60)],
+        [("銀行業務", 200), ("壽險業務", 280), ("調整及沖銷(註)", 350), ("合計", 450)],
+        [("淨收益", 60), ("57,630", 190), ("377,212", 270), ("(151,581)", 350), ("283,261", 440)],
+        [("稅前淨利", 60), ("22,000", 190), ("99,000", 270), ("(9,000)", 350), ("112,000", 440)],
+    )
+    result = mops_note.read_page_lines(pages, "-12-31", rules.vocabulary(), default_scale=1e6)
+    assert {f.member_code: f.partition_id for f in result.facts if f.partition_id} == {
+        "mops:銀行業務": 1,
+        "mops:壽險業務": 1,
+    }
+
+
+def test_a_bank_s_caption_names_net_revenue() -> None:
+    # Hua Nan's region table: `合併公司來自外部客戶之淨收益按所在地區分之資訊列示如下:`.
+    names = rules.vocabulary()
+    caption = "合併公司來自外部客戶之淨收益按所在地區分之資訊列示如下:"
+    assert mops_note._implied([caption], names) == "淨收益"
+    assert mops_note._implied(["主要產品收入"], names) == "收入"
+
+
+def test_only_the_same_figure_of_the_same_year_names_a_metric() -> None:
+    stated = [sn.Anchor("mops:淨收益", 625.0, "2021-01-01", "2021-12-31", None, "TWD")]
+    assert mops_note._metric_stating("625", 1.0, "2021-12-31", stated) == "淨收益"
+    assert mops_note._metric_stating("624", 1.0, "2021-12-31", stated) is None
+    assert mops_note._metric_stating("625", 1.0, "2020-12-31", stated) is None
+
+
+def test_a_page_number_and_dashes_beside_a_column_are_no_columns() -> None:
+    # Darfon FY2024: the `69` of `〜69〜` at the page's foot stands under its first segment's
+    # dashes, and `智能產品` was cut after `智能產`. U-Ming's dashes end a point left of its
+    # shorter figures.
+    table = _page(
+        [("智能產品", 274), ("租賃部門", 381), ("合計", 501)],
+        [("外部收入", 110), ("15,311,853", 274), ("7,962", 391), ("15,319,815", 480)],
+        [("部門間收入", 110), ("-", 296), ("-", 380), ("15,319,815", 480)],
+        [("利息費用", 110), ("-", 296), ("-", 380), ("15,319,815", 480)],
+        [("收入合計", 110), ("15,311,853", 274), ("7,962", 391), ("15,319,815", 480)],
+        [("〜", 284), ("69", 292), ("〜", 308)],
+    )
+    columns = mops_note._figure_columns(table[0][1], 0)
+    assert [round(left) for left, _ in columns] == [274, 391, 480]
+
+
+def _segments_that_are_regions(*after: list[tuple[str, float]]) -> cn_note.NoteResult:
+    pages = _page(
+        [("(二)營運部門資訊", 60)],
+        [("114年度", 60)],
+        [("大陸中心", 200), ("台灣中心", 280), ("調整及銷除", 350), ("合計", 450)],
+        [("外部收入", 60), ("502", 210), ("9,065", 280), ("-", 380), ("9,567", 440)],
+        [("稅前淨利", 60), ("22", 210), ("99", 296), ("-", 380), ("121", 450)],
+        *after,
+    )
+    return mops_note.read_page_lines(pages, "-12-31", rules.vocabulary(), default_scale=1e6)
+
+
+def test_segments_that_are_regions_stand_beside_the_customers_countries() -> None:
+    """Lite-On IT's segments are three operating centres, and a table after them splits its sales by
+    country. Read as geography for their names, the centres took the countries' place."""
+    by_country: list[list[tuple[str, float]]] = [
+        [("(三)地區別資訊", 60)],
+        [("來自外部客戶收入:", 60)],
+        [("地區", 60), ("114年度", 260), ("113年度", 380)],
+        [("中國大陸", 60), ("3,443", 260), ("3,703", 380)],
+        [("泰國", 60), ("6,124", 260), ("4,437", 380)],
+        [("合計", 60), ("9,567", 260), ("8,140", 380)],
+    ]
+    both = _segments_that_are_regions(*by_country)
+    assert split(both, "部門", "revenue", "2025-12-31") == {
+        "大陸中心": 502_000,
+        "台灣中心": 9_065_000,
+    }
+    assert split(both, "地區別", "revenue", "2025-12-31") == {
+        "中國大陸": 3_443_000,
+        "泰國": 6_124_000,
+    }
+    # With no other split by place, they are the company's geography, as before.
+    alone = _segments_that_are_regions()
+    assert split(alone, "地區別", "revenue", "2025-12-31") == {
+        "大陸中心": 502_000,
+        "台灣中心": 9_065_000,
     }
