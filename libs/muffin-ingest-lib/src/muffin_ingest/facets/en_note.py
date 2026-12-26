@@ -936,6 +936,33 @@ def _without_shares(grid: pt.Grid) -> pt.Grid:
     )
 
 
+#: A column that states a figure, whatever stands over it: `Revenue` under `The Company` and under
+#: `Associates` are two figures of one segment.
+_STATES_A_FIGURE = re.compile(
+    r"(?i)revenue|turnover|sales|results?\b|profit|loss|income|assets|liabilit|expen|depreciation"
+    r"|amorti|total|amount|external|note|%|\d"
+)
+
+
+def _under_titles(grid: pt.Grid) -> pt.Grid:
+    """COLUMNS NAMED ALIKE UNDER TWO TITLES are told apart by them: Hopson sets `SC`, `EC` and `NC`
+    under `Property development` and again under `Commercial properties investment`."""
+    names = [_named(n) for n in grid.names]
+    keys = list(zip(names, grid.years, strict=True))
+    alike = [k for k, key in enumerate(keys) if keys.count(key) > 1]
+    if (
+        not grid.titles
+        or not alike
+        or any(not names[k] or _STATES_A_FIGURE.search(names[k]) for k in alike)
+    ):
+        return grid
+    for k in alike:
+        names[k] = f"{grid.titles[k]} \u2013 {names[k]}"
+    if len({(names[k], grid.years[k]) for k in alike}) == len(alike):
+        grid.names = names
+    return grid
+
+
 def note_blocks(
     report: Report, pages: Iterable[int], year: int, *, totals_first: bool = False
 ) -> list[pt.Block]:
@@ -948,7 +975,9 @@ def note_blocks(
                 out.append(block)
                 continue
             for grid in [
-                part for g in pt.by_year(_without_shares(block)) for part in _years_down(g)
+                part
+                for g in pt.by_year(_without_shares(_under_titles(block)))
+                for part in _years_down(g)
             ]:
                 grid.names = _without_period([_named(n) for n in grid.names])
                 if all(re.fullmatch(r"(?i)(?:the\s+)?group|consolidated|", n) for n in grid.names):
@@ -1525,10 +1554,13 @@ def _metric_totals(
 
 def _totals_down(grid: pt.Grid, vocabulary: sn.NoteVocabulary) -> dict[str, tuple[int, float]]:
     """For each metric that is a column (`Revenue`, `Results`), what the segments down the rows
-    come to, and at which row: the last total that adds up the members above it, or a line without
-    a label that does. A subtotal part of the way adds up too, and what follows the last is not
-    segments (`Taxation`)."""
+    come to, and at which row: the last total that adds up the members above it, or the table's
+    last line where that alone has no label. A subtotal part of the way adds up too, and what
+    follows the last is not segments (`Taxation`)."""
     out: dict[str, tuple[int, float]] = {}
+    # Kerry's results by market have such a line under each kind of property.
+    unnamed = [n for n, row in enumerate(grid.rows) if row.cells and not row.label.strip()]
+    closing = unnamed == [len(grid.rows) - 1]
     for k, name in enumerate(grid.names):
         metric = sn.role_of(name, vocabulary)
         if metric not in _CONCEPTS or metric in out:
@@ -1540,7 +1572,7 @@ def _totals_down(grid: pt.Grid, vocabulary: sn.NoteVocabulary) -> dict[str, tupl
                 continue
             role = sn.role_of(row.label, vocabulary)
             adds_up = len(parts) > 1 and abs(sum(parts) - value) <= len(parts) + 1
-            if role in ("total", "subtotal") or (adds_up and value and not row.label.strip()):
+            if role in ("total", "subtotal") or (adds_up and closing and n == unnamed[0]):
                 if adds_up:
                     out[str(metric)] = n, value
             elif role != "adjustment":
@@ -1741,9 +1773,11 @@ def _only_when(labels: Sequence[str]) -> list[str]:
 
 
 def _labelled(label: str) -> str:
-    """`- Hong Kong`, `Freight forwarding**`, `1. Revenue from external sales`: the name alone."""
+    """`- Hong Kong`, `Freight forwarding**`, `1. Revenue from external sales`: the name alone, and
+    once (Giordano's brands have one name in its Chinese column and its English one)."""
     text = _stripped(_BULLET, label.strip())
-    return re.sub(r"(?:[*#^†]+|\((?:[a-z]|[ivx]+|\d)\)|\(note.*)$", "", text).strip()
+    text = re.sub(r"(?:[*#^†]+|\((?:[a-z]|[ivx]+|\d)\)|\(note.*)$", "", text).strip()
+    return re.sub(r"^(\S.*?)\s+\1$", r"\1", text)
 
 
 _BULLET = re.compile(r"[-\u2013\u2014\u2022\u25aa*]\s*|(?:[IVX]{1,5}|\d{1,2})[.)]\s+")

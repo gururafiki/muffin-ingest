@@ -25,6 +25,8 @@ import json
 import re
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
 
 import pypdfium2 as pdfium
 import pypdfium2.raw as pdfium_c
@@ -1772,20 +1774,31 @@ def test_a_page_number_in_the_margin_is_no_column() -> None:
     assert ["", "69", "", ""] in [r.cells for r in grid.rows]
 
 
-def test_text_off_the_page_is_not_read() -> None:
-    """Sino Land's report of 2021 keeps its layout's style names left of the paper: they were the
-    page's left edge, so the heading above a table read as part of its header."""
+def words_of_a_page(*texts: tuple[str, float]) -> list[str]:
+    """The words read off a page 300 points wide with each text set at its x."""
     document = pdfium.PdfDocument.new()
     page = document.new_page(300, 200)
     font = pdfium_c.FPDFText_LoadStandardFont(document.raw, b"Helvetica")
-    for text, x in (("Style", -80), ("Revenue", 40), ("Trim", 320)):
+    for text, x in texts:
         shape = pdfium_c.FPDFPageObj_CreateTextObj(document.raw, font, 10)
-        wide = (ctypes.c_ushort * (len(text) + 1))(*map(ord, text), 0)
-        pdfium_c.FPDFText_SetText(shape, wide)
+        pdfium_c.FPDFText_SetText(shape, (ctypes.c_ushort * (len(text) + 1))(*map(ord, text), 0))
         pdfium_c.FPDFPageObj_Transform(shape, 1, 0, 0, 1, x, 100)
         pdfium_c.FPDFPage_InsertObject(page.raw, shape)
     pdfium_c.FPDFPage_GenerateContent(page.raw)
-    assert [w.s for w in pt.page_words(document, 0)] == ["Revenue"]
+    return [w.s for w in pt.page_words(document, 0)]
+
+
+def test_a_few_words_off_the_page_are_not_read() -> None:
+    """Sino Land's report of 2021 keeps its layout's style names left of the paper: they were the
+    page's left edge, so the heading above a table read as part of its header."""
+    printed = [("Revenue" * 6, 5), ("Profit" * 6, 5)]
+    assert len(words_of_a_page(("Body", -80), *printed, ("X", 320))) == 2
+
+
+def test_the_other_half_of_a_spread_is_read() -> None:
+    """NWS Holdings saves a spread as two pages, each with the words of both (FY2020 to FY2023):
+    its segments' columns run from one to the other."""
+    assert words_of_a_page(("Roads", 40), ("Construction", 340)) == ["Roads", "Construction"]
 
 
 def test_a_total_without_a_label_is_what_its_column_comes_to() -> None:
@@ -1803,3 +1816,91 @@ def test_a_total_without_a_label_is_what_its_column_comes_to() -> None:
     equal = [*places[:2], ("Switzerland", ["776", "81"]), ("Total", ["1,552", "162"])]
     found = en_note._totals_down(grid(names, equal), VOCABULARY.note)
     assert found["long_lived_assets"] == (3, 162)
+    # Kerry's results by market (FY2025) have one under each kind of property, and one of all.
+    kinds = [("China", ["3,760", "20"]), ("Hong Kong", ["1,040", "61"]), ("", ["4,800", "81"])]
+    found = en_note._totals_down(grid(names, [*kinds, *kinds, ("", ["", "162"])]), VOCABULARY.note)
+    assert "long_lived_assets" not in found
+    # With more places after it, it is a part of the company.
+    found = en_note._totals_down(grid(names, [*kinds, ("Japan", ["9", "5"])]), VOCABULARY.note)
+    assert "long_lived_assets" not in found
+
+
+def test_a_first_line_that_ends_where_the_figures_do_is_no_title() -> None:
+    """Kerry's `Non current` over `assets*` (FY2009): the mark hangs out of the column, so the two
+    lines share no edge."""
+    header = line(530, *NAMES[:3], ("assets*", 474, 506))
+    names, titles = names_under(line(545, ("Non", 448, 466), ("current", 469, 500)), header)
+    assert (names[3], titles) == ("Non current assets*", [])
+
+
+def test_columns_named_alike_are_told_apart_by_their_titles() -> None:
+    """Hopson sets `SC` and `NC` under `Property development` and under `Commercial properties`."""
+    names = [("SC", 188, 200), ("NC", 288, 300), ("SC", 388, 400), ("NC", 488, 500)]
+    titles = line(545, ("Property", 200, 235), ("development", 238, 290),
+                  ("Commercial", 402, 440), ("properties", 443, 485))  # fmt: skip
+    rows = [
+        line(500 - 15 * n, (name, 40, 80), *(("1,234", x - 25, x) for x in (200, 300, 400, 500)))
+        for n, name in enumerate(("Revenue", "Profit", "Assets"))
+    ]
+
+    def named(*columns: tuple[str, float, float]) -> list[str]:
+        # The unit over the figures, and one title of them all, stand between.
+        units = line(515, *(("HK$\u2019000", x - 24, x) for x in (200, 300, 400, 500)))
+        whole = line(538, ("Reportable", 270, 330), ("segments", 333, 380))
+        page = pt.page_blocks([titles, whole, line(530, *columns), units, *rows])
+        report = cast("en_note.Report", SimpleNamespace(blocks=lambda _: page))
+        (table,) = en_note.note_blocks(report, [0], 2025)
+        assert isinstance(table, pt.Grid)
+        return table.names
+
+    one, two = "Property development \u2013 ", "Commercial properties \u2013 "
+    assert named(*names) == [f"{one}SC", f"{one}NC", f"{two}SC", f"{two}NC"]
+    # Two figures of each segment, and names that differ already, are left as they are.
+    figures = [("Revenue", 170, 200), ("Results", 270, 300), ("Revenue", 370, 400),
+               ("Results", 470, 500)]  # fmt: skip
+    assert named(*figures) == ["Revenue", "Results", "Revenue", "Results"]
+    assert named(*NAMES) == [word for word, _, _ in NAMES]
+
+
+def test_a_name_printed_in_two_columns_is_one_name() -> None:
+    assert en_note._labelled("Giordano Ladies Giordano Ladies") == "Giordano Ladies"
+    assert en_note._labelled("BSX BSX") == "BSX"
+    assert en_note._labelled("Hong Kong") == "Hong Kong"
+
+
+def test_a_year_in_the_sentence_above_does_not_undo_the_line_of_years() -> None:
+    """Seazen's revenue (FY2013): the sentence that introduces it, set wide, ends in `2013`, over
+    the column of 2012."""
+    rows = [
+        line(500 - 15 * n, (name, 40, 80), ("1,234", 175, 200), ("5,678", 275, 300))
+        for n, name in enumerate(("Sales", "Rents", "Others"))
+    ]
+    years = line(530, ("2013", 180, 200), ("2012", 280, 300))
+    said = line(545, ("ended", 178, 200), ("2013", 280, 300))
+    (table,) = pt.page_blocks([said, years, *rows])
+    assert isinstance(table, pt.Grid)
+    assert table.years == [2013, 2012]
+
+
+@pytest.mark.parametrize(("gap", "columns"), [(2.0, 1), (24.0, 2)])
+def test_a_gutter_is_wider_than_a_space(gap: float, columns: int) -> None:
+    """Longfor's page (FY2022): its English is running text set to the right of a table's labels,
+    and one space ran down through them."""
+    words: list[pt.Word] = []
+    for n in range(12):
+        y = 700 - 15 * n
+        words += [pt.Word("Additions", 60, 110, y, 8), pt.Word("to", 113, 125, y, 8),
+                  pt.Word("current", 128, 250, y, 8)]  # fmt: skip
+        words += [pt.Word("assets", 250 + gap + 30 * k, 276 + gap + 30 * k, y, 8) for k in range(8)]
+    assert len(pt.page_columns(words)) == columns
+
+
+def test_a_sentence_set_wide_is_no_line_of_names() -> None:
+    """Seazen's `Turnover of the Group consists of the following` (FY2013) is stretched to its
+    column, each word a space and a half from the next: seven names over the table."""
+    said = ["Turnover", "of", "the", "group", "consists", "of", "the", "following"]
+    stretched = [(w, 60 + 55 * n, 60 + 55 * n + 49.0) for n, w in enumerate(said)]
+    assert pt._prose(line(545, *stretched), 1000)
+    # Names stand further apart than that.
+    apart = [(w, 60 + 65 * n, 60 + 65 * n + 49.0) for n, w in enumerate(said)]
+    assert not pt._prose(line(545, *apart), 1000)

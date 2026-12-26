@@ -52,8 +52,9 @@ def page_words(document: object, index: int) -> list[Word]:
     """One page's words, y growing upward.
 
     TEXT SET SIDEWAYS IS DROPPED (page tabs down a margin), unless most of the page is: a wide
-    table is often printed turned, and is turned back here. SO IS TEXT OFF THE PAGE, which nobody
-    sees: Sino Land's report of 2021 keeps its layout's style names left of the paper."""
+    table is often printed turned, and is turned back here. SO ARE A FEW WORDS OFF THE PAGE, which
+    nobody sees: Sino Land keeps its layout's style names left of the paper (FY2021). Many are the
+    other half of a spread saved as two pages (NWS Holdings), and its tables run on there."""
     import pypdfium2 as pdfium
     import pypdfium2.raw as raw
 
@@ -68,6 +69,7 @@ def page_words(document: object, index: int) -> list[Word]:
         #: (char, x0, x1, y, size, quarter turns); a break is a None.
         chars: list[tuple[str, float, float, float, float, int] | None] = []
         turns: Counter[int] = Counter()
+        off_page: list[int] = []
         for i in range(raw.FPDFText_CountChars(handle)):
             code = raw.FPDFText_GetUnicode(handle, i)
             ch = chr(code) if 0x20 <= code < 0x110000 and code not in (0xFFFE, 0xFFFF) else ""
@@ -76,8 +78,7 @@ def page_words(document: object, index: int) -> list[Word]:
                 continue
             raw.FPDFText_GetCharOrigin(handle, i, x, y)
             if not (west <= x.value <= east and south <= y.value <= north):
-                chars.append(None)
-                continue
+                off_page.append(len(chars))
             raw.FPDFText_GetLooseCharBox(handle, i, box)
             size, turn = float(raw.FPDFText_GetFontSize(handle, i)), 0
             if raw.FPDFText_GetMatrix(handle, i, matrix):
@@ -94,6 +95,9 @@ def page_words(document: object, index: int) -> list[Word]:
         if not turns:
             return []
         upright = turns.most_common(1)[0][0]
+        if len(off_page) < 0.1 * turns.total():
+            for i in off_page:
+                chars[i] = None
     finally:
         textpage.close()
         page.close()
@@ -194,6 +198,17 @@ def page_columns(words: Sequence[Word]) -> list[list[Word]]:
         [w for w in words if (w.x0 + w.x1) / 2 >= at],
     ]
     if min(map(len, sides)) < 30:
+        return [list(words)]
+
+    # A GUTTER IS WIDER THAN A SPACE. Longfor prints Chinese beside its English, whose lines are
+    # running text, and one gap ran through its table's labels (`Additions to non-current` and
+    # `assets`).
+    def crossed(ln: Line) -> bool:
+        return any(w.x0 < at < w.x1 for w in ln.words) or any(
+            a.x1 <= at <= b.x0 and b.x0 - a.x1 < 0.6 * ln.size for a, b in pairwise(ln.words)
+        )
+
+    if sum(1 for ln in page_lines(words) if crossed(ln)) > 3:
         return [list(words)]
     if all(_labelled_lines(side) >= 8 for side in sides):
         return sides
@@ -410,6 +425,8 @@ class Grid:
     #: What names the rows' own column, and every phrase over several columns.
     stub: str = ""
     groups: list[str] = field(default_factory=list)
+    #: The title over each column, where one line of the header sets two or more titles.
+    titles: list[str] = field(default_factory=list)
 
 
 Block = str | Grid
@@ -469,13 +486,19 @@ def _without_page_number(lines: Sequence[Line]) -> list[Line]:
 def _prose(line: Line, width: float) -> bool:
     """A line of a sentence: one phrase over most of the page, or many words in few phrases. The
     second is what a BILINGUAL page prints, its English set in half the width; and JUSTIFIED text
-    stretches its spaces, so a sentence can hold a gap or two that would part two cells."""
+    stretches its spaces, so a sentence can hold a gap or two that would part two cells, or be all
+    gaps, none of them as wide as a letter is high (Seazen)."""
     phrases = line.phrases
     longest = max(phrases, key=lambda p: p[-1].x1 - p[0].x0)
     if longest[-1].x1 - longest[0].x0 > 0.55 * width:
         return True
     lower = sum(1 for w in line.words if re.fullmatch(r"[a-z\u2019']{2,}[,;.]?", w.s))
-    if len(line.words) >= 7 and lower >= 4 and len(phrases) <= len(line.words) / 4:
+    gap = max((b.x0 - a.x1 for a, b in pairwise(line.words)), default=0.0)
+    if (
+        len(line.words) >= 7
+        and lower >= 4
+        and (len(phrases) <= len(line.words) / 4 or gap < line.size)
+    ):
         return True
     # The last line of a paragraph.
     return len(phrases) == 1 and lower >= 2 and line.words[-1].s.endswith((".", ":", ";"))
@@ -777,6 +800,10 @@ def _name_columns(
         # A line set under a line of the name goes on with it (`Retail of jewellery`, `and watches`
         # over a bare `Note`).
         near *= header[at].size
+        # One that ends where its column's figures do is that column's (Kerry's `Non current` over
+        # `assets*`, whose mark hangs out).
+        if abs(phrase[-1].x1 - rights[over]) <= near:
+            return False
         return not _lines_up(phrase, named[over], near) and _over_a_group(phrase, lower, near)
 
     def beside_the_name(phrase: Sequence[Word], line: Line) -> bool:
@@ -793,6 +820,7 @@ def _name_columns(
     for at, (line, own) in enumerate(zip(header, years, strict=True)):
         if own is not None:
             continue
+        titles: list[Sequence[Word]] = []
         for whole in line.phrases:
             if whole[0].x0 >= bounds[0] and beside_the_name(whole, line):
                 continue
@@ -818,18 +846,26 @@ def _name_columns(
                 crosses = cut or titles_several(phrase, at)
                 if crosses or x0 < bounds[0] - 1.25 * line.size:
                     grid.groups.append(_text(phrase))
-                    if not crosses:
+                    if crosses:
+                        titles.append(phrase)
+                    else:
                         before.append(_text(phrase))
                     continue
                 names[column((x0 + x1) / 2)].append(_text(phrase))
                 named[column((x0 + x1) / 2)].append(phrase)
+        if len(titles) > 1:
+            middles = [(p[0].x0 + p[-1].x1) / 2 for p in titles]
+            columns = [(a + b) / 2 for a, b in pairwise([*bounds[:-1], rights[-1]])]
+            grid.titles = [_text(titles[_nearest(middles, c)]) for c in columns]
     # A NAME WIDER THAN ITS FIGURES starts left of the first column (Alupar's segments of 2011):
     # the one column without a name, where every other has one, is what it names.
     if len(before) == 1 and n > 2 and not names[0] and all(names[1:]):
         names[0].append(before[0])
         grid.groups.remove(before[0])
     for k, parts in enumerate(names):
-        for part in [p for p in parts if YEAR.match(p)]:
+        # A line of years over the columns is not undone by a year above it, in the sentence that
+        # introduces the table (Seazen's `for the years ended 31 December 2013 and 2012`).
+        for part in [p for p in parts if YEAR.match(p)] if grid.years[k] is None else []:
             grid.years[k] = int(part[:4])
         grid.names[k] = _joined([p for p in parts if not YEAR.match(p)])
     grid.stub = " ".join(stub)
