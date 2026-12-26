@@ -1034,11 +1034,18 @@ def segment_facts_from(
     # summed back in under that benchmark. Markel FY2024 then gained a synthetic `mkl:OtherMember`
     # of 107m beside its six plain business lines, and the split lost Insurance and Reinsurance.
     def judged(cands: Sequence[_Candidate]) -> _Judged:
-        """How well these figures bear out the filing's total, and which of them make it up."""
+        """How well these figures bear out the filing's total, and which of them make it up.
+
+        A LINE THAT IS THE WHOLE IS BORNE OUT BY NOTHING BESIDE IT. Packaging Corp states `Trade`,
+        1,979.5 m, its revenue, and what one segment sells to another, 4.8 m, came near enough to
+        stand beside it."""
         found = (
             of_the_company(cands, split_against(cands, total_for(cands, totals))) if cands else None
         )
         if found is None or not _split(found[1]):
+            return (False, 0), frozenset()
+        served = [c for c in cands if c.value and found[1].get(c.member_code) == 1]
+        if len(served) > 1 and any(abs(c.value - found[0]) <= TOLERANCE_FLOOR for c in served):
             return (False, 0), frozenset()
         return _evidence(cands, found), frozenset(_split(found[1]))
 

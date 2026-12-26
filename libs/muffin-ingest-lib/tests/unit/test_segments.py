@@ -1362,6 +1362,35 @@ def test_a_total_row_is_told_from_chance_by_its_digits() -> None:
     assert _total_rows({**crossed_over, "x:All": {"m": 113_975, "n": 9_003, "p": 21_412}}) == set()
 
 
+def test_no_sum_of_ours_stands_beside_a_line_that_is_the_whole() -> None:
+    """Packaging Corp states `Trade`, its whole revenue, flatly, and what its segments sell to each
+    other only inside them. Summed over the packaging segment that is 5 m, near enough to its
+    revenue to stand beside it."""
+    lines = {
+        "x:Trade": {"x:Packaging": 17935, "x:Paper": 1638, "x:Corporate": 222},
+        "x:Intersegment": {"x:Packaging": 48, "x:Corporate": 394},
+    }
+    facts = [
+        fact(REV, 19795, **YEAR),
+        fact(REV, 19795, {PROD: "x:Trade"}, **YEAR),
+        fact(REV, 17983, {BIZ: "x:Packaging"}, **YEAR),
+        fact(REV, 1638, {BIZ: "x:Paper"}, **YEAR),
+        fact(REV, 174, {BIZ: "x:Corporate"}, **YEAR),
+        *crossed(REV, PROD, BIZ, lines),
+    ]
+    out = segment_facts_from(instance(facts), AXES, CONCEPTS)
+    assert served_split(out, PROD) == {"x:Trade": 19795}
+    assert served_split(out, BIZ) == {"x:Packaging": 17983, "x:Paper": 1638, "x:Corporate": 174}
+    # A small business sold only inside the company comes to its eliminations: both are lines.
+    facts = [
+        fact(REV, 19795, **YEAR),
+        fact(REV, 48, {BIZ: "x:Logistics"}, **YEAR),
+        *crossed(REV, BIZ, PROD, {"x:Packaging": {"x:Boxes": 17983, "x:Board": 1812}}),
+    ]
+    out = segment_facts_from(instance(facts), AXES, CONCEPTS)
+    assert served_split(out, BIZ) == {"x:Packaging": 19795, "x:Logistics": 48}
+
+
 def test_a_line_that_comes_to_nothing_bears_no_split_out() -> None:
     """Kelly FY2022: its whole revenue stated as `Service`, and a line that is zero in one segment,
     were a split of two that added up exactly. Its businesses, 0.1% over, are the split."""
