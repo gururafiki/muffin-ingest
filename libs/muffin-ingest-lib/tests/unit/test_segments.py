@@ -1120,7 +1120,7 @@ def test_the_figure_of_one_row_proves_no_sum_over_several() -> None:
 
 
 def crossed(
-    concept: str, axis: str, other: str, grid: dict[str, dict[str, float]]
+    concept: str, axis: str, other: str, grid: Mapping[str, Mapping[str, float]]
 ) -> list[dict[str, Any]]:
     """The cells of one grid: {member of `axis`: {member of `other`: value}}."""
     return [
