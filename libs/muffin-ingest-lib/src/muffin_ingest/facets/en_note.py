@@ -884,14 +884,10 @@ def _without_period(names: list[str]) -> list[str]:
 
 def _years_down(grid: pt.Grid) -> list[pt.Grid]:
     """A table stacked by year down its rows (`As at 31 December 2025` over the same lines as `As at
-    31 December 2024`), one grid a year: read whole, the second year's lines repeat the first's.
-    The first year may stand in the header instead, among the units (Wharf's `For the year ended
-    2010`): its lines were then stored under 2009, the only year the rows name."""
+    31 December 2024`), one grid a year: read whole, the second year's lines repeat the first's."""
     if any(grid.years):
         return [grid]
-    over = {int(y) for y in re.findall(r"\b(?:19|20)\d\d\b", " ".join([*grid.groups, grid.stub]))}
-    first = over.pop() if len(over) == 1 else None
-    parts: list[tuple[int | None, list[pt.Row]]] = [(first, [])]
+    parts: list[tuple[int | None, list[pt.Row]]] = [(None, [])]
     for row in grid.rows:
         named = (
             set() if row.cells else {int(y) for y in re.findall(r"\b(?:19|20)\d\d\b", row.label)}
@@ -899,20 +895,12 @@ def _years_down(grid: pt.Grid) -> list[pt.Grid]:
         if len(named) == 1 and named != {parts[-1][0]}:
             parts.append((named.pop(), []))
         parts[-1][1].append(row)
-    blocks = [(year, rows) for year, rows in parts if any(r.cells for r in rows)]
-    lines = [{r.label for r in rows if r.cells} for _, rows in blocks]
-    if len(blocks) != 2 or any(year is None for year, _ in blocks) or not lines[0] & lines[1]:
+    lines = [{r.label for r in rows if r.cells} for year, rows in parts if year is not None]
+    if len(lines) != 2 or not lines[0] & lines[1] or any(r.cells for r in parts[0][1]):
         return [grid]
-    if blocks[0][1] is parts[0][1]:
-        # Its columns are figures (`Turnover`, `Operating profit`), which a year set on each would
-        # hide (`Turnover 2010`), so each half has the year for its heading.
-        return [
-            pt.Grid(list(grid.names), rows, list(grid.years), "", [f"For the year {year}"])
-            for year, rows in blocks
-        ]
     return [
         pt.Grid(list(grid.names), rows, [year] * len(grid.names), grid.stub, list(grid.groups))
-        for year, rows in blocks
+        for year, rows in parts[1:]
     ]
 
 

@@ -1440,35 +1440,6 @@ NAMES = (
 )
 
 
-def test_a_first_year_in_the_header_dates_the_rows_above_the_second() -> None:
-    """Wharf's `For the year ended 2010` stands among the units over its table and `For the year
-    ended 2009` over the lower half of it: 2010's figures were stored under 2009."""
-
-    def years(groups: list[str], stub: str) -> list[tuple[list[str], list[str]]]:
-        rows = [
-            pt.Row("Property", ["8,669", "6,545"]),
-            pt.Row("Logistics", ["3,426", "1,792"]),
-            pt.Row("For the year ended 2009", []),
-            pt.Row("Property", ["8,192", "6,191"]),
-            pt.Row("Logistics", ["3,091", "1,418"]),
-        ]
-        grid = pt.Grid(["Turnover", "Operating profit"], rows, [None, None], stub, groups)
-        return [
-            (g.groups, [r.cells[0] for r in g.rows if r.cells]) for g in en_note._years_down(grid)
-        ]
-
-    apart = [
-        (["For the year 2010"], ["8,669", "3,426"]),
-        (["For the year 2009"], ["8,192", "3,091"]),
-    ]
-    assert years([], "For the year ended 2010") == apart
-    assert years(["For the year ended 2010"], "") == apart
-    # With no year over it, or two, nothing says when the first half is of.
-    whole = ["8,669", "3,426", "8,192", "3,091"]
-    assert years([], "") == [([], whole)]
-    assert years(["2010 and 2009"], "") == [(["2010 and 2009"], whole)]
-
-
 def names_under(*header: pt.Line) -> tuple[list[str], list[str]]:
     """The names and the titles of a table of four columns ending at 200, 300, 400 and 500."""
     lines = {"Revenue": "1,234", "Profit": "5,678", "Assets": "9,012"}
@@ -1514,3 +1485,17 @@ def test_a_statement_of_changes_in_equity_is_no_split() -> None:
     grid = pt.Grid(["Share capital", "Hedging reserve", "Retained profits", "Total equity"], [])
     assert en_note._of_equity(grid)
     assert not en_note._of_equity(pt.Grid(["Property", "Equity trading", "Reserves", "Total"], []))
+
+
+def test_a_row_label_level_with_the_units_makes_no_title_of_a_name() -> None:
+    """`Turnover` over `HK$ Million`, on the line `For the year ended 2010` starts (Wharf)."""
+    said = (
+        ("For", 40, 55),
+        ("the", 57, 70),
+        ("year", 72, 90),
+        ("ended", 92, 118),
+        ("2010", 120, 138),
+    )
+    units = line(515, *said, *(("$m", x - 14, x) for x in (200, 300, 400, 500)))
+    first = ("Turnover", 150, 192)
+    assert names_under(line(530, first, *NAMES[1:]), units)[0][0].startswith("Turnover")
