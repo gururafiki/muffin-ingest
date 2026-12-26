@@ -1110,6 +1110,7 @@ def _is_total(label: str, vocabulary: sn.NoteVocabulary) -> bool:
 
 def _parts_of(
     blocks: Sequence[pt.Block],
+    latest: int,
     revenues: Collection[float],
     vocabulary: sn.NoteVocabulary,
     note: sn.NoteRead,
@@ -1117,36 +1118,44 @@ def _parts_of(
     scale: float,
 ) -> list[SegmentFact]:
     """The parts of the lines the note was read by (`_lines_over_their_parts`), named by both and in
-    no split: what the company says of them is kept."""
+    no split: what the company says of them is kept.
+
+    A line's cell is found again by its value, and where several hold it by its year and its
+    figure: Wharf's depreciation of CME is 890 in both years, of parts that differ. Where that still
+    leaves two different lists of parts, neither is stored."""
+    found = [
+        (whole, parts, k, grid.years[k] or year, sn.role_of(grid.names[k], vocabulary))
+        for grid, _, year in _dated(blocks, latest)
+        if any(grid.names)
+        for whole, parts in _lines_over_their_parts(grid, revenues, vocabulary)
+        for k in range(len(whole.cells))
+    ]
     out: dict[tuple[str, str, str], SegmentFact] = {}
-    for grid in blocks:
-        if isinstance(grid, str) or not any(grid.names):
+    for fact in note.facts:
+        cells = [
+            (
+                (str(year) == str(fact.period_ending)[:4], role == fact.metric_code),
+                [(sn.clean(p.label), pt.amount(p.cells[k])) for p in parts],
+            )
+            for whole, parts, k, year, role in found
+            if fact.value
+            and fact.member_code == f"{prefix}{sn.clean(whole.label)}"
+            and (pt.amount(whole.cells[k]) or 0.0) * scale == fact.value
+        ]
+        nearest = max((told for told, _ in cells), default=None)
+        lists = [parts for told, parts in cells if told == nearest]
+        if not lists or any(parts != lists[0] for parts in lists):
             continue
-        for whole, parts in _lines_over_their_parts(grid, revenues, vocabulary):
-            for fact in note.facts:
-                if fact.member_code != f"{prefix}{sn.clean(whole.label)}":
-                    continue
-                at = next(
-                    (
-                        k for k, c in enumerate(whole.cells)
-                        if fact.value and (pt.amount(c) or 0.0) * scale == fact.value
-                    ),
-                    None,
-                )  # fmt: skip
-                if at is None:
-                    continue
-                for part in parts:
-                    value = pt.amount(part.cells[at])
-                    if value is None:
-                        continue
-                    name = f"{fact.member_code} \u2013 {sn.clean(part.label)}"
-                    out.setdefault(
-                        (name, fact.metric_code, fact.period_ending),
-                        replace(
-                            fact, member_code=name, value=value * scale, partition_id=0,
-                            reconciled_to=None,
-                        ),
-                    )  # fmt: skip
+        for label, value in lists[0]:
+            if value is None:
+                continue
+            name = f"{fact.member_code} \u2013 {label}"
+            out.setdefault(
+                (name, fact.metric_code, str(fact.period_ending)),
+                replace(
+                    fact, member_code=name, value=value * scale, partition_id=0, reconciled_to=None
+                ),
+            )
     return list(out.values())
 
 
@@ -1881,7 +1890,7 @@ def _read_blocks(
     )
     note.printed = _as_printed(note.printed, changed)
     if unit is not None:
-        note.facts += _parts_of(blocks, revenues, vocabulary, note, axis_prefix, unit.scale)
+        note.facts += _parts_of(blocks, latest, revenues, vocabulary, note, axis_prefix, unit.scale)
     return note
 
 

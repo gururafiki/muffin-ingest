@@ -1526,6 +1526,57 @@ def test_a_segment_printed_over_its_parts_keeps_the_split_and_its_parts_stand_be
     assert [r[0] for r in note.printed[0].rows if r[0]] == [label for label, _ in WHARF]
 
 
+def test_a_line_worth_the_same_in_two_years_has_each_year_s_own_parts() -> None:
+    """Wharf's depreciation of CME is 890 in 2008 and in 2007, and its parts are not the same."""
+    rows = [
+        ("CME", ["890", "700", "890", "600"]),
+        ("Pay television", ["328", "400", "318", "350"]),
+        ("Telecommunications", ["562", "300", "572", "250"]),
+    ]
+    table = pt.Grid(
+        ["Depreciation", "Capital expenditure"] * 2, [pt.Row(a, b) for a, b in rows],
+        [2008, 2008, 2007, 2007],
+    )  # fmt: skip
+
+    def parts(blocks: list[pt.Block], *facts: tuple[str, str, float]) -> dict[str, float]:
+        note = sn.NoteRead()
+        note.facts = [
+            SegmentFact(
+                axis="hkex:segments",
+                member_code="hkex:CME",
+                metric_code=metric,
+                period_type="annual",
+                period_start=None,
+                period_ending=end,
+                value=value * 1e6,
+                currency="HKD",
+                parent_axis=None,
+                parent_member=None,
+                reconciled_to=None,
+                partition_id=1,
+            )
+            for metric, end, value in facts
+        ]
+        kept = en_note._parts_of(blocks, 2008, {9_999.0}, VOCABULARY.note, note, "hkex:", 1e6)
+        return {
+            f"{str(f.period_ending)[:4]} {f.member_code[5:]}": round(f.value / 1e6) for f in kept
+        }
+
+    assert parts([table], ("depreciation", "2007-12-31", 890.0)) == {
+        "2007 CME \u2013 Pay television": 318, "2007 CME \u2013 Telecommunications": 572,
+    }  # fmt: skip
+    assert parts([table], ("depreciation", "2008-12-31", 890.0)) == {
+        "2008 CME \u2013 Pay television": 328, "2008 CME \u2013 Telecommunications": 562,
+    }  # fmt: skip
+    # The figure decides between two of one year; a year no column has leaves two answers, so none.
+    level = [pt.Row(r.label, [r.cells[0], r.cells[2]]) for r in table.rows]
+    same = pt.Grid(["Depreciation", "Capital expenditure"], level, [2008, 2008])
+    assert parts([same], ("capital_expenditure", "2008-12-31", 890.0)) == {
+        "2008 CME \u2013 Pay television": 318, "2008 CME \u2013 Telecommunications": 572,
+    }  # fmt: skip
+    assert parts([table], ("depreciation", "2005-12-31", 890.0)) == {}
+
+
 def test_a_line_stands_over_the_rows_that_add_up_to_it_in_every_column() -> None:
     names = ["Hong Kong", "Mainland China", "Hotels"]
     # The run nearest the line: CME's third part is all dashes but a result of (13).
