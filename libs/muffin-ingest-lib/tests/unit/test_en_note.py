@@ -1685,8 +1685,8 @@ def test_a_dash_a_bracket_short_of_a_loss_moves_no_column(
 def test_a_boundary_stands_before_a_name_and_not_in_a_gap_of_it() -> None:
     """`Property` over `Mainland` and `Hong Kong` (CITIC Pacific FY2013): the one gap that cut no
     word was the one inside `Hong Kong`, whose column was left without a name."""
-    title = line(545, ("Property", 296, 372))
-    under = line(530, NAMES[0], NAMES[1], ("Hong", 366, 380), ("Kong", 382, 400), NAMES[3])
+    title = line(545, ("Property", 296, 356))
+    under = line(530, NAMES[0], NAMES[1], ("Hong", 350, 362), ("Kong", 366, 400), NAMES[3])
     names, titles = names_under(title, under)
     assert names == [NAMES[0][0], NAMES[1][0], "Hong Kong", NAMES[3][0]]
     assert titles == ["Property"]
