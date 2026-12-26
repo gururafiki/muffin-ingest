@@ -562,7 +562,7 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
         "(?i)^((the|rest( of| van)?|other|north|south|east|west|övriga|resten av|øvrige|muut?"
         "|altri|de) )*(us|u\\.s\\.|netherlands|mellanöstern|larmea|latam|dach|benelux|nordics?"
         "|emea|asia|nord america|sud america|(pohjois|etelä|manner|länsi|itä)-\\w+|maat|maailma"
-        "|paesi|mercato nazionale|verden|wereld|europa)\\b",
+        "|paesi|mercato nazionale|verden|wereld|europa)(?!\\w)",  # Postgres has no \\b
         "geography",
         90,
     ),
