@@ -1077,7 +1077,7 @@ def test_a_sum_of_ours_above_the_total_is_no_split_of_it(
     [
         (4237, 4237),  # what the filing states for that very row and column
         (4700, 4000),  # more than the three: one more line sells there, so each is counted once
-        (None, None),  # nothing says the three do not contain one another
+        (None, 4000),  # nothing, and each is still one figure and no sum of ours
     ],
 )
 def test_segments_before_their_sales_to_each_other_may_exceed_the_revenue(
@@ -1304,6 +1304,64 @@ def test_lines_stated_flatly_say_nothing_of_the_sums_beside_them() -> None:
     ]
     out = segment_facts_from(instance(facts), AXES, CONCEPTS)
     assert set(products) <= {f.member_code for f in out if f.partition_id and not f.parent_member}
+
+
+def test_a_line_that_states_its_own_total_among_its_rows_is_counted_once() -> None:
+    """Chemed FY2019: `Care services total` over the three kinds of care it is made of. Vitas was
+    2,619 m, twice its size and more than the company's revenue. The two are 2.5% over it, before
+    what they do not expect to be paid, and are one split by what they cost."""
+    care = {"x:Total": 1309, "x:Routine": 1076, "x:Continuous": 133, "x:Inpatient": 100}
+    work = {"x:All": 700, "x:Drains": 640, "x:Water": 60}
+    facts = [
+        fact(REV, 1960, **YEAR),
+        *crossed(REV, BIZ, PROD, {"x:Vitas": care, "x:Plumbing": work}),
+        fact(COST, 1400, **YEAR),
+        fact(COST, 1000, {BIZ: "x:Vitas"}, **YEAR),
+        fact(COST, 400, {BIZ: "x:Plumbing"}, **YEAR),
+    ]
+    out = segment_facts_from(instance(facts), AXES, WITH_COST)
+    assert served_split(out, BIZ) == {"x:Vitas": 1309, "x:Plumbing": 700}
+    # Two rows that are equal say nothing of the kind.
+    grid = {"x:Vitas": {"x:Home": 700, "x:Ward": 700}, "x:Plumbing": {"x:Drains": 640, "x:W": 60}}
+    facts = [fact(REV, 2100, **YEAR), *crossed(REV, BIZ, PROD, grid)]
+    out = segment_facts_from(instance(facts), AXES, CONCEPTS)
+    assert served_split(out, BIZ) == {"x:Vitas": 1400, "x:Plumbing": 700}
+
+
+def test_a_line_that_comes_to_nothing_bears_no_split_out() -> None:
+    """Kelly FY2022: its whole revenue stated as `Service`, and a line that is zero in one segment,
+    were a split of two that added up exactly. Its businesses, 0.1% over, are the split."""
+    lines = {
+        "x:Staffing": {"x:Office": 2600, "x:School": 1000},
+        "x:Outcome": {"x:Office": 817, "x:School": 0},
+        "x:Talent": {"x:Office": 549, "x:School": 0},
+    }
+    facts = [
+        fact(REV, 4960, **YEAR),
+        fact(REV, 4960, {PROD: "x:Service"}, **YEAR),
+        *crossed(REV, PROD, BIZ, lines),
+        *crossed(REV, PROD, GEO, {"x:Talent": {"country:US": 0}, "x:Outcome": {"country:US": 0}}),
+    ]
+    out = segment_facts_from(instance(facts), AXES, CONCEPTS)
+    assert served_split(out, PROD) == {"x:Staffing": 3600, "x:Outcome": 817, "x:Talent": 549}
+
+
+def test_a_line_of_one_cell_may_carry_the_split_above_the_revenue() -> None:
+    """Southern Company FY2019 states its two electric businesses inside its electricity revenue
+    only. With its gas they are 2.7% over the revenue, by what they sell each other, and its
+    goodwill, of which the largest has none, says the three are one split."""
+    power = {"x:Utilities": {"x:Electricity": 15569}, "x:Wholesale": {"x:Electricity": 1938}}
+    good = {"x:Utilities": {"x:Electricity": 0}, "x:Wholesale": {"x:Electricity": 200}}
+    facts = [
+        fact(REV, 20745, **YEAR),
+        fact(REV, 3792, {BIZ: "x:Gas"}, **YEAR),
+        *crossed(REV, BIZ, PROD, power),
+        fact(COST, 5200, **YEAR),
+        fact(COST, 5000, {BIZ: "x:Gas"}, **YEAR),
+        *crossed(COST, BIZ, PROD, good),
+    ]
+    out = segment_facts_from(instance(facts), AXES, WITH_COST)
+    assert served_split(out, BIZ) == {"x:Utilities": 15569, "x:Wholesale": 1938, "x:Gas": 3792}
 
 
 def test_a_line_two_grids_state_is_counted_once_where_neither_adds_up() -> None:

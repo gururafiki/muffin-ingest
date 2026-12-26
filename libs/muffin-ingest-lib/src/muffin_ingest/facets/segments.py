@@ -550,6 +550,8 @@ class _Candidate:
     rest: str = ""
     #: A sum of ours over cells of ONE row or column of a grid: that row, as (axis, member).
     within: tuple[str, str] | None = None
+    #: How many cells of a grid it adds up.
+    cells: int = 1
 
 
 def _member_key(c: _Candidate, axis: str | None, member: str) -> str:
@@ -1016,7 +1018,9 @@ def segment_facts_from(
     # of 107m beside its six plain business lines, and the split lost Insurance and Reinsurance.
     def judged(cands: Sequence[_Candidate]) -> _Judged:
         """How well these figures bear out the filing's total, and which of them make it up."""
-        found = of_the_company(cands, split_against(cands, total_for(cands, totals)))
+        found = (
+            of_the_company(cands, split_against(cands, total_for(cands, totals))) if cands else None
+        )
         if found is None or not _split(found[1]):
             return (False, 0), frozenset()
         return _evidence(cands, found), frozenset(_split(found[1]))
@@ -1243,11 +1247,15 @@ def segment_facts_from(
             if cands[0].metric_code not in _ADDS_UP or of_all is None:
                 continue
             of_ours = [c for c in cands if mapped(c) == 1]
+            # ONE CELL IS NO SUM: Southern Company states its two electric businesses inside its
+            # electricity revenue and nowhere else, and they exceed the revenue by what they sell
+            # each other.
+            sums = any(c.cells > 1 for c in of_ours)
             ours = _add_up(c.value for c in of_ours)
             if ours - of_all <= _tolerance(of_all):
                 continue
             row_figures = _figures_of_its_row(of_ours, stated_at)
-            if not any(ours - v <= _tolerance(v) for v in row_figures):
+            if sums and not any(ours - v <= _tolerance(v) for v in row_figures):
                 unproven.add(key)
             for v in row_figures:
                 if abs(ours - v) <= _tolerance(v):
@@ -1384,11 +1392,15 @@ def _parent_figure(
 def _evidence(cands: Sequence[_Candidate], found: tuple[float, dict[str, int]]) -> tuple[bool, int]:
     """How well a split bears out its total: whether it states it exactly, or with every figure
     there is, and then how many lines it places. A part that only comes near, half a percent off, is
-    easily an accident: among Santander's eighteen countries and business lines one always is."""
+    easily an accident: among Santander's eighteen countries and business lines one always is.
+
+    A LINE OF ZERO IS NO EVIDENCE. Beside Kelly's `Service`, its whole revenue, `Talent solutions`
+    summed to 0 over some rows and made a split of two that added up exactly, and its four
+    businesses, 0.02% over, were left out."""
     total, placement = found
-    served = [c.value for c in cands if placement.get(c.member_code) == 1]
+    served = [c.value for c in cands if c.value and placement.get(c.member_code) == 1]
     exact = len(served) >= 2 and (
-        len(served) == len(cands)
+        len(served) == sum(1 for c in cands if c.value)
         or abs(_add_up(served) - total) <= _tolerance(total, ONE_KIND_EXACT)
     )
     return exact, _placed_figures(cands, placement)
@@ -1756,6 +1768,7 @@ def _marginals(
         """The members of an axis by one reading, or the other axis's by the same cells."""
         stated = {f.member_code for f in flat.get(key, [])} if not by_other else set()
         out: dict[tuple[str, str | None], _Candidate] = {}
+        cells: dict[tuple[str, str | None], list[float]] = {}
         rows: set[tuple[str, str]] = set()
         for member, over, other, c in crossed[key]:
             name, axis = (other, over) if by_other else (member, key[0])
@@ -1763,12 +1776,19 @@ def _marginals(
                 continue
             rows.add((over, other))
             line = name, over if reading.largest else None
-            if line in out:
-                out[line].value += c.value
-            else:
+            cells.setdefault(line, []).append(c.value)
+            if line not in out:
                 out[line] = replace(
                     c, axis=axis, member_code=name, parent_axis=None, parent_member=None
                 )
+        for line, values in cells.items():
+            # A LINE THAT STATES ITS OWN TOTAL AMONG ITS ROWS is that total, once: Chemed's Vitas
+            # has `Care services total` over routine, inpatient and continuous care.
+            whole = max(values, key=abs)
+            if len(values) > 2 and abs(_add_up(values) - 2 * whole) <= TOLERANCE_FLOOR:
+                values = [whole]
+            out[line].value = _add_up(values)
+            out[line].cells = sum(1 for v in values if v)
         most: dict[str, _Candidate] = {}
         for (name, _), c in out.items():
             if name not in most or abs(c.value) > abs(most[name].value):
@@ -1790,8 +1810,10 @@ def _marginals(
         if len(grids) > 1:
             readings += [_EVERYTHING, *(_Reading(over) for over in grids)]
         for over in grids:
-            _, rows = judged(summed(key, _Reading(over), by_other=True))
-            if rows:
+            # Rows that add up, and not merely some that come near: of Chemed's three kinds of care
+            # and their total, some mixture always does.
+            (exact, _), rows = judged(summed(key, _Reading(over), by_other=True))
+            if exact:
                 readings.append(_Reading(over, rows))
         scores = {reading: bears_out(key, reading) for reading in dict.fromkeys(readings)}
         if not any(exact for exact, _ in scores.values()):

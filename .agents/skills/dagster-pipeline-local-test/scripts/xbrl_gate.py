@@ -5,7 +5,8 @@
 The NEW parser is the library on PYTHONPATH; the OLD one is a single file loaded beside it. Writes
 `docs.<shard>.jsonl` (one line a document: cik, accession, had a split, has one) and
 `diff.<shard>.jsonl` (every figure of each bucket that differs, before and after). Appends, so the
-shell script can feed it batches.
+shell script can feed it batches. `FILES=<a list of file names>` reads only those: the way to share the
+work between this machine and the node, where the files already are.
 """
 
 import glob
@@ -56,7 +57,9 @@ with (
     open(f"{out}/diff.{shard}.jsonl", "a") as diff,
     open(f"{out}/docs.{shard}.jsonl", "a") as every,
 ):
-    for path in sorted(glob.glob(f"{docs}/*.parquet"))[int(shard) :: int(shards)]:
+    wanted = set(open(os.environ["FILES"]).read().split()) if os.environ.get("FILES") else None
+    paths = [p for p in sorted(glob.glob(f"{docs}/*.parquet")) if not wanted or p.split("/")[-1] in wanted]
+    for path in paths[int(shard) :: int(shards)]:
         cik, held = int(os.path.basename(path)[:10]), pq.ParquetFile(path)
         if "outcome" not in held.schema_arrow.names:
             continue
