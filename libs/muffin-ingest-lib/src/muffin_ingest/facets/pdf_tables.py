@@ -737,7 +737,8 @@ def _name_columns(
         over = column((phrase[0].x0 + phrase[-1].x1) / 2)
         lower = [
             p for ln in header[at + 1 :] for p in ln.phrases
-            if column((p[0].x0 + p[-1].x1) / 2) == over
+            if (middle := (p[0].x0 + p[-1].x1) / 2) >= bounds[0] and column(middle) == over
+            and not PERIOD.match(_text(p))
         ]  # fmt: skip
         return _over_a_group(phrase, lower, near * header[at].size)
 
@@ -748,12 +749,12 @@ def _name_columns(
             if PERIOD.match(_text(whole)):
                 grid.groups.append(_text(whole))
                 continue
-            parts = _parted(whole, bounds, rights, line.size) if per == 1 else [whole]
+            pieces = _parted(whole, bounds, rights, line.size) if per == 1 else [whole]
             # A TITLE CUT BY A BOUNDARY is one title still (`Hong Kong banking operations` over six
             # columns of Bank of East Asia): its halves only come near the names they fall on.
-            if len(parts) > 1 and any(titles_several(part, at, 0.25) for part in parts):
-                parts = [whole]
-            for phrase in parts:
+            if len(pieces) > 1 and any(titles_several(part, at, 0.25) for part in pieces):
+                pieces = [whole]
+            for phrase in pieces:
                 x0, x1 = phrase[0].x0, phrase[-1].x1
                 if x1 <= bounds[0] + 0.3 * line.size or (x0 + x1) / 2 < bounds[0]:
                     stub.append(_text(phrase))
