@@ -1931,12 +1931,20 @@ def _marginals(
         `Railcar leasing and services`, and its railcars are in another row.
 
         NOT WHERE THE SUMS REACH MORE than its own lines do: UPS states its two package segments and
-        what they come to, and its supply chain only in parts."""
+        what they come to, and its supply chain only in parts.
+
+        AND SUMS THAT ONLY COME NEAR NEVER REPLACE LINES THAT ADD UP. Hasbro FY2023 states four
+        groups of brands, 5,003.3 m, its revenue, and a line of 0.5 m beside them; two of the four
+        with its digital games, films and toys by segment came to 4,989 m, and were served. ACI
+        FY2023 states two whole splits, by product and by kind of fee, and lines of both were. Nor
+        do they join lines that do not add up, with others of their rows left out: Buenaventura's
+        mines come to 99% of its FY2024 revenue, four of the six with the US and Europe to 99.9%,
+        and its sales in Peru, 800 m, were in no split."""
         own = [c for c in flat.get(key, []) if c.value]
-        (complete, _), members = judged(own) if len(own) > 1 else ((False, 0), frozenset())
-        if not complete or any(c.member_code not in members for c in own):
+        if not own:
             return False
-        _, mixture = judged([*flat[key], *ours])
+        (complete, _), members = judged(own)
+        (exactly, _), mixture = judged([*flat[key], *ours])
         rows: dict[str, set[tuple[str, str]]] = {}
         for member, over, other, c in crossed[key]:
             if c.value and reading.takes(over, other):
@@ -1945,16 +1953,30 @@ def _marginals(
         used = used.union(
             *(rows.get(c.member_code, used) for c in ours if c.member_code in mixture)
         )
-        whole = _add_up(c.value for c in own)
-        replaced = _add_up(c.value for c in own if c.member_code not in mixture)
+        left_out = [
+            c.value
+            for c in ours
+            if c.member_code not in mixture and not used.isdisjoint(rows.get(c.member_code, ()))
+        ]
+        mixed = [(c.member_code, c.value) for c in (*own, *ours) if c.member_code in mixture]
+        if not complete:
+            joined = _add_up(v for _, v in mixed)
+            return (
+                not exactly
+                and any(c.member_code in mixture for c in own)
+                and any(value > _tolerance(joined) for value in left_out)
+            )
+        whole = _add_up(c.value for c in own if c.member_code in members)
+        replaced = _add_up(c.value for c in own if c.member_code in members - mixture)
         stand_in = _add_up(c.value for c in ours if c.member_code in mixture)
         if stand_in - replaced > _tolerance(whole):
             return False
+        rounding = len(mixed) / 2 * _rounded_to(mixed, whole)
+        off = abs(_add_up(v for _, v in mixed) - whole)
+        if members & mixture and off > max(rounding, _tolerance(whole, ONE_KIND_EXACT)):
+            return True
         return replaced - stand_in > _tolerance(whole) or any(
-            replaced + _tolerance(whole) < c.value < whole - _tolerance(whole)
-            and not used.isdisjoint(rows.get(c.member_code, ()))
-            for c in ours
-            if c.member_code not in mixture
+            replaced + _tolerance(whole) < value < whole - _tolerance(whole) for value in left_out
         )
 
     chosen: dict[Bucket, _Reading] = {}

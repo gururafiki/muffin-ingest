@@ -1520,10 +1520,9 @@ def test_a_line_s_parts_stand_in_for_it_beside_another_row_s() -> None:
     assert served_split(out, PROD) == {"x:Manufacturing": 9521, **parts}
 
 
-def test_a_sum_that_comes_to_nothing_is_no_evidence_for_a_reading() -> None:
-    """Light & Wonder FY2022 states services and products, and both kinds of product it sells inside
-    its gaming segment. Read by the row where consumer platforms came to 0, services and products
-    added up with that line, and the two kinds were left out."""
+def test_sums_that_only_come_near_never_replace_lines_that_add_up() -> None:
+    """Light & Wonder FY2022 states services and products, its revenue. The machines and tables it
+    sells inside its gaming segment come to 6 m less than its products."""
     lines = {
         "x:Operations": {"x:Gaming": 635},
         "x:Machines": {"x:Gaming": 522},
@@ -1540,9 +1539,120 @@ def test_a_sum_that_comes_to_nothing_is_no_evidence_for_a_reading() -> None:
         *crossed(REV, PROD, BIZ, lines),
     ]
     out = segment_facts_from(instance(facts), AXES, CONCEPTS)
-    assert served_split(out, PROD) == {
-        "x:Service": 1795, "x:Machines": 522, "x:Tables": 189, "x:Consumer": 0,
-    }  # fmt: skip
+    assert served_split(out, PROD) == {"x:Service": 1795, "x:Product": 717}
+
+
+def test_lines_short_of_the_total_are_not_made_up_with_some_of_another_list() -> None:
+    """Buenaventura FY2024 states its six mines, 99% of its revenue, on the axis its metals are
+    crossed with by country. Four mines with the US and Europe came to 99.9%."""
+    mines = {"x:Colquijirca": 4379, "x:Julcani": 477, "x:Yumpag": 3264, "x:La Zanja": 387,
+             "x:Tambomayo": 1224, "x:Orcopampa": 1695}  # fmt: skip
+    metals = {
+        "x:Metals": {"country:PE": 7929, "country:US": 2067, "x:Europe": 960, "x:Asia": 583},
+        "x:Services": {"country:PE": 70},
+    }
+    facts = [
+        fact(REV, 11546, **YEAR),
+        *(fact(REV, value, {PLACE: mine}, **YEAR) for mine, value in mines.items()),
+        *crossed(REV, PROD, PLACE, metals),
+    ]
+    out = segment_facts_from(instance(facts), THREE_AXES, CONCEPTS)
+    served = set(served_split(out, PLACE))
+    assert not (served & set(mines) and served & {"country:US", "x:Europe", "x:Asia"})
+
+
+def test_lines_may_be_made_up_with_sums_of_ours_that_add_up() -> None:
+    # The US is stated plainly, and Europe and Asia only by product, with what they come to.
+    abroad = {"x:Metals": {"x:Europe": 300, "x:Asia": 200, "x:Abroad": 500}}
+    facts = [
+        fact(REV, 1000, **YEAR),
+        fact(REV, 500, {PLACE: "country:US"}, **YEAR),
+        *crossed(REV, PROD, PLACE, abroad),
+    ]
+    out = segment_facts_from(instance(facts), THREE_AXES, CONCEPTS)
+    assert served_split(out, PLACE) == {"country:US": 500, "x:Europe": 300, "x:Asia": 200}
+
+
+def test_lines_may_be_made_up_with_all_the_sums_there_are() -> None:
+    # A line of another list, Texas, is what stands beside them, and nothing of ours is left out.
+    abroad = {"x:Metals": {"x:Europe": 300, "x:Asia": 197}}
+    facts = [
+        fact(REV, 1000, **YEAR),
+        fact(REV, 500, {PLACE: "country:US"}, **YEAR),
+        fact(REV, 100, {PLACE: "x:Texas"}, **YEAR),
+        *crossed(REV, PROD, PLACE, abroad),
+    ]
+    out = segment_facts_from(instance(facts), THREE_AXES, CONCEPTS)
+    assert served_split(out, PLACE) == {"country:US": 500, "x:Europe": 300, "x:Asia": 197}
+
+
+def test_sums_of_ours_that_come_near_by_themselves_mix_nothing() -> None:
+    places = {"x:Metals": {"country:US": 600, "x:Europe": 397, "x:Germany": 150}}
+    facts = [
+        fact(REV, 1000, **YEAR),
+        fact(REV, 100, {PLACE: "x:Texas"}, **YEAR),
+        *crossed(REV, PROD, PLACE, places),
+    ]
+    out = segment_facts_from(instance(facts), THREE_AXES, CONCEPTS)
+    assert served_split(out, PLACE) == {"country:US": 600, "x:Europe": 397}
+
+
+def test_parts_that_miss_their_line_by_rounding_replace_it() -> None:
+    # In tens: three kinds of service, 8,990, for the 9,000 the filing states.
+    services = {"x:Repairs": {"x:Shops": 3330}, "x:Rental": {"x:Shops": 3330},
+                "x:Advice": {"x:Shops": 2330}}  # fmt: skip
+    facts = [
+        fact(REV, 10000, **YEAR),
+        fact(REV, 9000, {PROD: "x:Service"}, **YEAR),
+        fact(REV, 1000, {PROD: "x:Product"}, **YEAR),
+        *crossed(REV, PROD, BIZ, services),
+    ]
+    out = segment_facts_from(instance(facts), AXES, CONCEPTS)
+    parts = {"x:Repairs": 3330, "x:Rental": 3330, "x:Advice": 2330}
+    assert served_split(out, PROD) == {**parts, "x:Product": 1000}
+
+
+def test_two_whole_splits_the_filing_states_are_never_mixed() -> None:
+    """ACI Worldwide FY2023 states its revenue by product and by kind of fee. Its fees by segment
+    carry other names for two of them, and lines of both splits with one came to 5 m less."""
+    products = {"x:Bills": 685912, "x:Digital": 2792, "x:Fraud": 63503, "x:Issuing": 420799,
+                "x:Merchants": 150616, "x:Real time": 128957}  # fmt: skip
+    fees = {"x:Licences": 321224, "x:Upkeep": 205068, "x:Hosted": 849147, "x:Advice": 77140}
+    by_segment = {
+        "x:Services": {"x:Banks": 75049, "x:Merchants division": 2091},
+        "x:Hosting": {"x:Banks": 39803, "x:Billers": 685816, "x:Merchants division": 123528},
+    }
+    facts = [
+        fact(REV, 1452579, **YEAR),
+        *(fact(REV, v, {PROD: line}, **YEAR) for line, v in {**products, **fees}.items()),
+        *crossed(REV, PROD, BIZ, by_segment),
+    ]
+    out = segment_facts_from(instance(facts), AXES, CONCEPTS)
+    assert served_split(out, PROD) == products
+    second = {f.member_code: f.value for f in out if f.axis == PROD and f.partition_id == 2}
+    assert second == fees
+
+
+def test_a_small_line_beside_lines_that_add_up_does_not_undo_them() -> None:
+    """Hasbro FY2023 states four groups of brands, its revenue, and 0.5 m beside them. Two of the
+    four with three lines of its segments came to 14 m less, and were served. In
+    tenths of a million."""
+    brands = {"x:Franchise": 32565, "x:Partner": 6878, "x:Portfolio": 5218, "x:Films": 5372}
+    lines = {
+        "x:Tabletop": {"x:Wizards": 10725},
+        "x:Digital": {"x:Wizards": 3851},
+        "x:Television": {"x:Entertainment": 5755},
+        "x:Family": {"x:Entertainment": 838},
+        "x:Music": {"x:Entertainment": 0},
+    }
+    facts = [
+        fact(REV, 50033, **YEAR),
+        fact(REV, 5, {PROD: "x:Other films"}, **YEAR),
+        *(fact(REV, value, {PROD: line}, **YEAR) for line, value in brands.items()),
+        *crossed(REV, PROD, BIZ, lines),
+    ]
+    out = segment_facts_from(instance(facts), AXES, CONCEPTS)
+    assert served_split(out, PROD) == brands
 
 
 def test_a_line_that_comes_to_nothing_bears_no_split_out() -> None:
