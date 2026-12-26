@@ -2025,10 +2025,13 @@ def test_one_line_of_contracts_does_not_make_a_list_of_sales_one_of_recognition(
 
 def test_a_table_whose_only_figure_column_is_its_total_has_no_segments_down_it() -> None:
     """Sands China sets its casinos, rooms and malls across, with their total, and its resorts
-    down; Wharf sets figures across."""
+    down; Wharf sets figures across, most of them ones the reader has no name for."""
     resorts = grid(["Casino", "Rooms", "Mall", "Food and beverage", "Total net revenues"], [])
     assert not en_note._figures_across(resorts, VOCABULARY.note)
     assert en_note._figures_across(grid(WHARF_COLUMNS, WHARF), VOCABULARY.note)
+    wharf = ["Revenue", "Operating profit", "Decrease in fair value of investment properties",
+             "Other net charge", "Net finance costs", "Joint ventures", "Associates"]  # fmt: skip
+    assert en_note._figures_across(grid(wharf, []), VOCABULARY.note)
 
 
 def test_a_subtotal_is_no_segment_over_its_parts() -> None:

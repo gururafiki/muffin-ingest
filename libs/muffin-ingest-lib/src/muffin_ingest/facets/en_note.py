@@ -1115,6 +1115,8 @@ def _lines_over_their_parts(
     return out
 
 
+#: A column that adds up those before it: `Total net revenues`.
+_IN_ALL = re.compile(r"(?i)^total\b")
 #: `Subtotal from main operation` (AK Medical) says what it is.
 _ADDED_UP = re.compile(r"(?i)^sub-?\s?totals?\b")
 
@@ -1122,9 +1124,11 @@ _ADDED_UP = re.compile(r"(?i)^sub-?\s?totals?\b")
 def _figures_across(grid: pt.Grid, vocabulary: sn.NoteVocabulary) -> bool:
     """Whether the columns are figures (`Revenue`, `Operating profit`) and so the rows segments.
     `Total net revenues` alone, after Sands China's casinos, rooms and malls, is their total."""
-    roles = [sn.role_of(n, vocabulary) for n in grid.names if n]
-    figures = sum(1 for r in roles if r not in (None, *sn.STRUCTURAL))
-    return figures > 0 and 2 * figures >= sum(1 for r in roles if r not in sn.STRUCTURAL)
+    return any(
+        sn.role_of(n, vocabulary) not in (None, *sn.STRUCTURAL) and not _IN_ALL.match(n)
+        for n in grid.names
+        if n
+    )
 
 
 def _taken_out(row: pt.Row, vocabulary: sn.NoteVocabulary) -> pt.Row:
