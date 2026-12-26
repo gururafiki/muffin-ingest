@@ -84,8 +84,9 @@ def raw_mops_filings(
 ) -> Any:
     """A list per filer, then the annual reports due, in rounds across the run's filers.
 
-    DUE: every annual consolidated report (`AI1`, Q4, FY2013 on) the list names that is not read at
-    the current parser version and that raw does not hold, and one the list dates after raw's fetch
+    DUE: every annual report of the company itself (`Listing.annual`, FY2013 on) the list names that
+    is not read at the current parser version and that raw does not hold, and one the list dates
+    after raw's fetch
     (a corrected report re-filed under the same name). A filer on a non-calendar year is listed and
     its reports are not fetched (counted, `non_calendar`).
 
@@ -146,7 +147,7 @@ def raw_mops_filings(
         if not listing.calendar:
             stats["non_calendar"] += 1
             continue
-        annual[key] = [r for r in listing.reports if r.is_annual]
+        annual[key] = listing.annual
     with postgres.connect() as conn:
         read = fm.read_already(conn, [r.filename for rs in annual.values() for r in rs])
     queues: dict[str, list[str]] = {}

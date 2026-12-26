@@ -39,6 +39,8 @@ PREFIX = "esef:"
 #: `filing_form` code: the annual financial report, the only report ESEF mandates.
 ANNUAL = "AFR"
 
+#: How far a printed total may be from the tagged figure it is: half of its fifth digit.
+_SAME_TOTAL = 5e-5
 #: The dimensions every fact carries; a fact with any other is dimensional, and never an anchor.
 _PLAIN = frozenset({"concept", "entity", "period", "unit", "language"})
 
@@ -59,6 +61,14 @@ class Vocabulary:
     #: (`InterestRevenueExpense`) and net fee income, measured over seven reports 2026-12-20.
     bank_note: sn.NoteVocabulary | None = None
     bank_signals: tuple[str, ...] = ()
+    #: Patterns of the blocks holding the REVENUE note (`block` rows of the role `revenue`), read
+    #: only where the segment note places nothing: a company of one segment states its regions and
+    #: its products there, and tags no segment note, or one that says it has one segment.
+    revenue_blocks: tuple[str, ...] = ()
+    #: The names of places a revenue note is read with besides `member`'s (`revenue_member` rows):
+    #: every country in the languages these reports are in. In a segment note BBVA's and Sagax's
+    #: countries ARE their segments, and there the wider list made them geography.
+    revenue_members: tuple[sn.Heading, ...] = ()
 
 
 def build_vocabulary(
@@ -90,7 +100,9 @@ def build_vocabulary(
     signals = tuple(p for p, _ in by_rule.get("bank_signal", []))
     return Vocabulary(
         note=note,
-        blocks=tuple(p for p, _ in by_rule["block"]),
+        blocks=tuple(p for p, role in by_rule["block"] if role != "revenue"),
+        revenue_blocks=tuple(p for p, role in by_rule["block"] if role == "revenue"),
+        revenue_members=tuple(sn.Heading(p, r) for p, r in by_rule.get("revenue_member", [])),
         axes=axis_by_kind,
         parser_version=parser_version,
         bank_note=(
@@ -227,11 +239,17 @@ def read_report(body: bytes, vocabulary: Vocabulary) -> ReportRead:
     )
     unit = stated_unit(facts)
 
-    def note_of(text: str, own: bool, stated: Set[sn.SplitKey] = frozenset()) -> sn.NoteRead:
+    def note_of(
+        text: str,
+        own: bool,
+        stated: Set[sn.SplitKey] = frozenset(),
+        unnamed: str = "business",
+        names: sn.NoteVocabulary = note_vocabulary,
+    ) -> sn.NoteRead:
         return sn.read_note(
             text,
             anchors,
-            note_vocabulary,
+            names,
             axis_prefix=PREFIX,
             axes=dict(vocabulary.axes),
             detect_numbers=True,
@@ -241,6 +259,7 @@ def read_report(body: bytes, vocabulary: Vocabulary) -> ReportRead:
             elsewhere=stated,
             parts_only=True,
             spreads=True,
+            unnamed=unnamed,
         )
 
     # A NOTE TAGGED AS A CONVERTED PAGE holds no table, only positioned spans (Novo Nordisk, most
@@ -264,7 +283,37 @@ def read_report(body: bytes, vocabulary: Vocabulary) -> ReportRead:
             head = read
         else:
             head = ReportRead(head.block, _with_later_block(head.note, note))
-    return head or first or ReportRead(None, sn.NoteRead())
+    if head is not None:
+        return head
+    # THE SEGMENT NOTE PLACES NOTHING, so the revenue note is read: H&M's countries, Moncler's two
+    # THE SEGMENT NOTE PLACES NOTHING, so the revenue note is read: H&M's countries, Moncler's two
+    # brands. Its tables also hold contract balances and customers, so only what adds up to a tagged
+    # figure counts, and a table that names no kind lists what was sold. A total the table adds up
+    # itself (Moncler prints it over its brands) is taken where the report tags the same figure.
+    # Evolution's is rounded to a tenth of a million.
+    tagged = sorted(a.value for a in anchors if a.value)
+
+    def is_tagged(total: float | None) -> bool:
+        return any(abs(v - (total or 0.0)) <= abs(v) * _SAME_TOTAL for v in tagged)
+
+    names = replace(note_vocabulary, members=note_vocabulary.members + vocabulary.revenue_members)
+    revenue: ReportRead | None = None
+    for concept, text in blocks_of(facts, vocabulary.revenue_blocks):
+        tables = _as_tables(text)
+        for own in (False, True):
+            note = note_of(tables, own=own, unnamed="product", names=names)
+            split = [f for f in note.facts if f.partition_id]
+            if split and (not own or all(is_tagged(f.reconciled_to) for f in split)):
+                break
+        else:
+            continue
+        read = ReportRead(concept, note)
+        revenue = (
+            read
+            if revenue is None
+            else ReportRead(revenue.block, _with_later_block(revenue.note, note))
+        )
+    return revenue or first or ReportRead(None, sn.NoteRead())
 
 
 def _as_tables(text: str) -> str:

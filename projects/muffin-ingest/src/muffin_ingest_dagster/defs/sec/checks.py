@@ -14,9 +14,10 @@ from muffin_ingest_dagster.defs.sec.raw import DATASET, FORM4, INDEX, SUBMISSION
 from muffin_ingest_dagster.lib.io_managers import RawStore
 from muffin_ingest_dagster.lib.resources import Postgres
 
-#: SEC publishes a day's index at ~02:01 UTC the next day and the lane runs at 11:00, so a day two
-#: days old is due; a younger one may not be.
-DUE_AFTER_DAYS = 2
+#: SEC publishes a day's index at ~02:01 UTC the next day, and says nothing of a day it was closed:
+#: only a later day's listing proves one. So a day is due once this many later weekdays are over.
+#: At one, Christmas Eve 2026 (a Thursday SEC did not open on) was an alarm until the Tuesday.
+WEEKDAYS_AFTER = 2
 
 #: How long after a quarter ends its data set may be missing before it counts: ~7 days measured
 #: until 2026q2, which SEC had still not published four months on.
@@ -31,7 +32,11 @@ def _today() -> date:
 
 
 def _window(today: date) -> list[str]:
-    last = today - timedelta(days=DUE_AFTER_DAYS)
+    last, later = today, 0
+    while later < WEEKDAYS_AFTER:
+        last -= timedelta(days=1)
+        later += last.weekday() < 5
+    last -= timedelta(days=1)
     first = max(date(2026, 4, 1), today - timedelta(days=INDEX_LOOKBACK_DAYS))
     return [(first + timedelta(days=n)).isoformat() for n in range((last - first).days + 1)]
 

@@ -2,8 +2,8 @@
 
     python pdf_gate.py <lib src> <rules.json> <out.jsonl> <parquet>...      (W=4 processes)
 
-`rules.json` is `select rule, pattern, role from market.segment_note_rule where regulator = 'hkex'`
-as a list of lists. The files are `raw_hkex_filings/<code>.parquet`; rsync a few at a time and delete
+`rules.json` is `select json_agg(json_build_array(rule, pattern, role) order by rule, priority desc,
+pattern) from market.segment_note_rule where regulator = 'hkex'`: the order is the reader's. The files are `raw_hkex_filings/<code>.parquet`; rsync a few at a time and delete
 them after, since the whole set is over 20 GB. Resumes: a report already in the output is skipped.
 Then `pdf_gate_checks.py`.
 """
@@ -22,17 +22,15 @@ sys.path.insert(0, os.environ["GATE_LIB"])
 
 import pyarrow.parquet as pq
 import pypdfium2 as pdfium
-from muffin_ingest.facets import en_note, esef
+from muffin_ingest.facets import en_note, hkex
 
 AXES = [
     ("business", "hkex:segments"),
     ("product", "hkex:products"),
     ("geography", "hkex:geography"),
 ]
-RULES = [
-    tuple(r) for r in json.loads(pathlib.Path(os.environ["GATE_RULES"]).read_text())
-]
-VOCABULARY = esef.build_vocabulary(RULES, AXES, 1)
+RULES = [tuple(r) for r in json.loads(pathlib.Path(os.environ["GATE_RULES"]).read_text())]
+VOCABULARY = hkex.build_vocabulary(RULES, AXES)
 
 
 def one(job: tuple[str, int]) -> dict:
@@ -81,9 +79,7 @@ if __name__ == "__main__":
         held = pq.ParquetFile(name)
         for g in range(held.num_row_groups):
             if (
-                held.read_row_group(g, columns=["accession"]).to_pylist()[0][
-                    "accession"
-                ]
+                held.read_row_group(g, columns=["accession"]).to_pylist()[0]["accession"]
                 not in have
             ):
                 jobs.append((name, g))
