@@ -23,6 +23,7 @@ from muffin_ingest.facets.segments import (
     ConceptSpec,
     MemberRole,
     SegmentFact,
+    _total_rows,
     assign_partitions,
     instance_is_too_large,
     period_type_for,
@@ -1326,6 +1327,39 @@ def test_a_line_that_states_its_own_total_among_its_rows_is_counted_once() -> No
     facts = [fact(REV, 2100, **YEAR), *crossed(REV, BIZ, PROD, grid)]
     out = segment_facts_from(instance(facts), AXES, CONCEPTS)
     assert served_split(out, BIZ) == {"x:Vitas": 1400, "x:Plumbing": 700}
+
+
+def test_lines_that_add_up_to_a_stated_total_row_are_the_split_of_that_row() -> None:
+    """National Fuel Gas FY2022: three products in two segments, what the segments sell each other,
+    and the total, whose 3,012 m the filing states. Its revenue is a third less, after hedges, and
+    two of the products come within half a percent of it."""
+    grid = {
+        "x:Gas": {"x:Wells": 1731, "x:Homes": 0, "x:Between": 0, "x:All": 1731},
+        "x:Services": {"x:Wells": 60, "x:Homes": 322, "x:Between": -90, "x:All": 292},
+        "x:Sales": {"x:Wells": 0, "x:Homes": 989, "x:Between": 0, "x:All": 989},
+    }
+    facts = [fact(REV, 2030, **YEAR), *crossed(REV, PROD, BIZ, grid)]
+    served = {"x:Gas": 1731, "x:Services": 292, "x:Sales": 989}
+    stated = fact(REV, 3012, {BIZ: "x:All"}, **YEAR)
+    out = segment_facts_from(instance([*facts, stated]), AXES, CONCEPTS)
+    assert served_split(out, PROD) == served
+    flat = [f for f in out if f.axis == PROD and f.partition_id and f.parent_member is None]
+    assert {f.reconciled_to for f in flat} == {3012}
+    # Not where the row is one part of the company.
+    small = [fact(REV, 9000, **YEAR), *facts[1:], stated]
+    assert served_split(segment_facts_from(instance(small), AXES, CONCEPTS), PROD) == {}
+
+
+def test_a_total_row_is_told_from_chance_by_its_digits() -> None:
+    rows = {"x:A": {"m": 113_975}, "x:B": {"m": 21_412}, "x:C": {"m": 9_003}}
+    total = {"x:All": {"m": 144_390}}
+    assert _total_rows({**rows, **total}) == {"x:All"}
+    # Rounded to tens of thousands, one of a few sums comes to it by accident.
+    coarse = {row: {"m": round(cells["m"], -4)} for row, cells in {**rows, **total}.items()}
+    assert _total_rows(coarse) == set()
+    # Its lines have to agree too, not only its sum.
+    crossed_over = {"x:A": {"m": 113_975}, "x:B": {"n": 21_412}, "x:C": {"p": 9_003}}
+    assert _total_rows({**crossed_over, "x:All": {"m": 113_975, "n": 9_003, "p": 21_412}}) == set()
 
 
 def test_a_line_that_comes_to_nothing_bears_no_split_out() -> None:

@@ -550,7 +550,7 @@ class _Candidate:
     rest: str = ""
     #: A sum of ours over cells of ONE row or column of a grid: that row, as (axis, member).
     within: tuple[str, str] | None = None
-    #: How many cells of a grid it adds up.
+    #: How many cells it adds up that may count one another.
     cells: int = 1
 
 
@@ -924,6 +924,23 @@ def segment_facts_from(
         found = of_the_company(cands, split_against(cands, total_for(cands, totals)))
         return found[0] if found is not None and _placed_figures(cands, found[1]) >= 2 else None
 
+    def own_row(cands: Sequence[_Candidate]) -> tuple[float, dict[str, int]] | None:
+        """The split of what the filing states for the row that adds up all these sums of ours,
+        where that is the company or nearly: National Fuel Gas's products come to 3,012 m for 2022,
+        the total of its segments, and its revenue of 2,186 m is after 826 m lost on hedges."""
+        c = cands[0]
+        plain = company_totals.get(
+            _key(c.metric_code, c.period_type, c.period_start, c.period_ending)
+        )
+        if plain is None or c.parent_member is not None or c.metric_code not in _ADDS_UP:
+            return None
+        for v in _figures_of_its_row(cands, stated_at):
+            if _NEARLY_THE_COMPANY * plain[0] < v < 2 * plain[0]:
+                found = split_against(cands, v)
+                if found is not None and _split(found[1]):
+                    return found
+        return None
+
     # EVERY FIGURE A FLAT MEMBER IS STATED AT, in document order: a cell adds up to its parent in
     # one of the parent's columns, and which of them takes part in the split says nothing about it.
     stated_at: dict[str, list[float]] = {}
@@ -1111,6 +1128,8 @@ def segment_facts_from(
             if cands[0].parent_member is not None:
                 first_total = _parent_figure(cands, first_total, stated_at)
             found = split_against(cands, first_total)
+            if found is None or not _evidence(cands, found)[0]:
+                found = own_row(cands) or found
             yielding = all(yields(c.rest) for c in cands)
             if found is not None:
                 target_by_bucket[bucket_key], by_itself[bucket_key] = found
@@ -1706,6 +1725,10 @@ class _Reading:
     members: frozenset[str] | None = None
     #: Each line from the one grid that states most of it, never two grids' statements added up.
     largest: bool = False
+    #: Over the rows left when every row that adds up others is set aside (`_total_rows`).
+    leaves: bool = False
+    #: The row that adds up all of those.
+    whole: str | None = None
 
     def takes(self, over: str, member: str) -> bool:
         return self.over in (None, over) and (self.members is None or member in self.members)
@@ -1713,6 +1736,45 @@ class _Reading:
 
 #: Every line as the grid that states most of it does, and every cell there is.
 _EACH_ONCE, _EVERYTHING = _Reading(largest=True), _Reading()
+
+
+def _total_rows(grid: Mapping[str, Mapping[str, float]]) -> set[str]:
+    """The rows of a grid that add up others of its rows, line by line.
+
+    National Fuel Gas states each product for four segments, for `total reportable segments`, for
+    the rest and for the company; Chemed its hospices for three kinds of care and for `care services
+    total`.
+
+    BEYOND CHANCE: some mixture of a dozen rows comes to almost any figure of three digits, so the
+    digits that agree have to outnumber the mixtures there are, sixteen to one."""
+    sums = {row: _add_up(cells.values()) for row, cells in grid.items() if any(cells.values())}
+    unit = _rounded_to([(row, v) for row, cells in grid.items() for v in cells.values()], 0.0)
+    lines = {line for cells in grid.values() for line in cells}
+    totals: set[str] = set()
+    for row in sorted(sums, key=lambda r: -abs(sums[r])):
+        others = [(o, v) for o, v in sums.items() if o != row and o not in totals]
+        slack = max(TOLERANCE_FLOOR, unit * len(others) / 2)
+        if not others or not sums[row]:
+            continue
+        found: list[int] | None = list(range(len(others)))
+        if len(others) <= _MOST_ROWS:
+            found = _max_subset_summing_to(others, sums[row], slack / abs(sums[row]))
+        parts = [others[i][0] for i in found or ()]
+        digits = sum(math.log2(abs(v) / unit) for v in grid[row].values() if v)
+        if (
+            parts
+            and digits - len(others) >= 4
+            and all(
+                abs(_add_up(grid[p].get(m, 0.0) for p in parts) - grid[row].get(m, 0.0)) <= slack
+                for m in lines
+            )
+        ):
+            totals.add(row)
+    return totals
+
+
+#: Rows of a grid whose every mixture is tried: past it, only all of them together.
+_MOST_ROWS = 14
 
 
 def _marginals(
@@ -1782,19 +1844,16 @@ def _marginals(
                     c, axis=axis, member_code=name, parent_axis=None, parent_member=None
                 )
         for line, values in cells.items():
-            # A LINE THAT STATES ITS OWN TOTAL AMONG ITS ROWS is that total, once: Chemed's Vitas
-            # has `Care services total` over routine, inpatient and continuous care.
-            whole = max(values, key=abs)
-            if len(values) > 2 and abs(_add_up(values) - 2 * whole) <= TOLERANCE_FLOOR:
-                values = [whole]
             out[line].value = _add_up(values)
-            out[line].cells = sum(1 for v in values if v)
+            out[line].cells = 1 if reading.leaves else sum(1 for v in values if v)
         most: dict[str, _Candidate] = {}
         for (name, _), c in out.items():
             if name not in most or abs(c.value) > abs(most[name].value):
                 most[name] = c
         for c in most.values():
             c.within = next(iter(rows)) if len(rows) == 1 else None
+            if reading.over and reading.whole:
+                c.within = reading.over, reading.whole
         return list(most.values())
 
     def bears_out(key: Bucket, reading: _Reading) -> tuple[bool, int]:
@@ -1807,14 +1866,32 @@ def _marginals(
     def best(key: Bucket) -> _Reading:
         grids = list(dict.fromkeys(over for _, over, _, _ in crossed[key]))
         readings = [_EACH_ONCE]
+        near: set[_Reading] = set()
         if len(grids) > 1:
             readings += [_EVERYTHING, *(_Reading(over) for over in grids)]
         for over in grids:
-            # Rows that add up, and not merely some that come near: of Chemed's three kinds of care
-            # and their total, some mixture always does.
-            (exact, _), rows = judged(summed(key, _Reading(over), by_other=True))
-            if exact:
+            grid: dict[str, dict[str, float]] = {}
+            for member, axis, other, c in crossed[key]:
+                if axis == over:
+                    grid.setdefault(other, {})[member] = c.value
+            if totals := _total_rows(grid):
+                rows_left = frozenset(grid) - totals
+                sums = {row: _add_up(cells.values()) for row, cells in grid.items()}
+                left = _add_up(sums[row] for row in rows_left)
+                whole = min(totals, key=lambda row: abs(sums[row] - left))
+                readings.append(
+                    _Reading(
+                        over,
+                        rows_left,
+                        leaves=True,
+                        whole=whole if abs(sums[whole] - left) <= _tolerance(left, 1e-4) else None,
+                    )
+                )
+            (exactly, _), rows = judged(summed(key, _Reading(over), by_other=True))
+            if rows:
                 readings.append(_Reading(over, rows))
+                if not exactly:
+                    near.add(readings[-1])
         scores = {reading: bears_out(key, reading) for reading in dict.fromkeys(readings)}
         if not any(exact for exact, _ in scores.values()):
             # One row alone, where it bears out the total and not merely a part that comes near it.
@@ -1822,7 +1899,9 @@ def _marginals(
                 row = _Reading(over, frozenset({member}))
                 if (score := bears_out(key, row))[0]:
                     scores[row] = score
-        return max(scores, key=lambda reading: scores[reading])
+        # What the grid itself says of its rows goes before a mixture of them that comes near the
+        # total: of Chemed's three kinds of care and their total, some mixture always does.
+        return max(scores, key=lambda r: (scores[r][0] and r not in near, r.leaves, scores[r][1]))
 
     chosen: dict[Bucket, _Reading] = {}
     for key in crossed:

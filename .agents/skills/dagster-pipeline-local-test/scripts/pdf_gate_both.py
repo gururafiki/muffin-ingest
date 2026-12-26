@@ -10,7 +10,8 @@ out.jsonl>` it reads just the reports that differed there, which takes minutes: 
 later change does to them, or which of two changes caused each. Then `pdf_gate_both.py show <out dir>
 [code or accession]...` prints every figure that differs, and `pdf_gate_both.py lost <out dir>` each report
 where a VALUE left or lost its place, which a better name does not do. Both work on a running gate. `new.jsonl` is what `pdf_gate.py` writes for
-the new library, for `pdf_gate_checks.py`.
+the new library, for `pdf_gate_checks.py`, and `old.jsonl` the same for the old one: give it to the next
+run as `OLD=<old.jsonl>`, which then reads only the new side and takes half the time.
 """
 
 import collections
@@ -63,7 +64,13 @@ def show(out: pathlib.Path, wanted: set[str]) -> None:
         if wanted and not wanted & {d["code"], d["acc"]}:
             continue
         a, b = facts(d["old"]), facts(d["new"])
-        print("==", d["code"], d["acc"], d["old"].get("error", ""), d["new"].get("error", ""))
+        print(
+            "==",
+            d["code"],
+            d["acc"],
+            d["old"].get("error", ""),
+            d["new"].get("error", ""),
+        )
         for k in sorted(set(a) | set(b), key=str):
             if a.get(k) != b.get(k):
                 sign = "-" if k not in b else "+" if k not in a else "~"
@@ -87,7 +94,13 @@ def lost(out: pathlib.Path) -> None:
         gone = values("old", False) - values("new", False)
         out_of_place = values("old", True) - values("new", True)
         came = values("new", False) - values("old", False)
-        kind = "loses" if gone or out_of_place else "only gains" if came else "names or places only"
+        kind = (
+            "loses"
+            if gone or out_of_place
+            else "only gains"
+            if came
+            else "names or places only"
+        )
         kinds[kind] += 1
         if kind == "loses":
             named = [f[:6] for f in d["old"]["facts"] if (f[3], f[4], f[5]) in gone][:4]
@@ -109,11 +122,19 @@ def main(old: str, new: str, rules: str, out: pathlib.Path, workers: int) -> Non
     import pyarrow.parquet as pq
 
     (out / "raw").mkdir(exist_ok=True)
-    done = set((out / "done.txt").read_text().split()) if (out / "done.txt").exists() else set()
+    done = (
+        set((out / "done.txt").read_text().split())
+        if (out / "done.txt").exists()
+        else set()
+    )
     listed = subprocess.run(
         ["ssh", "-o", "ConnectTimeout=15", "muffin", f"sudo ls {RAW}"], capture_output=True, text=True, check=True, timeout=90
     ).stdout.split()  # fmt: skip
-    codes = [c for c in sorted(n[:-8] for n in listed if n.endswith(".parquet")) if c not in done]
+    codes = [
+        c
+        for c in sorted(n[:-8] for n in listed if n.endswith(".parquet"))
+        if c not in done
+    ]
     only: set[str] | None = None
     if os.environ.get("ONLY"):
         earlier = [json.loads(x) for x in open(os.environ["ONLY"]) if x.endswith("\n")]
@@ -121,6 +142,14 @@ def main(old: str, new: str, rules: str, out: pathlib.Path, workers: int) -> Non
         codes = [c for c in codes if c in {d["code"] for d in earlier}]
     print(len(codes), "filers", flush=True)
     n = same = 0
+    held_old: dict[str, dict] = {}
+    if os.environ.get("OLD"):
+        held_old = {
+            r["acc"]: r
+            for r in (
+                json.loads(x) for x in open(os.environ["OLD"]) if x.endswith("\n")
+            )
+        }
     with (
         ProcessPoolExecutor(workers, initializer=start, initargs=(old, rules)) as was,
         ProcessPoolExecutor(workers, initializer=start, initargs=(new, rules)) as now,
@@ -151,20 +180,38 @@ def main(old: str, new: str, rules: str, out: pathlib.Path, workers: int) -> Non
             ]
             if only is not None:
                 name = {
-                    g: held.read_row_group(g, columns=["accession"])[0][0].as_py() for _, g in jobs
+                    g: held.read_row_group(g, columns=["accession"])[0][0].as_py()
+                    for _, g in jobs
                 }
                 jobs = [job for job in jobs if name[job[1]] in only]
-            with (out / "out.jsonl").open("a") as kept, (out / "new.jsonl").open("a") as every:
-                for x, y in zip(was.map(one, jobs), now.map(one, jobs), strict=True):
+            with (
+                (out / "out.jsonl").open("a") as kept,
+                (out / "new.jsonl").open("a") as every,
+                (out / "old.jsonl").open("a") as before,
+            ):
+                accs = [
+                    held.read_row_group(g, columns=["accession"])[0][0].as_py()
+                    for _, g in jobs
+                ]
+                asked = [
+                    job
+                    for job, acc in zip(jobs, accs, strict=True)
+                    if acc not in held_old
+                ]
+                read_old = was.map(one, asked)
+                for y, acc in zip(now.map(one, jobs), accs, strict=True):
+                    x = held_old.get(acc) or next(read_old)
                     n += 1
                     every.write(json.dumps(y, ensure_ascii=False) + "\n")
+                    before.write(json.dumps(x, ensure_ascii=False) + "\n")
                     a, b = facts(x), facts(y)
                     if a == b and x.get("error") == y.get("error"):
                         same += 1
                         continue
                     kept.write(
                         json.dumps(
-                            {"code": code, "acc": x["acc"], "old": x, "new": y}, ensure_ascii=False
+                            {"code": code, "acc": x["acc"], "old": x, "new": y},
+                            ensure_ascii=False,
                         )
                         + "\n"
                     )
