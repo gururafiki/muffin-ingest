@@ -75,10 +75,12 @@ _DIGITS = re.compile(r"^\d+$")
 #: a page that states none is read as 元, as the edge read every page.
 #: `人民币` may be bracketed (深物业 000591 FY2010: `单位：（人民币）万元`); missing it read a
 #: 万元 table as yuan, every figure 10,000 times too small.
+#: 鲁阳股份 (002088) writes `单元：万元` in every report: read in yuan, 13 years were ten thousand
+#: times too small (measured 2026-12-26).
 #: The colon is optional: older reports print `单位（万元）` (000603 FY2011), and read without it
 #: every figure was stored ten thousand times too small.
 _UNIT = re.compile(
-    r"单位\s*(?:[:：]\s*)?[（(]?\s*(?:人民币)?\s*[)）]?\s*(亿元|千万元|百万元|万元|千元|元)"
+    r"单[位元]\s*(?:[:：]\s*)?[（(]?\s*(?:人民币)?\s*[)）]?\s*(亿元|千万元|百万元|万元|千元|元)"
 )
 #: An older table's unit stated in its column header, with no `单位`: `营业收入（万元）`, or a
 #: `（万元）（万元）` line under the labels (002020 FY2007-2011, 000636 FY2011; measured
@@ -226,7 +228,7 @@ SHARE_HDR = "占营业"
 #: What ends the table besides `_TABLE_ENDS`: the next section (`占公司营业收入或营业利润10%
 #: 以上的…`), the industry-disclosure notice before the quarterly table (`公司需遵守《深圳证券
 #: 交易所…》`), and a new unit line, which opens another table.
-_COMPOSITION_ENDS = re.compile(r"占公司营业收入|公司需遵守|单位\s*[:：]")
+_COMPOSITION_ENDS = re.compile(r"占公司营业收入|公司需遵守|单[位元]\s*[:：]")
 
 #: WHAT ENDS A TABLE. The edge kept reading until the next mandated heading, so the explanation
 #: under the tables (`…情况的说明`), the next numbered section (`（2）产销量情况分析表`) and

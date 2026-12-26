@@ -858,6 +858,13 @@ def test_a_bracketed_currency_in_the_unit_line_still_names_the_unit() -> None:
     assert found is not None and found.group(1) == "万元"
 
 
+def test_a_unit_misspelt_still_names_the_unit() -> None:
+    """鲁阳股份 (002088) writes `单元` for `单位` in every report; 13 years were stored in yuan."""
+    found = cn_pdf._UNIT.search("单元：万元 币种：人民币")
+    assert found is not None and found.group(1) == "万元"
+    assert cn_pdf._UNIT.search("业务单元：陶瓷纤维") is None
+
+
 def test_a_unit_printed_without_a_colon_still_scales_the_table() -> None:
     """000603 FY2011 prints `单位（万元）`; read without the colon, 941,829,500 yuan was stored
     as 94,182.95."""

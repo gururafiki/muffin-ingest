@@ -395,11 +395,6 @@ def leading_year(line: Sequence[Item]) -> int | None:
     return int(m.group(1)) if m else None
 
 
-def _leading_day(line: Sequence[Item]) -> bool:
-    """Whether that is a day: the end of a year where the rows are income, else a balance sheet."""
-    return "月" in "".join(i.s for i in _leading_year_items(line))
-
-
 _MONTH_DAY = re.compile(r"\d{1,2}月\d{1,2}日")
 #: A year, or a date, alone on the line under a header (`_header`'s caller).
 _LONE_YEAR = re.compile(r"((?:19|20)\d{2})年(?:度)?(?:\(续\))?")
@@ -580,7 +575,7 @@ def read_page_lines(
                 continue
             out.tables += 1
             at = i
-            stated, day = leading_year(lines[i]), _leading_day(lines[i])
+            stated = leading_year(lines[i])
             columns, used, year, instant = _years_below(lines, i, columns)
             # A LONE YEAR UNDER THE HEADER names the table's year: Agricultural Bank prints `2025年`
             # and `2024年` on the line below its segment names, and read as a label it ran into the
@@ -596,8 +591,6 @@ def read_page_lines(
                     instant, used = True, 1
             rows, i = _grid(lines, i + 1 + used, columns)
             texts = ([heading] if heading else []) + before[-6:]
-            if day and not any(sn.role_of(r[0], vocabulary) == "revenue" for r in rows):
-                instant = True
             if stated is not None:
                 texts.append(f"{stated}年度")
             if below is not None:

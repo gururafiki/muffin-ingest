@@ -299,7 +299,13 @@ def _header_at(
             _UNIT.search(bracketed)
             or cp._UNIT.search(whole_name)
             or next(
-                (u for t in titles if "单位" in t and (u := _UNIT.search(t.split("单位")[1]))), None
+                (
+                    u
+                    for t in titles
+                    for said in re.split(r"单[位元]", t)[1:2]
+                    if (u := _UNIT.search(said))
+                ),
+                None,
             )
         )
         stated = cp._SCALE[unit.group(1)] if unit else scale
