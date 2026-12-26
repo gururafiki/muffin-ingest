@@ -1806,23 +1806,29 @@ def test_a_total_without_a_label_is_what_its_column_comes_to() -> None:
     assets add up to theirs and stood beside the split."""
     places = [("China", ["646", "20"]), ("Hong Kong", ["130", "61"]), ("Switzerland", ["1", "22"])]
     names = ["Revenues from external customers", "Non-current assets"]
-    found = en_note._totals_down(grid(names, [*places, ("", ["777", "103"])]), VOCABULARY.note)
+
+    def found_in(rows: list[tuple[str, list[str]]], revenue: float) -> dict[str, tuple[int, float]]:
+        return en_note._totals_down(grid(names, rows), VOCABULARY.note, revenue)
+
+    found = found_in([*places, ("", ["777", "103"])], 777)
     assert found["long_lived_assets"] == (3, 103)
     # One that adds up nothing is a place whose name is lost.
     lost = [*places, ("", ["223", "7"]), ("Total", ["1,000", "110"])]
-    found = en_note._totals_down(grid(names, lost), VOCABULARY.note)
+    found = found_in(lost, 1000)
     assert found["long_lived_assets"] == (4, 110)
     # A place that happens to equal the ones above it has a name.
     equal = [*places[:2], ("Switzerland", ["776", "81"]), ("Total", ["1,552", "162"])]
-    found = en_note._totals_down(grid(names, equal), VOCABULARY.note)
+    found = found_in(equal, 1000)
     assert found["long_lived_assets"] == (3, 162)
     # Kerry's results by market (FY2025) have one under each kind of property, and one of all.
     kinds = [("China", ["3,760", "20"]), ("Hong Kong", ["1,040", "61"]), ("", ["4,800", "81"])]
-    found = en_note._totals_down(grid(names, [*kinds, *kinds, ("", ["", "162"])]), VOCABULARY.note)
+    found = found_in([*kinds, *kinds, ("", ["9,600", "162"])], 9_600)
     assert "long_lived_assets" not in found
     # With more places after it, it is a part of the company.
-    found = en_note._totals_down(grid(names, [*kinds, ("Japan", ["9", "5"])]), VOCABULARY.note)
+    found = found_in([*kinds, ("Japan", ["4,800", "5"])], 4_800)
     assert "long_lived_assets" not in found
+    # What a new standard adds to each segment (Hong Kong and China Gas FY2019) is no split.
+    assert "long_lived_assets" not in found_in([*places, ("", ["777", "103"])], 40_628)
 
 
 def test_a_first_line_that_ends_where_the_figures_do_is_no_title() -> None:
@@ -1901,6 +1907,24 @@ def test_a_sentence_set_wide_is_no_line_of_names() -> None:
     said = ["Turnover", "of", "the", "group", "consists", "of", "the", "following"]
     stretched = [(w, 60 + 55 * n, 60 + 55 * n + 49.0) for n, w in enumerate(said)]
     assert pt._prose(line(545, *stretched), 1000)
+    # Names set as close (Henderson Land FY2011) have none of a sentence's small words.
+    names = ["Property", "development", "Property", "leasing", "Hotel", "operation",
+             "Department", "store"]  # fmt: skip
+    close = [(w, 60 + 55 * n, 60 + 55 * n + 49.0) for n, w in enumerate(names)]
+    assert not pt._prose(line(545, *close), 1000)
     # Names stand further apart than that.
     apart = [(w, 60 + 65 * n, 60 + 65 * n + 49.0) for n, w in enumerate(said)]
     assert not pt._prose(line(545, *apart), 1000)
+
+
+def test_a_list_of_expenses_is_given_no_heading_of_revenue() -> None:
+    """Swire's `Expenses by Nature` (FY2019), 75,263 m of a revenue of 85,652 m, was read as what
+    its revenue is earned from."""
+    costs = grid([""], [("Cost of goods sold", ["36,285"]), ("Staff costs", ["17,656"])])
+    for text in ("6. Expenses by Nature", "Expenses included in cost of sales are as follows:"):
+        out = list(en_note._headed([text, costs], en_note.REVENUE_NOTE, VOCABULARY.note))
+        assert out == [text, costs]
+    said = "An analysis is as follows"
+    assert en_note.REVENUE_NOTE in list(
+        en_note._headed([said, costs], en_note.REVENUE_NOTE, VOCABULARY.note)
+    )

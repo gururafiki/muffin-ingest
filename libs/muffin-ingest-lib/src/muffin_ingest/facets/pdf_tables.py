@@ -483,22 +483,25 @@ def _without_page_number(lines: Sequence[Line]) -> list[Line]:
     return [ln for ln in lines if not all(stands_alone(w, ln) for w in ln.words)]
 
 
+_JOINING = re.compile(r"(?i)^(?:of|the|for|and|to|in|is|are|was|were|by|from|with|as|at|on|a|an)$")
+
+
 def _prose(line: Line, width: float) -> bool:
     """A line of a sentence: one phrase over most of the page, or many words in few phrases. The
     second is what a BILINGUAL page prints, its English set in half the width; and JUSTIFIED text
     stretches its spaces, so a sentence can hold a gap or two that would part two cells, or be all
-    gaps, none of them as wide as a letter is high (Seazen)."""
+    gaps, none of them as wide as a letter is high (Seazen). Such a line has the small words of a
+    sentence, which a line of names set close has not (`Property development Property leasing`)."""
     phrases = line.phrases
     longest = max(phrases, key=lambda p: p[-1].x1 - p[0].x0)
     if longest[-1].x1 - longest[0].x0 > 0.55 * width:
         return True
     lower = sum(1 for w in line.words if re.fullmatch(r"[a-z\u2019']{2,}[,;.]?", w.s))
+    if len(line.words) >= 7 and lower >= 4 and len(phrases) <= len(line.words) / 4:
+        return True
     gap = max((b.x0 - a.x1 for a, b in pairwise(line.words)), default=0.0)
-    if (
-        len(line.words) >= 7
-        and lower >= 4
-        and (len(phrases) <= len(line.words) / 4 or gap < line.size)
-    ):
+    joining = sum(1 for w in line.words if _JOINING.match(w.s))
+    if len(line.words) >= 7 and joining >= 3 and gap < line.size:
         return True
     # The last line of a paragraph.
     return len(phrases) == 1 and lower >= 2 and line.words[-1].s.endswith((".", ":", ";"))

@@ -1511,7 +1511,8 @@ def printed_totals(
             )  # fmt: skip
             for line, printed in _metric_totals(block, total, vocabulary) if total else []:
                 add(line, printed, year)
-            for line, (_, printed) in _totals_down(block, vocabulary).items():
+            down = _totals_down(block, vocabulary, revenue.get(year_end[0] - year))
+            for line, (_, printed) in down.items():
                 # NAMES NO METRIC: two columns can come to one total (CITIC's `Group total` and
                 # its `Segment profit`, 12,367 each), and the one that carries the name is it.
                 add(line, printed, year, concept="" if line in _LEARNT else "ColumnTotal")
@@ -1552,15 +1553,24 @@ def _metric_totals(
                 yield metric, last
 
 
-def _totals_down(grid: pt.Grid, vocabulary: sn.NoteVocabulary) -> dict[str, tuple[int, float]]:
+def _totals_down(
+    grid: pt.Grid, vocabulary: sn.NoteVocabulary, revenue: float | None = None
+) -> dict[str, tuple[int, float]]:
     """For each metric that is a column (`Revenue`, `Results`), what the segments down the rows
     come to, and at which row: the last total that adds up the members above it, or the table's
-    last line where that alone has no label. A subtotal part of the way adds up too, and what
-    follows the last is not segments (`Taxation`)."""
+    last line where that alone has no label and is the company's by its `revenue`. A subtotal part
+    of the way adds up too, and what follows the last is not segments (`Taxation`)."""
     out: dict[str, tuple[int, float]] = {}
-    # Kerry's results by market have such a line under each kind of property.
+    # Kerry's results by market have such a line under each kind of property, and Hong Kong and
+    # China Gas's table of what a new standard adds to its segments' assets has one of 306 m.
     unnamed = [n for n, row in enumerate(grid.rows) if row.cells and not row.label.strip()]
-    closing = unnamed == [len(grid.rows) - 1]
+    closing = unnamed == [len(grid.rows) - 1] and any(
+        sn.role_of(name, vocabulary) == "revenue"
+        and revenue
+        and (value := pt.amount(grid.rows[-1].cells[k])) is not None
+        and abs(value - revenue) <= max(2.0, 0.001 * revenue)
+        for k, name in enumerate(grid.names)
+    )
     for k, name in enumerate(grid.names):
         metric = sn.role_of(name, vocabulary)
         if metric not in _CONCEPTS or metric in out:
@@ -1609,6 +1619,13 @@ def _names_businesses(grid: pt.Grid) -> bool:
     return 2 * sum(1 for line in lines if _A_BUSINESS.search(line)) > len(lines)
 
 
+#: A list of what the company spent: Swire's `Expenses by Nature` comes within a quarter of its
+#: revenue.
+_OF_COSTS = re.compile(
+    r"(?i)^\W*(?:note\s+)?(?:\d{1,2}[.)]?\s+)?(?:(?:operating|other|total)\s+)?(?:expenses?|costs?)\b"
+)
+
+
 def _headed(
     blocks: Sequence[pt.Block],
     heading: str,
@@ -1631,10 +1648,15 @@ def _headed(
             # `Timing of revenue recognition`, `At a point in time`.
             timed = bool(over) and _HOW.search(over[-1]) is not None
             named = [*under[-8:], *block.groups, block.stub]
-            if over[-1:] != [pt.ONE_LIST] and (
-                timed
-                or sn.kind_of_headings(named, vocabulary) is None
-                or _printed_rows(pt.to_rows(block)) in unnamed
+            of_costs = any(_OF_COSTS.match(text) for text in over[-4:])
+            if (
+                over[-1:] != [pt.ONE_LIST]
+                and not of_costs
+                and (
+                    timed
+                    or sn.kind_of_headings(named, vocabulary) is None
+                    or _printed_rows(pt.to_rows(block)) in unnamed
+                )
             ):
                 own = SEGMENT_NOTE if _names_businesses(block) else of_revenue
                 yield own if titled or timed else heading
