@@ -1525,8 +1525,9 @@ def _metric_totals(
 
 def _totals_down(grid: pt.Grid, vocabulary: sn.NoteVocabulary) -> dict[str, tuple[int, float]]:
     """For each metric that is a column (`Revenue`, `Results`), what the segments down the rows
-    come to, and at which row: the last total that adds up the members above it. A subtotal part
-    of the way adds up too, and what follows the last is not segments (`Taxation`)."""
+    come to, and at which row: the last total that adds up the members above it, or a line without
+    a label that does. A subtotal part of the way adds up too, and what follows the last is not
+    segments (`Taxation`)."""
     out: dict[str, tuple[int, float]] = {}
     for k, name in enumerate(grid.names):
         metric = sn.role_of(name, vocabulary)
@@ -1538,8 +1539,9 @@ def _totals_down(grid: pt.Grid, vocabulary: sn.NoteVocabulary) -> dict[str, tupl
             if value is None:
                 continue
             role = sn.role_of(row.label, vocabulary)
-            if role in ("total", "subtotal"):
-                if len(parts) > 1 and abs(sum(parts) - value) <= len(parts) + 1:
+            adds_up = len(parts) > 1 and abs(sum(parts) - value) <= len(parts) + 1
+            if role in ("total", "subtotal") or (adds_up and value and not row.label.strip()):
+                if adds_up:
                     out[str(metric)] = n, value
             elif role != "adjustment":
                 parts.append(value)

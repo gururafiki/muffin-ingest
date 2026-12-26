@@ -52,12 +52,14 @@ def page_words(document: object, index: int) -> list[Word]:
     """One page's words, y growing upward.
 
     TEXT SET SIDEWAYS IS DROPPED (page tabs down a margin), unless most of the page is: a wide
-    table is often printed turned, and is turned back here."""
+    table is often printed turned, and is turned back here. SO IS TEXT OFF THE PAGE, which nobody
+    sees: Sino Land's report of 2021 keeps its layout's style names left of the paper."""
     import pypdfium2 as pdfium
     import pypdfium2.raw as raw
 
     assert isinstance(document, pdfium.PdfDocument)
     page = document[index]
+    west, south, east, north = page.get_cropbox()
     textpage = page.get_textpage()
     try:
         handle = textpage.raw
@@ -73,6 +75,9 @@ def page_words(document: object, index: int) -> list[Word]:
                 chars.append(None)
                 continue
             raw.FPDFText_GetCharOrigin(handle, i, x, y)
+            if not (west <= x.value <= east and south <= y.value <= north):
+                chars.append(None)
+                continue
             raw.FPDFText_GetLooseCharBox(handle, i, box)
             size, turn = float(raw.FPDFText_GetFontSize(handle, i)), 0
             if raw.FPDFText_GetMatrix(handle, i, matrix):
@@ -415,6 +420,7 @@ MAX_HEADER_LINES = 12
 
 def page_blocks(lines: Sequence[Line]) -> list[Block]:
     """The page as paragraphs and grids, in reading order."""
+    lines = _without_page_number(lines)
     if not lines:
         return []
     space = _usual_space(lines)
@@ -444,6 +450,20 @@ def page_blocks(lines: Sequence[Line]) -> list[Block]:
         i = emitted = end
     out.extend(ln.text for ln in lines[emitted:])
     return out
+
+
+def _without_page_number(lines: Sequence[Line]) -> list[Line]:
+    """The page without the NUMBER PRINTED IN ITS MARGIN between two rows (`68 69` for a spread): a
+    line of short numbers that no other figure of the page ends under. Asia Commercial's made a
+    first column of its own, which took a line of the rows' names for its name."""
+
+    def stands_alone(w: Word, line: Line) -> bool:
+        return re.fullmatch(r"\d{1,3}", w.s) is not None and not any(
+            abs(end - w.x1) <= COLUMN * line.size for end, other in ends if other is not line
+        )
+
+    ends = [(w.x1, ln) for ln in lines for w in ln.words if is_figure(w.s)]
+    return [ln for ln in lines if not all(stands_alone(w, ln) for w in ln.words)]
 
 
 def _prose(line: Line, width: float) -> bool:
@@ -637,7 +657,8 @@ def _boundaries(
     # A PERIOD OVER THE COLUMNS names none of them, so its words mark no boundary.
     phrases = [
         (phrase, len(ln.phrases) == 1)
-        for ln in header for phrase in ln.phrases if not PERIOD.match(_text(phrase))
+        for ln in header for phrase in ln.phrases
+        if not PERIOD.match(_text(phrase)) and re.search(r"\w", _text(phrase))
     ]  # fmt: skip
     words = [w for phrase, _ in phrases for w in phrase]
     # NOR DOES A TITLE ALONE ON ITS LINE: where every boundary would cut a word, its words are left
@@ -758,10 +779,23 @@ def _name_columns(
         near *= header[at].size
         return not _lines_up(phrase, named[over], near) and _over_a_group(phrase, lower, near)
 
+    def beside_the_name(phrase: Sequence[Word], line: Line) -> bool:
+        """`Eliminated` and `Total` set well apart on one line name two columns. Where the first has
+        no figure in this part of the table (Sinofert's results), it names none of them."""
+        over = column((phrase[0].x0 + phrase[-1].x1) / 2)
+        return any(
+            column((p[0].x0 + p[-1].x1) / 2) == over
+            and abs(p[-1].x1 - rights[over]) <= 0.6 * line.size
+            and p[0].x0 - phrase[-1].x1 > 2 * line.size
+            for p in line.phrases
+        )
+
     for at, (line, own) in enumerate(zip(header, years, strict=True)):
         if own is not None:
             continue
         for whole in line.phrases:
+            if whole[0].x0 >= bounds[0] and beside_the_name(whole, line):
+                continue
             if PERIOD.match(_text(whole)):
                 grid.groups.append(_text(whole))
                 continue
@@ -804,7 +838,7 @@ def _name_columns(
 
 #: What a header sets under a name that is no name: a unit, a year, a mark.
 _NO_NAME = re.compile(
-    r"(?i)^\W*(?:(?:H\s?K|US|RMB|R)?\s?\$|RMB|HKD|USD|milli?on|mn|bn|mil\b|milh|audited|unaudited|\d)"
+    r"(?i)^\W+$|^\W*(?:(?:H\s?K|US|RMB|R)?\s?\$|RMB|HKD|USD|milli?on|mn|bn|mil\b|milh|audited|unaudited|\d)"
 )
 
 

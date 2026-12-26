@@ -20,11 +20,14 @@ figure asserted here was read off the page.
 
 from __future__ import annotations
 
+import ctypes
 import json
 import re
 from dataclasses import replace
 from pathlib import Path
 
+import pypdfium2 as pdfium
+import pypdfium2.raw as pdfium_c
 import pytest
 
 from muffin_ingest.facets import cn_child, en_note
@@ -1498,7 +1501,8 @@ def test_a_segment_printed_over_its_parts_keeps_the_split_and_its_parts_stand_be
     """Wharf's `Logistics` stands over `Terminals` and `Others`: read as one list, the segments
     came to the revenue only by leaving some out and counting parts of others."""
     statement = en_note.Statement(0, en_note.Unit("HKD", 1e6), [("Revenue", 15_771.0, 0)])
-    blocks = ["Segment information", "Year ended 31 December 2010", grid(WHARF_COLUMNS, WHARF)]
+    table: pt.Block = grid(WHARF_COLUMNS, WHARF)
+    blocks = ["Segment information", "Year ended 31 December 2010", table]
     note = en_note._read_blocks(
         blocks, VOCABULARY.note, statement, statement.unit, (2010, 12, 31), "hkex:",
         dict(VOCABULARY.axes),
@@ -1546,7 +1550,7 @@ def test_a_line_worth_the_same_in_two_years_has_each_year_s_own_parts() -> None:
                 member_code="hkex:CME",
                 metric_code=metric,
                 period_type="annual",
-                period_start=None,
+                period_start="",
                 period_ending=end,
                 value=value * 1e6,
                 currency="HKD",
@@ -1725,3 +1729,77 @@ def test_a_row_label_level_with_the_units_makes_no_title_of_a_name() -> None:
     units = line(515, *said, *(("$m", x - 14, x) for x in (200, 300, 400, 500)))
     first = ("Turnover", 150, 192)
     assert names_under(line(530, first, *NAMES[1:]), units)[0][0].startswith("Turnover")
+
+
+def test_a_footnote_mark_under_a_name_is_no_name() -> None:
+    """`Others *` with a second `*` set just under it (Asia Commercial FY2007): the mark put a
+    boundary through the name, and made a title of the name beside it."""
+    marked = line(530, NAMES[0], ("Others", 270, 296), ("*", 296.5, 299), *NAMES[2:])
+    names, titles = names_under(marked, line(522, ("*", 301, 303)))
+    assert [names[1][:6], *names[2:]] == ["Others", *(word for word, _, _ in NAMES[2:])]
+    assert titles == []
+    # Nor is the name over it a title, where the mark stands under no edge of it.
+    assert names_under(line(530, *NAMES), line(522, ("*", 391, 393)))[1] == []
+
+
+def test_a_name_whose_column_holds_nothing_is_no_part_of_the_next_ones() -> None:
+    """`Eliminated` and `Total` (Sinofert FY2007): the results of the segments print nothing under
+    the first, and the total was `Eliminated Total`, a third segment."""
+    header = line(530, *NAMES[:3], ("Eliminated", 425, 455), ("Total", 482, 500))
+    assert names_under(header)[0] == [*(word for word, _, _ in NAMES[:3]), "Total"]
+    # Two words of one name stand closer than two names do.
+    header = line(530, *NAMES[:3], ("Mainland", 445, 474), ("China", 480, 500))
+    assert names_under(header)[0][3] == "Mainland China"
+
+
+def test_a_page_number_in_the_margin_is_no_column() -> None:
+    """`68 69`, printed beside two rows of a table (Asia Commercial FY2010), made a first column,
+    which took a line of the rows' names (`The People's Republic of`) for its name."""
+    rows = [
+        line(500 - 15 * n, (name, 40, 80), *(("1,234", x - 25, x) for x in (200, 300, 400, 500)))
+        for n, name in enumerate(("Revenue", "Profit", "Assets"))
+    ]
+    header = line(530, *NAMES)
+    (grid,) = pt.page_blocks(
+        [header, *rows[:2], line(478, ("68", 10, 20), ("69", 120, 130)), rows[2]]
+    )
+    assert isinstance(grid, pt.Grid)
+    assert grid.names == [word for word, _, _ in NAMES]
+    assert [r.label for r in grid.rows] == ["Revenue", "Profit", "Assets"]
+    # A row's one figure, under the others of its column, is a figure.
+    (grid,) = pt.page_blocks([header, *rows[:2], line(478, ("69", 290, 300)), rows[2]])
+    assert isinstance(grid, pt.Grid)
+    assert ["", "69", "", ""] in [r.cells for r in grid.rows]
+
+
+def test_text_off_the_page_is_not_read() -> None:
+    """Sino Land's report of 2021 keeps its layout's style names left of the paper: they were the
+    page's left edge, so the heading above a table read as part of its header."""
+    document = pdfium.PdfDocument.new()
+    page = document.new_page(300, 200)
+    font = pdfium_c.FPDFText_LoadStandardFont(document.raw, b"Helvetica")
+    for text, x in (("Style", -80), ("Revenue", 40), ("Trim", 320)):
+        shape = pdfium_c.FPDFPageObj_CreateTextObj(document.raw, font, 10)
+        wide = (ctypes.c_ushort * (len(text) + 1))(*map(ord, text), 0)
+        pdfium_c.FPDFText_SetText(shape, wide)
+        pdfium_c.FPDFPageObj_Transform(shape, 1, 0, 0, 1, x, 100)
+        pdfium_c.FPDFPage_InsertObject(page.raw, shape)
+    pdfium_c.FPDFPage_GenerateContent(page.raw)
+    assert [w.s for w in pt.page_words(document, 0)] == ["Revenue"]
+
+
+def test_a_total_without_a_label_is_what_its_column_comes_to() -> None:
+    """Asia Commercial's places (FY2010) end in a line of totals with no label: its non-current
+    assets add up to theirs and stood beside the split."""
+    places = [("China", ["646", "20"]), ("Hong Kong", ["130", "61"]), ("Switzerland", ["1", "22"])]
+    names = ["Revenues from external customers", "Non-current assets"]
+    found = en_note._totals_down(grid(names, [*places, ("", ["777", "103"])]), VOCABULARY.note)
+    assert found["long_lived_assets"] == (3, 103)
+    # One that adds up nothing is a place whose name is lost.
+    lost = [*places, ("", ["223", "7"]), ("Total", ["1,000", "110"])]
+    found = en_note._totals_down(grid(names, lost), VOCABULARY.note)
+    assert found["long_lived_assets"] == (4, 110)
+    # A place that happens to equal the ones above it has a name.
+    equal = [*places[:2], ("Switzerland", ["776", "81"]), ("Total", ["1,552", "162"])]
+    found = en_note._totals_down(grid(names, equal), VOCABULARY.note)
+    assert found["long_lived_assets"] == (3, 162)
