@@ -7,10 +7,12 @@ A FILER IS A COMPANY CODE (`2317`), the four-digit stem of a `.TW` or `.TWO` pro
 code is what MOPS's list is asked with, and TPEx companies are listed the same way as TWSE ones
 (measured on 6488, 3105 and 5347).
 
-ONLY THE ANNUAL CONSOLIDATED REPORT IS READ: the fourth-quarter `AI1` file (Chinese edition), from
-FY2013, when Taiwan adopted IFRS and the `AI1` files begin (the user's decision of 2026-12-13). The
-list also names the quarterly reports, the English edition (`AIA`) and the parent-only reports
-(`AI3`, `AIC`), which are never fetched.
+ONLY THE COMPANY'S OWN ANNUAL REPORT IS READ: the fourth-quarter `AI1` file (consolidated, Chinese
+edition), from FY2013, when Taiwan adopted IFRS and the `AI1` files begin (the user's decision of
+2026-12-13). A company with no subsidiaries has nothing to consolidate and files the `AI2`
+(`個別財報`, individual) instead: 329 reports of 46 companies, the high-speed railway among them,
+measured 2026-12-26. The list also names the quarterly reports, the English edition (`AIA`) and the
+parent-only reports of companies that do consolidate (`AI3`, `AIC`), which are never fetched.
 """
 
 from __future__ import annotations
@@ -28,8 +30,11 @@ from muffin_ingest.providers import mops
 REGULATOR = "mops"
 #: `market.data_source` code of every row this lane writes (filings and segments).
 SOURCE = "mops"
-#: `filing_form` code of the annual consolidated report.
+#: `filing_form` codes: the annual consolidated report, and the report of a company with nothing to
+#: consolidate.
 FORM = "AI1"
+INDIVIDUAL = "AI2"
+FORMS = (FORM, INDIVIDUAL)
 #: The first fiscal year read: IFRS adoption, and the first year an `AI1` file exists.
 FIRST_YEAR = 2013
 #: A calendar-year filer's year end; a filer on another calendar is not read (counted).
@@ -64,8 +69,8 @@ class Report:
 
     @property
     def is_annual(self) -> bool:
-        """The annual consolidated report the lane reads."""
-        return self.quarter == 4 and self.edition == FORM and self.year >= FIRST_YEAR
+        """A year's report of the company itself, consolidated or individual (`Listing.annual`)."""
+        return self.quarter == 4 and self.edition in FORMS and self.year >= FIRST_YEAR
 
     @property
     def period_ending(self) -> str:
@@ -77,6 +82,15 @@ class Listing:
     reports: list[Report]
     #: Whether the company keeps a calendar year (`會計期間：曆年制`).
     calendar: bool
+
+    @property
+    def annual(self) -> list[Report]:
+        """One report a year, the consolidated one where there is one: some companies list both."""
+        years: dict[int, Report] = {}
+        for r in self.reports:
+            if r.is_annual and (r.year not in years or r.edition == FORM):
+                years[r.year] = r
+        return [years[y] for y in sorted(years)]
 
 
 def parse_list(body: bytes) -> Listing:
@@ -145,7 +159,7 @@ select f.accession_number, min(f.filing_date), min(f.report_date),
        array_agg(f.security_id::text order by f.security_id) filter (where {_UNREAD}),
        array_agg(f.security_id::text order by f.security_id)
   from market.security_filing f
- where f.source_code = 'mops' and f.report_type = '{FORM}'
+ where f.source_code = 'mops' and f.report_type in {FORMS}
    and f.security_id = any(%s::uuid[])
  group by f.accession_number
 having bool_or({_UNREAD}) or f.accession_number = any(%s)
@@ -157,7 +171,7 @@ select count(distinct f.accession_number) filter (where {{never}}),
        count(distinct f.security_id) filter (where {{never}}),
        count(distinct f.accession_number) filter (where f.segments_parsed_at is not null)
   from market.security_filing f
- where f.source_code = 'mops' and f.report_type = '{FORM}' and {_UNREAD}
+ where f.source_code = 'mops' and f.report_type in {FORMS} and {_UNREAD}
 """.format(
     never="f.segments_parsed_at is null and f.as_of <= now() - make_interval(days => %(days)s)"
 )
@@ -227,8 +241,8 @@ def unread(conn: Any, days: int) -> Unread:
     return Unread(int(row[0]), int(row[1]), int(row[2]))
 
 
-def filing_rows(security_ids: Sequence[str], reports: Sequence[Report]) -> list[dict[str, Any]]:
-    """`security_filing` rows for every annual report, for every security of the filer.
+def filing_rows(security_ids: Sequence[str], listing: Listing) -> list[dict[str, Any]]:
+    """`security_filing` rows for a filer's annual reports (`Listing.annual`), for each security.
 
     Only these columns are written, so `segments_parsed_at` and `segments_parser_version` stand: a
     re-read list must never make a report look unread."""
@@ -236,7 +250,7 @@ def filing_rows(security_ids: Sequence[str], reports: Sequence[Report]) -> list[
         {
             "security_id": sid,
             "accession_number": r.filename,
-            "report_type": FORM,
+            "report_type": r.edition,
             "report_date": r.period_ending,
             "filing_date": r.uploaded.isoformat() if r.uploaded else None,
             "report_url": mops.public_report_url(r.code, r.filename),
@@ -245,8 +259,7 @@ def filing_rows(security_ids: Sequence[str], reports: Sequence[Report]) -> list[
             "is_xbrl": False,
         }
         for sid in security_ids
-        for r in reports
-        if r.is_annual
+        for r in listing.annual
     ]
 
 
