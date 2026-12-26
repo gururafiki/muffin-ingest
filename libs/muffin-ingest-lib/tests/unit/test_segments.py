@@ -1105,6 +1105,45 @@ def test_segments_before_their_sales_to_each_other_may_exceed_the_revenue(
     } == ({reconciled_to} if reconciled_to else set())  # fmt: skip
 
 
+GROSS = {"srt:ConsolidationItemsAxis": "us-gaap:OperatingSegmentsMember"}
+
+
+def hl(revenue: float = 1587) -> list[dict[str, Any]]:
+    """HL FY2024, in billions of won: its two segments by country before their sales to each other,
+    and the same grid again after them."""
+    before = {("x:Parts", "country:KR"): 992, ("x:Parts", "country:US"): 347,
+              ("x:Building", "country:KR"): 322, ("x:Building", "country:US"): 254}  # fmt: skip
+    after = {("x:Parts", "country:KR"): 666, ("x:Parts", "country:US"): 346,
+             ("x:Building", "country:KR"): 265, ("x:Building", "country:US"): 310}  # fmt: skip
+    cells = [
+        fact(REV, v, {BIZ: line, PLACE: place, **column}, **YEAR)
+        for column, grid in ((GROSS, before), ({}, after))
+        for (line, place), v in grid.items()
+    ]
+    return [fact(REV, revenue, **YEAR), *cells]
+
+
+def test_a_grid_filed_twice_is_read_by_the_column_that_adds_up() -> None:
+    out = segment_facts_from(instance(hl()), THREE_AXES, CONCEPTS)
+    assert served_split(out, BIZ) == {"x:Parts": 1012, "x:Building": 575}
+    assert served_split(out, PLACE) == {"country:KR": 931, "country:US": 656}
+    # What was filed first is kept, under its qualifiers.
+    kept = {f.value for f in out if f.qualifiers and f.parent_member}
+    assert kept == {992, 347, 322, 254}
+
+
+def test_a_grid_filed_first_stands_where_the_filing_states_its_total() -> None:
+    """Chevron's segments before their sales to each other come first, with that column's total."""
+    stated = [*hl(), fact(REV, 1915, {BIZ: "x:All", **GROSS}, **YEAR)]
+    out = segment_facts_from(instance(stated), THREE_AXES, CONCEPTS)
+    assert not {1012, 575, 931, 656} & {f.value for f in out if f.partition_id}
+
+
+def test_a_grid_no_column_of_which_adds_up_is_read_as_it_comes() -> None:
+    out = segment_facts_from(instance(hl(revenue=1200)), THREE_AXES, CONCEPTS)
+    assert {f.value for f in out if f.parent_member and not f.qualifiers} == {992, 347, 322, 254}
+
+
 def test_the_figure_of_one_row_proves_no_sum_over_several() -> None:
     """Suzano's rows contain one another: no single row's figure bears out a sum over them."""
     grid = {"x:Pulp": {"x:All": 300, "x:Abroad": 210}, "x:Paper": {"x:All": 70, "x:Abroad": 30}}

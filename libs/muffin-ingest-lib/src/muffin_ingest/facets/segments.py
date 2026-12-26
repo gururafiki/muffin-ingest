@@ -961,6 +961,11 @@ def segment_facts_from(
         candidates = [*column, *rest_of]
         gone = {id(row) for row in replaced}
         kept = [row for row in kept if id(row) not in gone]
+    # The same for a grid: its cells go first, and the ones filed before them are kept under their
+    # qualifiers.
+    ahead = _company_grids(candidates, company_totals, yields)
+    moved = {id(c) for c in ahead}
+    candidates = [*ahead, *(c for c in candidates if id(c) not in moved)]
 
     # A filing can state one fact twice at different `decimals`; keep the first, or the member is
     # counted twice inside its own partition. A SECOND FACT THAT DIFFERS IN ITS QUALIFIERS is a
@@ -1542,6 +1547,57 @@ def _company_columns(
             best = (figures, total, placement)
         if best is not None:
             out.append((*best, [row_of[id(c)] for c in best[0] if id(c) in row_of]))
+    return out
+
+
+def _company_grids(
+    candidates: Sequence[_Candidate],
+    totals: Mapping[str, tuple[float, int]],
+    yields: Callable[[str], bool],
+) -> list[_Candidate]:
+    """The cells of each grid that states the company, where the cells filed first exceed it.
+
+    HL files its two segments by country before their sales to each other (1,914,286 m won for
+    2024) and again after them, which adds up to its revenue, 1,587,354 m. The first in document
+    order took part, and neither its segments nor its countries were a split of the company.
+
+    Only where what comes first is more than the revenue and is no figure the filing states: a
+    column stated gross, with its own total, is the filing's split (Chevron, Snap-on)."""
+    grids: dict[tuple[str, str, str], list[_Candidate]] = {}
+    stated: dict[str, list[float]] = {}
+    for c in candidates:
+        if c.metric_code not in _ADDS_UP:
+            continue
+        key = _key(c.metric_code, c.period_type, c.period_start, c.period_ending)
+        if c.parent_axis is None:
+            stated.setdefault(key, []).append(c.value)
+        elif not yields(c.rest):
+            grids.setdefault((c.axis, c.parent_axis, key), []).append(c)
+    out: list[_Candidate] = []
+    for (_, _, key), cells in grids.items():
+        held = totals.get(key)
+        if held is None or not held[0] > 0:
+            continue
+        total = held[0]
+        first: dict[tuple[str, str | None], _Candidate] = {}
+        columns: dict[tuple[str, str], dict[tuple[str, str | None], _Candidate]] = {}
+        for c in cells:
+            at = c.member_code, c.parent_member
+            first.setdefault(at, c)
+            columns.setdefault((c.concept, c.rest), {}).setdefault(at, c)
+        reached = _add_up(c.value for c in first.values())
+        if reached - total <= _tolerance(total) or any(
+            abs(v - reached) <= _tolerance(reached) for v in stated.get(key, [])
+        ):
+            continue
+        sums = [
+            (abs(_add_up(c.value for c in column.values()) - total), column)
+            for column in columns.values()
+            if len(column) > 1
+        ]
+        off, nearest = min(sums, key=lambda found: found[0], default=(math.inf, {}))
+        if off <= _tolerance(total):
+            out.extend(nearest.values())
     return out
 
 
