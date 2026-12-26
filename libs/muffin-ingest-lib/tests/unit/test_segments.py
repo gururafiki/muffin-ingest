@@ -1287,6 +1287,25 @@ def test_the_lines_stated_flatly_count_towards_the_total() -> None:
     assert served_split(out, BIZ) == {"x:Rest": 250, "x:One": 400, "x:Two": 350}
 
 
+def test_lines_stated_flatly_say_nothing_of_the_sums_beside_them() -> None:
+    """ADM FY2021 states two accounting categories, which add up, and seven products inside its
+    three segments, 380 m short of the revenue for a segment with no product. One segment's
+    products alone were kept, because the two categories added up beside them."""
+    products = {
+        "x:Grain": {"x:Oilseeds": 450}, "x:Crushing": {"x:Oilseeds": 114},
+        "x:Starch": {"x:Carbohydrates": 170}, "x:Ethanol": {"x:Carbohydrates": 70},
+        "x:Flavours": {"x:Nutrition": 100}, "x:Feed": {"x:Nutrition": 92},
+    }  # fmt: skip
+    facts = [
+        fact(REV, 1000, **YEAR),
+        fact(REV, 620, {PROD: "x:AtMarket"}, **YEAR),
+        fact(REV, 380, {PROD: "x:NotAtMarket"}, **YEAR),
+        *crossed(REV, PROD, BIZ, products),
+    ]
+    out = segment_facts_from(instance(facts), AXES, CONCEPTS)
+    assert set(products) <= {f.member_code for f in out if f.partition_id and not f.parent_member}
+
+
 def test_a_line_two_grids_state_is_counted_once_where_neither_adds_up() -> None:
     # Profit has no total. Pulp's is stated by place and by product, and paper's by product alone.
     by_place = {"x:Pulp": {"country:US": 30, "country:DE": 20}}
