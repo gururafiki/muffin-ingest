@@ -127,3 +127,61 @@ def test_when_revenue_is_recognised_and_what_is_underlying_are_no_parts_of_it() 
         ["Revenue", "3,000,000", "132,128", "3,132,128"],
     ]
     assert _read(_table(columns, "Revenue")) == {}
+
+
+def _lines(*rows: tuple[str, str], title: str = "Revenue") -> str:
+    """A revenue note of one table, its lines adding up to the tagged figure."""
+    listed = [list(row) for row in rows]
+    return _table([["EUR 1,000", "2025"], *listed, ["Total revenue", "3,132,128"]], title)
+
+
+def test_when_revenue_is_recognised_is_no_part_of_it_in_any_language() -> None:
+    for once, over in (
+        ("Yhtenä ajankohtana", "Ajan kuluessa"),  # YIT 2022
+        ("Vid en viss tidpunkt", "Över tid"),
+        ("På et tidspunkt", "Over tid"),
+        ("À un moment précis", "Au fil du temps"),
+        ("In un determinato momento", "Nel corso del tempo"),
+    ):
+        assert _read(_lines((once, "2,000,000"), (over, "1,132,128"))) == {}, once
+    # Beside the time, a name: Elekta's equipment and its software.
+    elekta = (
+        ("Utrustning Vid viss tidpunkt", "1,700,000"),
+        ("Mjukvara Vid viss tidpunkt", "300,000"),
+        ("Över tid", "1,132,128"),
+    )
+    assert set(_read(_lines(*elekta))) == {"esef:products"}
+
+
+def test_a_day_a_note_s_number_and_letters_nobody_can_read_name_no_part() -> None:
+    # Brunello Cucinelli 2023: a figure and its change. Unite Group 2023: a note's number.
+    assert _read(_lines(("31 dicembre", "2,000,000"), ("Variazione", "1,132,128"))) == {}
+    unite = (("2.2a", "3,000,000"), ("Impact of non-controlling interests", "132,000"),
+             ("Operations segment", "128"))  # fmt: skip
+    assert _read(_lines(*unite)) == {}
+    # Gamma Communications 2025 sets one of its lines in a font that maps to no text.
+    line = "\ue6d1\ue6e4\ue6de\ue6d8\ue6da"
+    assert _read(_lines((line, "2,000,000"), ("Equipment sales", "1,132,128"))) == {}
+    # A marker in such a font at a name's end is taken off.
+    marked = _read(_lines(("Voice\ue004", "2,000,000"), ("Equipment sales", "1,132,128")))
+    assert marked == {"esef:products": {"Voice": 2_000_000, "Equipment sales": 1_132_128}}
+
+
+def test_regions_are_geography_in_a_revenue_note() -> None:
+    for names in (
+        ("US", "China", "Other markets"),  # Volvo Cars
+        ("Indien", "Mellanöstern och Afrika", "Övriga världen"),  # Truecaller
+        ("Mercato Nazionale", "Paesi UE", "Altri Paesi"),  # Mondadori
+        ("LARMEA", "APAC", "Peet's"),  # JDE Peet's
+        ("The Netherlands", "Other EMEA countries", "North Asia"),  # Akzo Nobel
+    ):
+        rows = zip(names, ("2,000,000", "1,000,000", "132,128"), strict=True)
+        assert set(_read(_lines(*rows))) == {"esef:geography"}, names
+
+
+def test_a_table_of_one_year_is_read_whatever_its_corner_says() -> None:
+    rows = [["Voice", "2,000,000"], ["Equipment sales", "1,132,128"], ["Total", "3,132,128"]]
+    for corner in ("EUR 1,000", "In thousands of euros", "Year ended", "EUR '000", "€m", ""):
+        assert set(_read(_table([[corner, "2025"], *rows], "Revenue"))) == {"esef:products"}, corner
+    # A row that is no corner stays a figure: 2025 employees are nobody's year.
+    assert _read(_table([["Employees", "2025"], *rows], "Revenue")) == {}

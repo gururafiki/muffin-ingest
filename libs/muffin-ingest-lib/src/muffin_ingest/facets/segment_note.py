@@ -412,7 +412,9 @@ def member_name(label: str, spaced: bool = False) -> str:
     for languages that need them."""
     bare = _FOOTNOTE.sub("", _OF_WHICH.sub("", _HEADER_UNIT.sub("", _UNIT_TEXT.sub("", label))))
     if spaced:
-        bare = _REFERENCE.sub("", bare)
+        bare = re.sub(
+            f"(?<=[^{_PRIVATE_USE}])[{_PRIVATE_USE}]{{1,2}}$", "", _REFERENCE.sub("", bare)
+        )
         return re.sub(r"\s+", " ", bare).strip(" ・:：")
     return re.sub(r"\s+", "", bare).strip("・:：")
 
@@ -1250,6 +1252,14 @@ def _period_label(text: str) -> bool:
     return bool(_A_YEAR.search(text.replace(" ", "")) or _YEAR_NOTE.match(text.strip()))
 
 
+#: What a table's corner says beside its one year: `EUR 1,000`, `In thousands of euros`, `Year
+#: ended`.
+_CORNER = re.compile(
+    r"(?i)thousand|[' \u2019]000|1[., ]000|tusen|millier|migliaia|miles de|duizend|tuhat|tausend"
+    r"|year ended|exercice|esercizio|ejercicio|räkenskapsår|regnskabsår|tilikausi"
+)
+
+
 def _is_year_row(row: Sequence[str]) -> bool:
     """A header row naming years: Atlas Copco sets `2025` in its label cell above segment names,
     Inditex repeats `2025` over every column, ASML heads `2023 | 2024 | 2025`. Every figure in it
@@ -1258,9 +1268,11 @@ def _is_year_row(row: Sequence[str]) -> bool:
     if not figures:
         return False
     if all(_YEAR.match(c.strip()) for c in figures):
-        # Or a unit and the year alone: Tele2 sets `Miljoner SEK | 2025` over its countries.
+        # Or a unit and the year alone: Tele2 sets `Miljoner SEK | 2025` over its countries. A unit
+        # in thousands was missed until 2026-12-26, and the table under it was not read at all.
         beside = any(c.strip() and number(c) is None for c in row[1:])
-        return len(figures) >= 2 or beside or bool(_MILLIONS.search(row[0]))
+        corner = _MILLIONS.search(row[0]) or _CORNER.search(row[0])
+        return len(figures) >= 2 or beside or bool(corner)
     # A YEAR WITH A FOOTNOTE GLUED ON (`20221`) reads as a five-digit figure, so the row was data,
     # the header beneath it was lost, and only the table's total column anchored: Standard
     # Chartered's 2022 reconciliation items (Underlying, Restructuring, DVA, Other items) were
@@ -2161,29 +2173,46 @@ _BRIDGE = re.compile(
     r"|parent company|moderselskabet?|inter-?se[cg]\w*|intra-?group|extern\w*|terceros"
     r"|otros segmentos|third part\w*|excluding|included in|hedging|subsidiaries|years?"
     # Land Securities' and British Land's two columns, and when revenue is recognised.
-    r"|underlying|epra earnings|and other items|(point in|over) time)\b"
+    r"|underlying|epra earnings|and other items|(point in|over) time"
+    r"|non-controlling|variazion[ei]|variations?|förändring(ar)?)\b"
+    # WHEN REVENUE IS RECOGNISED, in the other languages, where that is the whole name: Elekta's
+    # `Utrustning Vid viss tidpunkt` is equipment. YIT's (2022) and Moonpig's (2025) are nothing
+    # else.
+    r"|^(över tid|vid (en )?(viss |given |bestämd )?tidpunkt|over tid|på (et )?(gitt |bestemt )?"
+    r"tidspunkt|ajan kuluessa|yhtenä ajankohtana|au fil du temps|à un moment (donné|précis)"
+    r"|zeit(punkt|raum)\w*|nel (corso del )?tempo|in un (determinato |dato )?momento"
+    r"|a lo largo del tiempo|en un momento (dado|determinado|concreto)|op een (bepaald )?moment"
+    r"|gedurende een periode)\b"
+    # A day or a note's number: `31 dicembre`, `2.2a`.
+    r"|^(3[01] \w+|\d+(\.\d+)*[a-z]?)$"
 )
+#: Letters of a font that maps to no text: Gamma (2025) sets one line of its products in them.
+_PRIVATE_USE = "\ue000-\uf8ff"
+_NOT_TEXT = re.compile(f"[{_PRIVATE_USE}]{{3}}")
 
 
 def _no_split(members: Sequence[tuple[str, float]]) -> bool:
     """Whether the members with a figure are not parts of a company: mostly lines of an income
-    statement, fewer than two of them neither that nor a side of a bridge, or a figure and what is
-    taken off it."""
+    statement, fewer than two of them neither that nor a side of a bridge, a figure and what is
+    taken off it, or a name nobody can read."""
     held = [(name, value) for name, value in members if value]
     income = [bool(_INCOME_LINE.search(name)) for name, _ in held]
     parts = sum(
         not line and not _BRIDGE.search(name) for (name, _), line in zip(held, income, strict=True)
     )
     taken_off = len(held) == 2 and min(value for _, value in held) < 0
-    return 2 * sum(income) >= len(held) or parts < 2 or taken_off
+    unreadable = any(_NOT_TEXT.search(name) for name, _ in held)
+    return 2 * sum(income) >= len(held) or parts < 2 or taken_off or unreadable
 
 
-def _demoted(facts: list[SegmentFact]) -> list[SegmentFact]:
+def _demoted(facts: list[SegmentFact], fewest: int = 1) -> list[SegmentFact]:
     """The facts with any split made ONLY of the sides of a bridge unplaced: Hikma's `Core results`
     and `Reported results` of its smallest division were served as 100% of its revenue. The figures
-    are kept. NOT A SPLIT BY KIND OF INCOME, and in Europe only: in Hong Kong a lessor's lines are
-    `Finance lease income` and `Advisory fee income`, a developer's `Rental income`, and
-    `The PRC (excluding Hong Kong and Taiwan)` is a place (879 reports, 2026-12-25)."""
+    are kept. A revenue note's needs `fewest` two that are not: it also sets one figure beside what
+    is taken off it. Nor is a split served with a name nobody can read. NOT A SPLIT BY KIND OF
+    INCOME, and in Europe only: in Hong Kong a lessor's lines are `Finance lease income` and
+    `Advisory fee income`, a developer's `Rental income`, and `The PRC (excluding Hong Kong and
+    Taiwan)` is a place (879 reports, 2026-12-25)."""
     groups: dict[tuple[str, str, str, str, str | None], list[SegmentFact]] = {}
     for f in facts:
         if f.partition_id:
@@ -2192,7 +2221,8 @@ def _demoted(facts: list[SegmentFact]) -> list[SegmentFact]:
     refused: set[int] = set()
     for group in groups.values():
         names = [f.member_code.split(":", 1)[-1] for f in group if f.value]
-        if names and all(_BRIDGE.search(n) for n in names):
+        parts = sum(not _BRIDGE.search(n) for n in names)
+        if names and (parts < fewest or any(_NOT_TEXT.search(n) for n in names)):
             refused |= {id(f) for f in group}
     return [
         replace(f, partition_id=0, reconciled_to=None) if id(f) in refused else f for f in facts
@@ -2405,6 +2435,7 @@ def read_note(
     table whose heading names none: a segment note lists segments, a revenue note products.
     """
     out = NoteRead()
+    fewest = 2 if unnamed == "product" else 1
     kind: str | None = None
     scale: float | None = default_scale
     placed: set[tuple[str, str, str, str]] = set()
@@ -2527,7 +2558,7 @@ def read_note(
         parts = _year_tables(table) if vocabulary.spaced else [table]
         if len(parts) == 1:
             facts, refused = attempt_one(table, table_kind, scale, hint, by_tag=by_tag, other=other)
-            return _demoted(facts) if parts_only else facts, refused
+            return _demoted(facts, fewest) if parts_only else facts, refused
         facts = []
         refused = False
         for part in parts:
@@ -2536,7 +2567,7 @@ def read_note(
             )
             facts += [f for f in part_facts if _of_year(f.period_ending, part.year)]
             refused = refused or part_refused
-        return _demoted(facts) if parts_only else facts, refused
+        return _demoted(facts, fewest) if parts_only else facts, refused
 
     def keep(facts: list[SegmentFact]) -> list[SegmentFact]:
         """THE FIRST TABLE TO STATE A SPLIT KEEPS IT. LVMH restates its business lines in a

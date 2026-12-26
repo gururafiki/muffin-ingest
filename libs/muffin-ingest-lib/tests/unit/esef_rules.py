@@ -555,6 +555,17 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
     ("member", "(?i)^(uk|ireland|southern europe|amerika)\\b", "geography", 100),
     # A name alone: `Georgia` or `Jordan` within a longer one is no country.
     *(("revenue_member", f"(?i)^({names})$", "geography", 100) for names in COUNTRY_NAMES),
+    # Regions the segment note's rules lack: Volvo Cars' `US`, Truecaller's `Mellanöstern och
+    # Afrika`, Mondadori's `Paesi UE`, JDE Peet's `LARMEA`, Akzo Nobel's `The Netherlands`.
+    (
+        "revenue_member",
+        "(?i)^((the|rest( of| van)?|other|north|south|east|west|övriga|resten av|øvrige|muut?"
+        "|altri|de) )*(us|u\\.s\\.|netherlands|mellanöstern|larmea|latam|dach|benelux|nordics?"
+        "|emea|asia|nord america|sud america|(pohjois|etelä|manner|länsi|itä)-\\w+|maat|maailma"
+        "|paesi|mercato nazionale|verden|wereld|europa)\\b",
+        "geography",
+        90,
+    ),
 )
 AXES = (
     ("business", "esef:segments"),
