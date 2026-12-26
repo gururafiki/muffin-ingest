@@ -1132,10 +1132,13 @@ def test_a_grid_filed_twice_is_read_by_the_column_that_adds_up() -> None:
     assert kept == {992, 347, 322, 254}
 
 
-def test_a_grid_filed_first_stands_where_the_filing_states_its_total() -> None:
-    """Chevron's segments before their sales to each other come first, with that column's total."""
-    stated = [*hl(), fact(REV, 1915, {BIZ: "x:All", **GROSS}, **YEAR)]
-    out = segment_facts_from(instance(stated), THREE_AXES, CONCEPTS)
+@pytest.mark.parametrize("over", [{}, {PROD: "x:All"}], ids=["alone", "beside a product"])
+def test_a_grid_filed_first_stands_where_the_filing_states_its_total(over: dict[str, str]) -> None:
+    """Chevron's segments before their sales to each other come first, with that column's total: 1%
+    over them, for its corporate line. It is stated alone, or for all products at once."""
+    out = segment_facts_from(
+        instance([*hl(), fact(REV, 1934, {**over, **GROSS}, **YEAR)]), THREE_AXES, CONCEPTS
+    )
     assert not {1012, 575, 931, 656} & {f.value for f in out if f.partition_id}
 
 

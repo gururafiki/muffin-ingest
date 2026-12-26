@@ -666,6 +666,8 @@ def segment_facts_from(
     # and the largest, which is the company's (total revenue is never less than revenue from
     # contracts). A column is measured against these (`_company_columns`).
     undimensioned: dict[str, float] = {}
+    #: Every total stated, whatever its qualifiers: no figure of a segment.
+    every_total: dict[str, list[float]] = {}
     stated_plainly: dict[str, tuple[float, int]] = {}
     whole: dict[str, float] = {}
     candidates: list[_Candidate] = []
@@ -792,6 +794,7 @@ def segment_facts_from(
             if held is None or priority > held[1]:
                 totals[k] = (f.value, priority)
             ck = f"{f.concept}|{k}"
+            every_total.setdefault(k, []).append(f.value)
             # THE COMPANY'S FIGURE IS THE ONE WITH NO DIMENSION, when the filing states one: Emerson
             # states its eliminations' total (-3 m) first and under the same concept.
             if not dims:
@@ -963,7 +966,7 @@ def segment_facts_from(
         kept = [row for row in kept if id(row) not in gone]
     # The same for a grid: its cells go first, and the ones filed before them are kept under their
     # qualifiers.
-    ahead = _company_grids(candidates, company_totals, yields)
+    ahead = _company_grids(candidates, company_totals, every_total, yields)
     moved = {id(c) for c in ahead}
     candidates = [*ahead, *(c for c in candidates if id(c) not in moved)]
 
@@ -1550,9 +1553,14 @@ def _company_columns(
     return out
 
 
+#: How far a grid may stand from the total of its column: the corporate line no cell holds.
+_WITH_CORPORATE = 0.02
+
+
 def _company_grids(
     candidates: Sequence[_Candidate],
     totals: Mapping[str, tuple[float, int]],
+    every_total: Mapping[str, Sequence[float]],
     yields: Callable[[str], bool],
 ) -> list[_Candidate]:
     """The cells of each grid that states the company, where the cells filed first exceed it.
@@ -1561,10 +1569,11 @@ def _company_grids(
     2024) and again after them, which adds up to its revenue, 1,587,354 m. The first in document
     order took part, and neither its segments nor its countries were a split of the company.
 
-    Only where what comes first is more than the revenue and is no figure the filing states: a
-    column stated gross, with its own total, is the filing's split (Chevron, Snap-on)."""
+    Only where what comes first is more than the revenue and the filing states no such total: a
+    column stated gross, with its own total, is the filing's split (Snap-on, and Chevron, whose
+    corporate line is in the total and not in the grid)."""
     grids: dict[tuple[str, str, str], list[_Candidate]] = {}
-    stated: dict[str, list[float]] = {}
+    stated: dict[str, list[float]] = {key: list(values) for key, values in every_total.items()}
     for c in candidates:
         if c.metric_code not in _ADDS_UP:
             continue
@@ -1587,7 +1596,8 @@ def _company_grids(
             columns.setdefault((c.concept, c.rest), {}).setdefault(at, c)
         reached = _add_up(c.value for c in first.values())
         if reached - total <= _tolerance(total) or any(
-            abs(v - reached) <= _tolerance(reached) for v in stated.get(key, [])
+            v - total > _tolerance(total) and abs(v - reached) <= _tolerance(v, _WITH_CORPORATE)
+            for v in stated.get(key, [])
         ):
             continue
         sums = [
