@@ -116,7 +116,7 @@ def page_words(document: object, index: int) -> list[Word]:
     return [w for w in (_english(w) for w in words) if w is not None]
 
 
-_DASHES = frozenset("-\u2013\u2014\u2212\u2015")
+_DASHES = frozenset("-\u2010\u2013\u2014\u2212\u2015")
 
 
 def _english(word: Word) -> Word | None:
@@ -296,7 +296,7 @@ def _unspaced(words: list[Word]) -> list[Word]:
 #: An amount, a dash for nothing, or a percentage. `$` may be glued to it.
 _FIGURE = re.compile(
     r"^[(\-\u2013\u2014\u2212]?\s*(?:HK|US|RMB)?\$?\s*[(\-\u2013\u2212]?"
-    r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\)?%?\)?$|^[-\u2013\u2014\u2212\u2015]+$|^(?:nil|n/a)$",
+    r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\)?%?\)?$|^[-\u2010\u2013\u2014\u2212\u2015]+$|^(?:nil|n/a)$",
     re.I,
 )
 YEAR = re.compile(r"^(?:19|20)\d\d(?:/\d\d(?:\d\d)?)?$")
@@ -374,7 +374,7 @@ def _figures_from(line: Line) -> int | None:
     figures = line.words[k:]
     if not figures or all(YEAR.match(w.s) for w in figures):
         return None
-    if all(re.fullmatch(r"[-\u2013\u2014\u2212\u2015]+", w.s) for w in figures) and k == 0:
+    if all(re.fullmatch(r"[-\u2010\u2013\u2014\u2212\u2015]+", w.s) for w in figures) and k == 0:
         return None
     if k == 0:
         return k
@@ -718,6 +718,7 @@ def _name_columns(
     n = len(grid.names)
     header = _one_line_of_years(header, bounds[0])
     names: list[list[str]] = [[] for _ in range(n)]
+    before: list[str] = []
     stub: list[str] = []
     years = [_years_over(line, bounds) for line in header]
     repeated = next((y for y in years if y is not None), None)
@@ -749,13 +750,18 @@ def _name_columns(
                     for k in range(first, first + per):
                         names[k].append(_text(phrase))
                     continue
-                if (
-                    any(x0 + 0.5 < b < x1 - 0.5 for b in bounds[1:-1])
-                    or x0 < bounds[0] - 1.25 * line.size
-                ):
+                crosses = any(x0 + 0.5 < b < x1 - 0.5 for b in bounds[1:-1])
+                if crosses or x0 < bounds[0] - 1.25 * line.size:
                     grid.groups.append(_text(phrase))
+                    if not crosses:
+                        before.append(_text(phrase))
                     continue
                 names[column((x0 + x1) / 2)].append(_text(phrase))
+    # A NAME WIDER THAN ITS FIGURES starts left of the first column (Vale's `Bulk Materials` over
+    # 76,405): the one column without a name, where every other has one, is what it names.
+    if len(before) == 1 and n > 2 and not names[0] and all(names[1:]):
+        names[0].append(before[0])
+        grid.groups.remove(before[0])
     for k, parts in enumerate(names):
         for part in [p for p in parts if YEAR.match(p)]:
             grid.years[k] = int(part[:4])
@@ -893,8 +899,8 @@ def amount(cell: str) -> float | None:
         r"(?i)^\(?(?:hk|us|rmb)?\$|rmb", lambda m: "(" if m.group(0)[0] == "(" else "", cell
     )
     text = text.replace(",", "").replace(" ", "")
-    negative = text.startswith(("(", "-", "\u2013", "\u2212"))
-    text = text.strip("()-\u2013\u2212")
+    negative = text.startswith(("(", "-", "\u2010", "\u2013", "\u2212"))
+    text = text.strip("()-\u2010\u2013\u2212")
     if not re.fullmatch(r"\d+(?:\.\d+)?", text):
         return None
     return -float(text) if negative else float(text)

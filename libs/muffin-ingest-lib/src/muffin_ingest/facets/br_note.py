@@ -166,12 +166,15 @@ def plain(text: str) -> str:
 #: A BANK'S NOTE MAY STATE THE PARTS OF ITS TOTAL INCOME AND NOT THEIR SUM: net interest and the
 #: rest (Banco do Brasil), or net interest, the result of insurance and fees (Bradesco).
 _NET_INTEREST = re.compile(
-    r"(?i)^(?:receitas?\s+l[ií]quidas?\s+(?:de|com)\s+juros|margem\s+financeira)$"
+    r"(?i)^(?:(?:receitas?|resultado)\s+l[ií]quid[oa]s?\s+(?:de|com)\s+juros|margem\s+financeira)$"
 )
 _OTHER_INCOME = re.compile(r"(?i)^receitas?\s+n[ãa]o\s+de\s+juros$")
 _INCOME_LINE = re.compile(
     r"(?i)^(?:resultado\s+(?:das|de)\s+opera[çc][õo]es\s+(?:de|com)\s+seguros"
-    r"|receitas?\s+(?:de|com)\s+presta[çc][ãa]o\s+de\s+servi[çc]os)"
+    r"|receitas?\s+(?:de|com)\s+presta[çc][ãa]o\s+de\s+servi[çc]os"
+    r"|resultado\s+l[ií]quido\s+de\s+servi[çc]os\s+e\s+comiss[õo]es"
+    r"|resultado\s+de\s+seguros\s+e\s+previd[êe]ncia"
+    r"|ganhos\s*/?\s*\(?perdas\)?\s+l[ií]quidos\b)"
 )
 _PRINTED_TOTAL = re.compile(r"(?i)^(?:produto\s+banc[áa]rio|total\s+d[ea]s?\s+receitas)$")
 #: What this reader calls the sum it makes.

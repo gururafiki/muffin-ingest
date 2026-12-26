@@ -18,7 +18,10 @@ positions, as `br_note.open_notes` gave them on 2026-12-25, with the filing's ow
   - Energisa: eliminations and business combinations in one column;
   - Santander 2017: a bank's list of receivables beside its segment note;
   - Klabin 2017: words and figures broken into pieces;
-  - Suzano: two segments across, regions down.
+  - Suzano: two segments across, regions down;
+  - Vale 2011: a first name wider than its figures;
+  - Localiza 2011: another dash for nothing;
+  - Bradesco 2011: the older wording of a bank's income.
 """
 
 from __future__ import annotations
@@ -213,6 +216,41 @@ def split(
             "revenue",
             2025,
             {"Celulose": 37816.1, "Papel": 12299.5},
+        ),
+        # Its first name starts left of the figures it is over.
+        (
+            "vale_2011",
+            "segments",
+            "revenue",
+            2011,
+            {
+                "Bulk Materials": 76405.0,
+                "Metais Básicos": 16101.0,
+                "Fertilizantes": 5552.0,
+                "Logística": 3120.0,
+                "Outras": 2017.0,
+            },
+        ),
+        # Its nil is a hyphen of another kind, which is no part of a name (`Frotas - -`).
+        (
+            "localiza_2011",
+            "products",
+            "revenue",
+            2011,
+            {
+                "Carros": 980.7,
+                "Frotas": 455.0,
+                "Franchising": 14.3,
+                "Carros alienados para renovação da frota": 1468.1,
+            },
+        ),
+        # The older wording of a bank's income: net interest, fees, gains and insurance.
+        (
+            "bradesco_2011",
+            "segments",
+            "total_income",
+            2011,
+            {"Setor bancário": 45167.8, "Seguros, previdência e capitalização": 7641.9},
         ),
         # Its PDF breaks every word and figure: `Conv ersã o`, `1 .6 3 7 .1 9 3`.
         (
