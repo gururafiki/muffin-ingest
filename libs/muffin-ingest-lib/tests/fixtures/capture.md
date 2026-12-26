@@ -315,6 +315,10 @@ page count and, per page index, `[text, x, y, end]` for every item.
 | `mediatek.json` | MediaTek (2454): the metric on a numbered line under `2.地區別資訊`; a customer table; a unit stated only as `以新台幣仟元為單位` |
 | `chunghwa.json` | Chunghwa Telecom (2412): a header set as distributed text (`其` `他總` `計`), products nested under segments, unlabelled totals |
 | `wiwynn.json` | Wiwynn (6669): one segment; regions and products only in the revenue note (`收入之細分`), in sections naming their kind |
+| `cathay.json`, `cathay_2016.json`, `cathay_2025.json` | Cathay Financial (2882) FY2021, FY2016, FY2025, captured 2026-12-26 from the note's heading on: two headings extracted as one item, axis captions (`業務別`, `項目`), columns 6 pt apart, a region table naming no metric |
+| `fubon.json` | Fubon Financial (2881) FY2025: dashes centred in a column whose figures are right-aligned; `其他業務` over `及調整沖銷` |
+| `sinopac.json` | SinoPac (2890) FY2021: brackets at a cell's two edges; a subtotal (`營運部門合計`) before the holding's own column |
+| `ctbc.json`, `kgi.json`, `taishin.json` | CTBC (2891), KGI (2883), Taishin (2887) FY2025: the year beside the headings; a total called `合計數`; the year's last day over a table of income |
 | `unimicron.json` | Unimicron (3037): regions as segments with `小計` and `調節沖銷`; a caption over interest income; unlabelled totals |
 | `yageo.json`, `accton.json` | Yageo (2327), Accton (2345): revenue over two years beside non-current assets over two balance dates |
 | `fpcc.json` | FPCC (6505): the metric on an unnumbered line above the years |

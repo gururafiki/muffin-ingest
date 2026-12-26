@@ -1,8 +1,9 @@
 """MOPS's document service (`doc.twse.com.tw`): a Taiwanese company's report list, and its reports.
 
 Three requests, measured from the node on 2026-12-13 (Phase 6c step 8b):
-  * the LIST, `t57sb01?step=1&co_id=<code>&year=&mtype=A`: with the year left blank, every report
-    the company has filed since FY2013 in one ~100 KB big5 page (Hon Hai: 55 consolidated reports);
+  * the LIST, `t57sb01?step=1&co_id=<code>&year=&mtype=A&check2858=Y`: with the year left blank,
+    every report the company has filed since FY2013 in one ~100 KB big5 page (Hon Hai: 55
+    consolidated reports);
   * the LINK, `t57sb01` posted `step=9&kind=A&co_id=<code>&filename=<file>`: a page holding a
     ONE-TIME link to the report, `/pdf/<file stem>_<yyyymmdd>_<hhmmss>.pdf`;
   * the REPORT, that link: 1.9-4.9 MB at ~1.3 MB/s.
@@ -140,7 +141,14 @@ def _read_bounded(response: Any, max_bytes: int | None) -> tuple[bytes, bool]:
 
 def public_list_url(code: str) -> str:
     """The list as a reader opens it: what raw records as the document's URL."""
-    return f"{ORIGIN}{LIST_PATH}?step=1&colorchg=1&co_id={code}&year=&mtype=A&"
+    return f"{ORIGIN}{_list_path(code)}"
+
+
+def _list_path(code: str) -> str:
+    """The list of ONE company. `check2858=Y` says so: without it a financial holding company's code
+    is answered by a menu of its group, 14 of them ($290 bn) with no report named (2026-12-26). The
+    menu's own form sends it, and an ordinary company's answer is the same bytes with it."""
+    return f"{LIST_PATH}?step=1&colorchg=1&co_id={code}&year=&mtype=A&check2858=Y&"
 
 
 def public_report_url(code: str, filename: str) -> str:
@@ -152,7 +160,7 @@ def report_list(code: str, timeout_s: float = 60.0) -> Answer:
     """Every report a company has filed, in one page. The document keeps the public URL."""
     answer = _request(
         "GET",
-        f"{_base()}{LIST_PATH}?step=1&colorchg=1&co_id={code}&year=&mtype=A&",
+        f"{_base()}{_list_path(code)}",
         timeout_s=timeout_s,
     )
     return _public(answer, public_list_url(code))
