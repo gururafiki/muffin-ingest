@@ -9,7 +9,7 @@ wrong rule each one rules out. The figures are the real ones where the edge's ch
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
@@ -1428,6 +1428,60 @@ def test_what_stands_in_for_a_line_comes_to_it() -> None:
     concepts = [*CONCEPTS, ConceptSpec("revenue", "Revenues", 90)]
     out = segment_facts_from(instance(facts), AXES, concepts)
     assert served_split(out, BIZ) == mines
+
+
+def test_a_sum_of_next_to_nothing_is_no_evidence_either() -> None:
+    """POSCO Future M FY2024 (corp code 00155276) states its three businesses, 3,699,944 m won, its
+    revenue, and again by country under other names. With what two of them sell to Europe, 133 m,
+    they still added up, and each business was then what it sells to Europe."""
+
+    def figure(line: str, value: float, country: str | None = None) -> segments._Candidate:
+        over = None if country is None else PLACE
+        year = "annual", "2024-01-01", "2024-12-31", value, "KRW", ""
+        return segments._Candidate(BIZ, line, over, country, REV, "revenue", *year)
+
+    def judged(
+        lines: Sequence[segments._Candidate], strictly: bool = False
+    ) -> tuple[tuple[bool, int], frozenset[str]]:
+        """Every line where they all add up, else the three stated ones, where they are there."""
+        stated = [c for c in lines if not c.member_code.endswith(" b")]
+        for served in (lines, stated):
+            if abs(sum(c.value for c in served) - 3_699_944) <= 370:
+                return (True, len(served)), frozenset(c.member_code for c in served)
+        return (False, 0), frozenset()
+
+    plain = [figure("Energy", 2339854), figure("Lime", 852665), figure("Refractories", 507425)]
+    cells = [
+        figure("Lime b", 802732, "KR"), figure("Lime b", 80, "DE"),
+        figure("Refractories b", 480242, "KR"), figure("Refractories b", 53, "DE"),
+    ]  # fmt: skip
+    sums = segments._marginals([*plain, *cells], judged=judged)
+    assert {c.member_code: c.value for c in sums if c.axis == BIZ} == {
+        "Lime b": 802812, "Refractories b": 480295,
+    }  # fmt: skip
+
+
+def test_one_row_that_nearly_fills_a_gap_is_no_reading() -> None:
+    """A Korean steel maker's four lines (corp code 00172680, FY2024) miss its revenue by 4%, and
+    are named once plainly and once inside its countries. Its sales to China filled the gap to
+    within half a percent, and were served as its lines."""
+    stated = {"x:Cold a": 374063, "x:Printed a": 219669, "x:Energy a": 96592, "x:Building a": 65255}
+    by_country = {
+        "x:Cold b": {"country:KR": 251445, "country:CN": 37134, "country:JP": 65120},
+        "x:Printed b": {"country:KR": 83775, "country:CN": 3, "country:VN": 167123},
+        "x:Energy b": {"country:KR": 32654, "country:US": 88984},
+        "x:Building b": {"country:KR": 30234},
+    }
+    facts = [
+        fact(REV, 788844, **YEAR),
+        *(fact(REV, value, {BIZ: line}, **YEAR) for line, value in stated.items()),
+        *crossed(REV, BIZ, PLACE, by_country),
+    ]
+    out = segment_facts_from(instance(facts), THREE_AXES, CONCEPTS)
+    assert (
+        not {"x:Cold b", "x:Printed b"} & set(served_split(out, BIZ))
+        or served_split(out, BIZ)["x:Cold b"] == 251445 + 37134 + 65120
+    )
 
 
 def test_a_line_stated_only_in_parts_joins_the_lines_that_come_to_a_subtotal() -> None:

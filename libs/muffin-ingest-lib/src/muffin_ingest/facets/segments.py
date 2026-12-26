@@ -1033,19 +1033,18 @@ def segment_facts_from(
     # built after they are set aside, a parent stated only under a benchmark looks unstated and is
     # summed back in under that benchmark. Markel FY2024 then gained a synthetic `mkl:OtherMember`
     # of 107m beside its six plain business lines, and the split lost Insurance and Reinsurance.
-    def judged(cands: Sequence[_Candidate]) -> _Judged:
+    def judged(cands: Sequence[_Candidate], strictly: bool = False) -> _Judged:
         """How well these figures bear out the filing's total, and which of them make it up.
 
-        A LINE THAT IS THE WHOLE IS BORNE OUT BY NOTHING BESIDE IT. Packaging Corp states `Trade`,
-        1,979.5 m, its revenue, and what one segment sells to another, 4.8 m, came near enough to
-        stand beside it."""
+        `strictly`: only where they add up to it, and not where they merely all come near."""
         found = (
             of_the_company(cands, split_against(cands, total_for(cands, totals))) if cands else None
         )
         if found is None or not _split(found[1]):
             return (False, 0), frozenset()
         served = [c for c in cands if c.value and found[1].get(c.member_code) == 1]
-        if len(served) > 1 and any(abs(c.value - found[0]) <= TOLERANCE_FLOOR for c in served):
+        off = abs(_add_up(c.value for c in served) - found[0])
+        if strictly and off > _tolerance(found[0], ONE_KIND_EXACT):
             return (False, 0), frozenset()
         return _evidence(cands, found), frozenset(_split(found[1]))
 
@@ -1787,7 +1786,7 @@ _MOST_ROWS = 14
 def _marginals(
     unique: Sequence[_Candidate],
     yields: Callable[[str], bool] = lambda rest: False,
-    judged: Callable[[Sequence[_Candidate]], _Judged] = lambda cands: ((False, 0), frozenset()),
+    judged: Callable[..., _Judged] = lambda cands, strictly=False: ((False, 0), frozenset()),
 ) -> list[_Candidate]:
     """A cross-tab summed both ways, as flat candidates the partition search must still accept.
 
@@ -1863,13 +1862,19 @@ def _marginals(
                 c.within = reading.over, reading.whole
         return list(most.values())
 
-    def bears_out(key: Bucket, reading: _Reading) -> tuple[bool, int]:
+    def bears_out(key: Bucket, reading: _Reading, strictly: bool = False) -> tuple[bool, int]:
         # Only by a split our sums are in: ADM's two accounting categories, stated flatly, add up
-        # with whatever is summed beside them. A line of zero is in every split (Light & Wonder's
-        # consumer platforms).
+        # with whatever is summed beside them. AND ONE THAT DOES NOT ADD UP WITHOUT THEM: a line of
+        # zero is in every split (Light & Wonder's consumer platforms), and so is a next to nothing
+        # (a Korean clip maker's goods, 7 m won of 83,599 m; corp code 01144028).
         ours = summed(key, reading)
-        score, members = judged([*flat.get(key, []), *ours]) if ours else ((False, 0), frozenset())
-        return score if any(c.value and c.member_code in members for c in ours) else (False, 0)
+        if not ours:
+            return False, 0
+        lines = [*flat.get(key, []), *ours]
+        score, members = judged(lines, strictly)
+        whole = _add_up(c.value for c in lines if c.member_code in members)
+        part = _add_up(abs(c.value) for c in ours if c.member_code in members)
+        return score if part > _tolerance(whole, ONE_KIND_EXACT) else (False, 0)
 
     def best(key: Bucket) -> _Reading:
         grids = list(dict.fromkeys(over for _, over, _, _ in crossed[key]))
@@ -1902,10 +1907,12 @@ def _marginals(
                     near.add(readings[-1])
         scores = {reading: bears_out(key, reading) for reading in dict.fromkeys(readings)}
         if not any(exact for exact, _ in scores.values()):
-            # One row alone, where it bears out the total and not merely a part that comes near it.
+            # One row alone, where the lines add up with it. Among a grid's rows one easily fills a
+            # gap nearly: a Korean steel maker's lines (corp code 00172680) miss its revenue by 4%,
+            # and its sales to China are that.
             for member, over in dict.fromkeys((other, o) for _, o, other, _ in crossed[key]):
                 row = _Reading(over, frozenset({member}))
-                if (score := bears_out(key, row))[0]:
+                if (score := bears_out(key, row, strictly=True))[0]:
                     scores[row] = score
         # What the grid itself says of its rows goes before a mixture of them that comes near the
         # total: of Chemed's three kinds of care and their total, some mixture always does.
