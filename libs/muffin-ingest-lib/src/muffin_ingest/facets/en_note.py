@@ -1210,11 +1210,17 @@ def _read_as(
     changed: list[pt.Grid] = []
     years = {id(grid): year for grid, _, year in _dated(blocks, latest)}
     over: list[str] = []
+    # What stands over each printed table: its sections share their `groups`, and their titles push
+    # the table's own heading out of `over`.
+    headed: dict[int, list[str]] = {}
     for n, block in enumerate(blocks):
         if block == pt.ONE_LIST or (n and blocks[n - 1] == pt.ONE_LIST):
-            if folded:
-                after.append(DOWN_THE_ROWS if isinstance(block, str) else block)
-                if isinstance(block, pt.Grid) and _states(block, revenues):
+            if folded and isinstance(block, pt.Grid):
+                above = headed.get(id(block.groups), over)
+                if sn.kind_of_headings(above, vocabulary) == "skip":
+                    continue  # Swire's `Expenses by Nature`
+                after.extend([DOWN_THE_ROWS, block])
+                if _states(block, revenues):
                     # It reaches the company's revenue, and the lists of its own table only parts
                     # of it (Conch Venture's contracts with customers, without finance income).
                     out = [b for b in out if isinstance(b, str) or b.groups is not block.groups]
@@ -1223,6 +1229,7 @@ def _read_as(
             over = [*over[-5:], block]
             out.append(block)
             continue
+        headed.setdefault(id(block.groups), over)
         if not any(block.names) and scale is None:
             out.append(block)
             continue
@@ -1619,13 +1626,6 @@ def _names_businesses(grid: pt.Grid) -> bool:
     return 2 * sum(1 for line in lines if _A_BUSINESS.search(line)) > len(lines)
 
 
-#: A list of what the company spent: Swire's `Expenses by Nature` comes within a quarter of its
-#: revenue.
-_OF_COSTS = re.compile(
-    r"(?i)^\W*(?:note\s+)?(?:\d{1,2}[.)]?\s+)?(?:(?:operating|other|total)\s+)?(?:expenses?|costs?)\b"
-)
-
-
 def _headed(
     blocks: Sequence[pt.Block],
     heading: str,
@@ -1648,15 +1648,10 @@ def _headed(
             # `Timing of revenue recognition`, `At a point in time`.
             timed = bool(over) and _HOW.search(over[-1]) is not None
             named = [*under[-8:], *block.groups, block.stub]
-            of_costs = any(_OF_COSTS.match(text) for text in over[-4:])
-            if (
-                over[-1:] != [pt.ONE_LIST]
-                and not of_costs
-                and (
-                    timed
-                    or sn.kind_of_headings(named, vocabulary) is None
-                    or _printed_rows(pt.to_rows(block)) in unnamed
-                )
+            if over[-1:] != [pt.ONE_LIST] and (
+                timed
+                or sn.kind_of_headings(named, vocabulary) is None
+                or _printed_rows(pt.to_rows(block)) in unnamed
             ):
                 own = SEGMENT_NOTE if _names_businesses(block) else of_revenue
                 yield own if titled or timed else heading

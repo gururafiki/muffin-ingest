@@ -1251,6 +1251,28 @@ def test_a_split_no_reading_found_before(
     assert sorted(split(read(name), axis, "revenue", f"{year}-12-31").values()) == expected
 
 
+def test_a_list_of_a_table_stands_under_the_table_s_own_heading() -> None:
+    """Swire's `Expenses by Nature` is printed in sections (`Amortisation of`, `Auditors'
+    remuneration`), whose titles pushed the table's heading out of what was looked at, and its costs
+    were read as revenue by type."""
+    sections = ["Depreciation of", "Amortisation of", "Impairment of", "Lease rentals", "Audit"]
+    groups: list[str] = []
+
+    def rows(*names: str) -> pt.Grid:
+        body = [pt.Row(name, ["2", "2"]) for name in names]
+        return pt.Grid(["", ""], body, [2019, 2018], "", groups)
+
+    def folded(heading: str) -> list[pt.Block]:
+        page: list[pt.Block] = [heading, "The details", "as follows:", rows("Stocks", "Staff")]
+        for title in sections:
+            page += [title, rows("land", "plant")]
+        page += [pt.ONE_LIST, rows("Stocks", "Staff", *sections)]
+        return en_note._read_as(page, 2019, {14.0}, VOCABULARY.note, folded=True)[0]
+
+    assert en_note.DOWN_THE_ROWS not in folded("6. Expenses by Nature")
+    assert en_note.DOWN_THE_ROWS in folded("6. Revenue")
+
+
 def test_a_list_goes_on_under_its_subtotal() -> None:
     blocks = pt.by_section(conch_venture())
     lists = [[r.label for r in b.rows] for b in blocks if isinstance(b, pt.Grid)]
@@ -1919,12 +1941,12 @@ def test_a_sentence_set_wide_is_no_line_of_names() -> None:
 
 def test_a_list_of_expenses_is_given_no_heading_of_revenue() -> None:
     """Swire's `Expenses by Nature` (FY2019), 75,263 m of a revenue of 85,652 m, was read as what
-    its revenue is earned from."""
+    its revenue is earned from, under the heading of the page before it."""
     costs = grid([""], [("Cost of goods sold", ["36,285"]), ("Staff costs", ["17,656"])])
-    for text in ("6. Expenses by Nature", "Expenses included in cost of sales are as follows:"):
-        out = list(en_note._headed([text, costs], en_note.REVENUE_NOTE, VOCABULARY.note))
-        assert out == [text, costs]
-    said = "An analysis is as follows"
-    assert en_note.REVENUE_NOTE in list(
-        en_note._headed([said, costs], en_note.REVENUE_NOTE, VOCABULARY.note)
-    )
+    titles = ["6. Expenses by Nature", "Expenses included in cost of sales are as follows:"]
+    for title in (titles[0], "COSTS AND EXPENSES BY NATURE"):
+        over = [title, titles[1]]
+        page = [*over, costs]
+        assert list(en_note._headed(page, en_note.REVENUE_NOTE, VOCABULARY.note)) == page
+        assert sn.kind_of_headings([en_note.REVENUE_NOTE, *over], VOCABULARY.note) == "skip"
+    assert sn.kind_of_headings(["Revenue by nature"], VOCABULARY.note) == "product"
