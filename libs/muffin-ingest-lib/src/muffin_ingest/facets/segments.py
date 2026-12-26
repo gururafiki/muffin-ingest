@@ -31,7 +31,7 @@ import json
 import math
 import re
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -548,6 +548,10 @@ class _Candidate:
     #: Every dimension beyond the axis and parent, as `SegmentFact.qualifiers` spells them: what
     #: the fact is stored under when another fact of the same member takes its place in the split.
     rest: str = ""
+    #: A sum of ours over cells of ONE row or column of a grid: that row, as (axis, member).
+    within: tuple[str, str] | None = None
+    #: How many cells it adds up that may count one another.
+    cells: int = 1
 
 
 def _member_key(c: _Candidate, axis: str | None, member: str) -> str:
@@ -664,6 +668,8 @@ def segment_facts_from(
     # and the largest, which is the company's (total revenue is never less than revenue from
     # contracts). A column is measured against these (`_company_columns`).
     undimensioned: dict[str, float] = {}
+    #: Every total stated, whatever its qualifiers: no figure of a segment.
+    every_total: dict[str, list[float]] = {}
     stated_plainly: dict[str, tuple[float, int]] = {}
     whole: dict[str, float] = {}
     candidates: list[_Candidate] = []
@@ -790,6 +796,7 @@ def segment_facts_from(
             if held is None or priority > held[1]:
                 totals[k] = (f.value, priority)
             ck = f"{f.concept}|{k}"
+            every_total.setdefault(k, []).append(f.value)
             # THE COMPANY'S FIGURE IS THE ONE WITH NO DIMENSION, when the filing states one: Emerson
             # states its eliminations' total (-3 m) first and under the same concept.
             if not dims:
@@ -917,6 +924,23 @@ def segment_facts_from(
         found = of_the_company(cands, split_against(cands, total_for(cands, totals)))
         return found[0] if found is not None and _placed_figures(cands, found[1]) >= 2 else None
 
+    def own_row(cands: Sequence[_Candidate]) -> tuple[float, dict[str, int]] | None:
+        """The split of what the filing states for the row that adds up all these sums of ours,
+        where that is the company or nearly: National Fuel Gas's products come to 3,012 m for 2022,
+        the total of its segments, and its revenue of 2,186 m is after 826 m lost on hedges."""
+        c = cands[0]
+        plain = company_totals.get(
+            _key(c.metric_code, c.period_type, c.period_start, c.period_ending)
+        )
+        if plain is None or c.parent_member is not None or c.metric_code not in _ADDS_UP:
+            return None
+        for v in _figures_of_its_row(cands, stated_at):
+            if _NEARLY_THE_COMPANY * plain[0] < v < 2 * plain[0]:
+                found = split_against(cands, v)
+                if found is not None and _split(found[1]):
+                    return found
+        return None
+
     # EVERY FIGURE A FLAT MEMBER IS STATED AT, in document order: a cell adds up to its parent in
     # one of the parent's columns, and which of them takes part in the split says nothing about it.
     stated_at: dict[str, list[float]] = {}
@@ -959,6 +983,11 @@ def segment_facts_from(
         candidates = [*column, *rest_of]
         gone = {id(row) for row in replaced}
         kept = [row for row in kept if id(row) not in gone]
+    # The same for a grid: its cells go first, and the ones filed before them are kept under their
+    # qualifiers.
+    ahead = _company_grids(candidates, company_totals, every_total, yields)
+    moved = {id(c) for c in ahead}
+    candidates = [*ahead, *(c for c in candidates if id(c) not in moved)]
 
     # A filing can state one fact twice at different `decimals`; keep the first, or the member is
     # counted twice inside its own partition. A SECOND FACT THAT DIFFERS IN ITS QUALIFIERS is a
@@ -1004,7 +1033,22 @@ def segment_facts_from(
     # built after they are set aside, a parent stated only under a benchmark looks unstated and is
     # summed back in under that benchmark. Markel FY2024 then gained a synthetic `mkl:OtherMember`
     # of 107m beside its six plain business lines, and the split lost Insurance and Reinsurance.
-    marginals = _marginals(unique, yields)
+    def judged(cands: Sequence[_Candidate], strictly: bool = False) -> _Judged:
+        """How well these figures bear out the filing's total, and which of them make it up.
+
+        `strictly`: only where they add up to it, and not where they merely all come near."""
+        found = (
+            of_the_company(cands, split_against(cands, total_for(cands, totals))) if cands else None
+        )
+        if found is None or not _split(found[1]):
+            return (False, 0), frozenset()
+        served = [c for c in cands if c.value and found[1].get(c.member_code) == 1]
+        off = abs(_add_up(c.value for c in served) - found[0])
+        if strictly and off > _tolerance(found[0], ONE_KIND_EXACT):
+            return (False, 0), frozenset()
+        return _evidence(cands, found), frozenset(_split(found[1]))
+
+    marginals = _marginals(unique, yields, judged)
     synthetic = set(marginals)
     unique.extend(marginals)
 
@@ -1090,6 +1134,8 @@ def segment_facts_from(
             if cands[0].parent_member is not None:
                 first_total = _parent_figure(cands, first_total, stated_at)
             found = split_against(cands, first_total)
+            if found is None or not _evidence(cands, found)[0]:
+                found = own_row(cands) or found
             yielding = all(yields(c.rest) for c in cands)
             if found is not None:
                 target_by_bucket[bucket_key], by_itself[bucket_key] = found
@@ -1210,6 +1256,37 @@ def segment_facts_from(
                 ).append(c.value)
         non_positive = {k for k, values in revenue_sums.items() if not _add_up(values) > 0}
 
+        # A SUM OF OURS THAT EXCEEDS THE TOTAL IS NO SPLIT OF IT, whichever metric brought it in.
+        # Suzano's cost of sales adds up by pulp and paper, and the shared split carried in a
+        # revenue of 111,661 m for pulp, added up over regions that contain one another, against
+        # 50,116 m in all (served until 2026-12-26). One that falls short is a part of the company
+        # the filer chose to state (Dine Brands' franchises and restaurants, without its rents).
+        #
+        # UNLESS THE FILING STATES AS MUCH FOR THE ROW THE SUM WAS TAKEN OVER: then it counts each
+        # cell once, and exceeds the company's revenue by what the segments sell each other.
+        # Snap-on's three segments sold 4,237.3 m of products in 2017, which is the total of their
+        # own column, against a revenue of 4,000.3 m.
+        unproven: set[str] = set()
+        for key, cands in by_bucket.items():
+            of_all = target_by_bucket.get(key)
+            if cands[0].metric_code not in _ADDS_UP or of_all is None:
+                continue
+            of_ours = [c for c in cands if mapped(c) == 1]
+            # ONE CELL IS NO SUM: Southern Company states its two electric businesses inside its
+            # electricity revenue and nowhere else, and they exceed the revenue by what they sell
+            # each other.
+            sums = any(c.cells > 1 for c in of_ours)
+            ours = _add_up(c.value for c in of_ours)
+            if ours - of_all <= _tolerance(of_all):
+                continue
+            row_figures = _figures_of_its_row(of_ours, stated_at)
+            if sums and not any(ours - v <= _tolerance(v) for v in row_figures):
+                unproven.add(key)
+            for v in row_figures:
+                if abs(ours - v) <= _tolerance(v):
+                    target_by_bucket[key] = v
+                    break
+
         for c in group:
             inherited = mapped(c)
             bucket_key = _key(c.metric_code, c.period_type, c.period_start, c.period_ending)
@@ -1224,7 +1301,7 @@ def segment_facts_from(
             )
             # A MARGINAL THAT EARNS NO PARTITION IS DROPPED, NOT STORED AT 0: it is ours, and
             # unplaced it duplicates the cells it was summed from.
-            if c in synthetic and partition_id == 0:
+            if c in synthetic and (partition_id == 0 or bucket_key in unproven):
                 continue
             # Its own bucket's target, or nothing: a borrowed target is how 3,021 false
             # disagreements arose.
@@ -1286,6 +1363,16 @@ def _under_concept(c: _Candidate) -> str:
     return f"{c.rest};concept={c.concept}" if c.rest else f"concept={c.concept}"
 
 
+def _figures_of_its_row(
+    split: Sequence[_Candidate], stated_at: Mapping[str, Sequence[float]]
+) -> Sequence[float]:
+    """What the filing states, in each of its columns, for the one row these sums were taken over;
+    nothing where they are not all sums of ours over one and the same."""
+    rows = {c.within for c in split}
+    row = next(iter(rows)) if len(rows) == 1 else None
+    return stated_at.get(_member_key(split[0], *row), ()) if row else ()
+
+
 def _adds_up(cands: Sequence[_Candidate], split: dict[str, int], total: float | None) -> bool:
     """Whether the lines of the split a reader is shown state the total exactly."""
     lines = [c.value for c in cands if split.get(c.member_code) == 1]
@@ -1330,11 +1417,15 @@ def _parent_figure(
 def _evidence(cands: Sequence[_Candidate], found: tuple[float, dict[str, int]]) -> tuple[bool, int]:
     """How well a split bears out its total: whether it states it exactly, or with every figure
     there is, and then how many lines it places. A part that only comes near, half a percent off, is
-    easily an accident: among Santander's eighteen countries and business lines one always is."""
+    easily an accident: among Santander's eighteen countries and business lines one always is.
+
+    A LINE OF ZERO IS NO EVIDENCE. Beside Kelly's `Service`, its whole revenue, `Talent solutions`
+    summed to 0 over some rows and made a split of two that added up exactly, and its four
+    businesses, 0.02% over, were left out."""
     total, placement = found
-    served = [c.value for c in cands if placement.get(c.member_code) == 1]
+    served = [c.value for c in cands if c.value and placement.get(c.member_code) == 1]
     exact = len(served) >= 2 and (
-        len(served) == len(cands)
+        len(served) == sum(1 for c in cands if c.value)
         or abs(_add_up(served) - total) <= _tolerance(total, ONE_KIND_EXACT)
     )
     return exact, _placed_figures(cands, placement)
@@ -1499,6 +1590,64 @@ def _company_columns(
     return out
 
 
+#: How far a grid may stand from the total of its column: the corporate line no cell holds.
+_WITH_CORPORATE = 0.02
+
+
+def _company_grids(
+    candidates: Sequence[_Candidate],
+    totals: Mapping[str, tuple[float, int]],
+    every_total: Mapping[str, Sequence[float]],
+    yields: Callable[[str], bool],
+) -> list[_Candidate]:
+    """The cells of each grid that states the company, where the cells filed first exceed it.
+
+    HL files its two segments by country before their sales to each other (1,914,286 m won for
+    2024) and again after them, which adds up to its revenue, 1,587,354 m. The first in document
+    order took part, and neither its segments nor its countries were a split of the company.
+
+    Only where what comes first is more than the revenue and the filing states no such total: a
+    column stated gross, with its own total, is the filing's split (Snap-on, and Chevron, whose
+    corporate line is in the total and not in the grid)."""
+    grids: dict[tuple[str, str, str], list[_Candidate]] = {}
+    stated: dict[str, list[float]] = {key: list(values) for key, values in every_total.items()}
+    for c in candidates:
+        if c.metric_code not in _ADDS_UP:
+            continue
+        key = _key(c.metric_code, c.period_type, c.period_start, c.period_ending)
+        if c.parent_axis is None:
+            stated.setdefault(key, []).append(c.value)
+        elif not yields(c.rest):
+            grids.setdefault((c.axis, c.parent_axis, key), []).append(c)
+    out: list[_Candidate] = []
+    for (_, _, key), cells in grids.items():
+        held = totals.get(key)
+        if held is None or not held[0] > 0:
+            continue
+        total = held[0]
+        first: dict[tuple[str, str | None], _Candidate] = {}
+        columns: dict[tuple[str, str], dict[tuple[str, str | None], _Candidate]] = {}
+        for c in cells:
+            at = c.member_code, c.parent_member
+            first.setdefault(at, c)
+            columns.setdefault((c.concept, c.rest), {}).setdefault(at, c)
+        reached = _add_up(c.value for c in first.values())
+        if reached - total <= _tolerance(total) or any(
+            v - total > _tolerance(total) and abs(v - reached) <= _tolerance(v, _WITH_CORPORATE)
+            for v in stated.get(key, [])
+        ):
+            continue
+        sums = [
+            (abs(_add_up(c.value for c in column.values()) - total), column)
+            for column in columns.values()
+            if len(column) > 1
+        ]
+        off, nearest = min(sums, key=lambda found: found[0], default=(math.inf, {}))
+        if off <= _tolerance(total):
+            out.extend(nearest.values())
+    return out
+
+
 def qualifiers_of(dims: Iterable[tuple[str, str]]) -> str:
     """`SegmentFact.qualifiers`: sorted `axis=member` pairs joined by `;`. XBRL promises no
     dimension order, so the same figure must always spell its qualifiers the same way."""
@@ -1570,8 +1719,74 @@ def _one_kind(
     return placement
 
 
+#: How well some figures bear out their total (`_evidence`), and which of them make it up.
+_Judged = tuple[tuple[bool, int], frozenset[str]]
+
+
+@dataclass(frozen=True)
+class _Reading:
+    """One way to sum a grid to an axis: over which other axis, and over which of its members."""
+
+    over: str | None = None
+    members: frozenset[str] | None = None
+    #: Each line from the one grid that states most of it, never two grids' statements added up.
+    largest: bool = False
+    #: Over the rows left when every row that adds up others is set aside (`_total_rows`).
+    leaves: bool = False
+    #: The row that adds up all of those.
+    whole: str | None = None
+
+    def takes(self, over: str, member: str) -> bool:
+        return self.over in (None, over) and (self.members is None or member in self.members)
+
+
+#: Every line as the grid that states most of it does, and every cell there is.
+_EACH_ONCE, _EVERYTHING = _Reading(largest=True), _Reading()
+
+
+def _total_rows(grid: Mapping[str, Mapping[str, float]]) -> set[str]:
+    """The rows of a grid that add up others of its rows, line by line.
+
+    National Fuel Gas states each product for four segments, for `total reportable segments`, for
+    the rest and for the company; Chemed its hospices for three kinds of care and for `care services
+    total`.
+
+    BEYOND CHANCE: some mixture of a dozen rows comes to almost any figure of three digits, so the
+    digits that agree have to outnumber the mixtures there are, sixteen to one."""
+    sums = {row: _add_up(cells.values()) for row, cells in grid.items() if any(cells.values())}
+    unit = _rounded_to([(row, v) for row, cells in grid.items() for v in cells.values()], 0.0)
+    lines = {line for cells in grid.values() for line in cells}
+    totals: set[str] = set()
+    for row in sorted(sums, key=lambda r: -abs(sums[r])):
+        others = [(o, v) for o, v in sums.items() if o != row and o not in totals]
+        slack = max(TOLERANCE_FLOOR, unit * len(others) / 2)
+        if not others or not sums[row]:
+            continue
+        found: list[int] | None = list(range(len(others)))
+        if len(others) <= _MOST_ROWS:
+            found = _max_subset_summing_to(others, sums[row], slack / abs(sums[row]))
+        parts = [others[i][0] for i in found or ()]
+        digits = sum(math.log2(abs(v) / unit) for v in grid[row].values() if v)
+        if (
+            parts
+            and digits - len(others) >= 4
+            and all(
+                abs(_add_up(grid[p].get(m, 0.0) for p in parts) - grid[row].get(m, 0.0)) <= slack
+                for m in lines
+            )
+        ):
+            totals.add(row)
+    return totals
+
+
+#: Rows of a grid whose every mixture is tried: past it, only all of them together.
+_MOST_ROWS = 14
+
+
 def _marginals(
-    unique: Sequence[_Candidate], yields: Callable[[str], bool] = lambda rest: False
+    unique: Sequence[_Candidate],
+    yields: Callable[[str], bool] = lambda rest: False,
+    judged: Callable[..., _Judged] = lambda cands, strictly=False: ((False, 0), frozenset()),
 ) -> list[_Candidate]:
     """A cross-tab summed both ways, as flat candidates the partition search must still accept.
 
@@ -1587,40 +1802,198 @@ def _marginals(
     is dropped by the caller. The QUALIFIER is kept: Chevron tags its grid with
     `ConsolidationItemsAxis = OperatingSegmentsMember`, whose total (231,370m) differs from the bare
     one (184,432m).
+
+    WHICH CELLS TO SUM IS THE FILING'S TO SAY, by what adds up to its total. A grid can hold its own
+    totals as rows: Suzano states pulp and paper for `total net sales`, for `abroad` and for each
+    region abroad, and pulp summed over every row was 111,661 m of a revenue of 50,116 m. And a
+    filing can cross one axis with two others, National Fuel Gas its products with its segments and
+    with its customers, so that every sum counted each product more than once. So each grid is
+    summed whole, over the rows that make up the total, and (where none of that is the total) row by
+    row, and the sum that bears out the total best is taken. Where none does, each line is what one
+    grid states of it.
     """
     # A CELL SUMS ONLY WITH CELLS OF ITS OWN KIND: plain with plain, yielding (a concentration
     # note's) with yielding. PTC states Emflaza's US revenue plainly inside `country:US` and its
     # concentration countries beside it; summed together, the US total no longer equalled the plain
     # cell it was built to place (the gate, 2026-12-21).
-    flat_seen = {
-        f"{c.axis}|{c.member_code}|{c.metric_code}|{c.period_type}|{c.period_ending}|"
-        f"{yields(c.rest)}"
-        for c in unique
-        if c.parent_member is None
-    }
-    rolled: dict[str, _Candidate] = {}
+    Bucket = tuple[str, str, str, str, bool]
 
-    def roll(c: _Candidate, axis: str, member_code: str) -> None:
-        flat_key = (
-            f"{axis}|{member_code}|{c.metric_code}|{c.period_type}|{c.period_ending}|"
-            f"{yields(c.rest)}"
-        )
-        if flat_key in flat_seen:
-            return
-        existing = rolled.get(flat_key)
-        if existing is not None:
-            existing.value += c.value
-            return
-        rolled[flat_key] = replace(
-            c, axis=axis, member_code=member_code, parent_axis=None, parent_member=None
-        )
+    def bucket(c: _Candidate, axis: str) -> Bucket:
+        return axis, c.metric_code, c.period_type, c.period_ending, yields(c.rest)
 
+    flat: dict[Bucket, list[_Candidate]] = {}
+    # What each axis is stated by: (the member, the other axis, its member, the cell).
+    crossed: dict[Bucket, list[tuple[str, str, str, _Candidate]]] = {}
     for c in unique:
-        if c.parent_member is None or c.parent_axis is None:
-            continue
-        roll(c, c.axis, c.member_code)
-        roll(c, c.parent_axis, c.parent_member)
-    return list(rolled.values())
+        if c.parent_member is None:
+            flat.setdefault(bucket(c, c.axis), []).append(c)
+        elif c.parent_axis is not None:
+            cell, parent = (c.axis, c.member_code), (c.parent_axis, c.parent_member)
+            for (axis, member), (over, other) in ((cell, parent), (parent, cell)):
+                crossed.setdefault(bucket(c, axis), []).append((member, over, other, c))
+
+    def summed(key: Bucket, reading: _Reading, *, by_other: bool = False) -> list[_Candidate]:
+        """The members of an axis by one reading, or the other axis's by the same cells."""
+        stated = {f.member_code for f in flat.get(key, [])} if not by_other else set()
+        out: dict[tuple[str, str | None], _Candidate] = {}
+        cells: dict[tuple[str, str | None], list[float]] = {}
+        rows: set[tuple[str, str]] = set()
+        for member, over, other, c in crossed[key]:
+            name, axis = (other, over) if by_other else (member, key[0])
+            if name in stated or not reading.takes(over, other):
+                continue
+            rows.add((over, other))
+            line = name, over if reading.largest else None
+            cells.setdefault(line, []).append(c.value)
+            if line not in out:
+                out[line] = replace(
+                    c, axis=axis, member_code=name, parent_axis=None, parent_member=None
+                )
+        for line, values in cells.items():
+            out[line].value = _add_up(values)
+            out[line].cells = 1 if reading.leaves else sum(1 for v in values if v)
+        most: dict[str, _Candidate] = {}
+        for (name, _), c in out.items():
+            if name not in most or abs(c.value) > abs(most[name].value):
+                most[name] = c
+        for c in most.values():
+            c.within = next(iter(rows)) if len(rows) == 1 else None
+            if reading.over and reading.whole:
+                c.within = reading.over, reading.whole
+        return list(most.values())
+
+    def bears_out(key: Bucket, reading: _Reading, strictly: bool = False) -> tuple[bool, int]:
+        # Only by a split our sums are in: ADM's two accounting categories, stated flatly, add up
+        # with whatever is summed beside them. AND ONE THAT DOES NOT ADD UP WITHOUT THEM: a line of
+        # zero is in every split (Light & Wonder's consumer platforms), and so is a next to nothing
+        # (a Korean clip maker's goods, 7 m won of 83,599 m; corp code 01144028).
+        ours = summed(key, reading)
+        if not ours:
+            return False, 0
+        lines = [*flat.get(key, []), *ours]
+        score, members = judged(lines, strictly)
+        whole = _add_up(c.value for c in lines if c.member_code in members)
+        part = _add_up(abs(c.value) for c in ours if c.member_code in members)
+        return score if part > _tolerance(whole, ONE_KIND_EXACT) else (False, 0)
+
+    def best(key: Bucket) -> _Reading:
+        grids = list(dict.fromkeys(over for _, over, _, _ in crossed[key]))
+        readings = [_EACH_ONCE]
+        near: set[_Reading] = set()
+        if len(grids) > 1:
+            readings += [_EVERYTHING, *(_Reading(over) for over in grids)]
+        for over in grids:
+            grid: dict[str, dict[str, float]] = {}
+            for member, axis, other, c in crossed[key]:
+                if axis == over:
+                    grid.setdefault(other, {})[member] = c.value
+            if totals := _total_rows(grid):
+                rows_left = frozenset(grid) - totals
+                sums = {row: _add_up(cells.values()) for row, cells in grid.items()}
+                left = _add_up(sums[row] for row in rows_left)
+                whole = min(totals, key=lambda row: abs(sums[row] - left))
+                readings.append(
+                    _Reading(
+                        over,
+                        rows_left,
+                        leaves=True,
+                        whole=whole if abs(sums[whole] - left) <= _tolerance(left, 1e-4) else None,
+                    )
+                )
+            (exactly, _), rows = judged(summed(key, _Reading(over), by_other=True))
+            if rows:
+                readings.append(_Reading(over, rows))
+                if not exactly:
+                    near.add(readings[-1])
+        scores = {reading: bears_out(key, reading) for reading in dict.fromkeys(readings)}
+        if not any(exact for exact, _ in scores.values()):
+            # One row alone, where the lines add up with it. Among a grid's rows one easily fills a
+            # gap nearly: a Korean steel maker's lines (corp code 00172680) miss its revenue by 4%,
+            # and its sales to China are that.
+            for member, over in dict.fromkeys((other, o) for _, o, other, _ in crossed[key]):
+                row = _Reading(over, frozenset({member}))
+                if (score := bears_out(key, row, strictly=True))[0]:
+                    scores[row] = score
+        # What the grid itself says of its rows goes before a mixture of them that comes near the
+        # total: of Chemed's three kinds of care and their total, some mixture always does.
+        return max(scores, key=lambda r: (scores[r][0] and r not in near, r.leaves, scores[r][1]))
+
+    def mixed_by_chance(key: Bucket, ours: Sequence[_Candidate], reading: _Reading) -> bool:
+        """Whether some of our sums stand in for a line the filing states without being its parts,
+        where its own lines are the whole split. Teva FY2025 states products, distribution, licences
+        and other, 17,257 m, its revenue; and Ajovy, respiratory and Copaxone in Europe happen to
+        come to its licences, 678 m. Or they come to something else: SSR Mining states 282 m for
+        Puna, and Puna's concentrates, 270 m, made the four mines another total, its contracts.
+
+        WHAT THE SAME ROW STATES AND IS LEFT OUT SAYS SO, where it is more than the line replaced:
+        Teva's generics in Europe, 4,044 m. H&R Block's nine services stand in for `Service`, and
+        what is left out of their row is less than it; Trinity's three kinds of leasing for
+        `Railcar leasing and services`, and its railcars are in another row.
+
+        NOT WHERE THE SUMS REACH MORE than its own lines do: UPS states its two package segments and
+        what they come to, and its supply chain only in parts.
+
+        AND SUMS THAT ONLY COME NEAR NEVER REPLACE LINES THAT ADD UP. Hasbro FY2023 states four
+        groups of brands, 5,003.3 m, its revenue, and a line of 0.5 m beside them; two of the four
+        with its digital games, films and toys by segment came to 4,989 m, and were served. ACI
+        FY2023 states two whole splits, by product and by kind of fee, and lines of both were. Nor
+        do they join lines that do not add up, with others of their rows left out: Buenaventura's
+        mines come to 99% of its FY2024 revenue, four of the six with the US and Europe to 99.9%,
+        and its sales in Peru, 800 m, were in no split."""
+        own = [c for c in flat.get(key, []) if c.value]
+        if not own:
+            return False
+        (complete, _), members = judged(own)
+        (exactly, _), mixture = judged([*flat[key], *ours])
+        rows: dict[str, set[tuple[str, str]]] = {}
+        for member, over, other, c in crossed[key]:
+            if c.value and reading.takes(over, other):
+                rows.setdefault(member, set()).add((over, other))
+        used: set[tuple[str, str]] = set()
+        used = used.union(
+            *(rows.get(c.member_code, used) for c in ours if c.member_code in mixture)
+        )
+        left_out = [
+            c.value
+            for c in ours
+            if c.member_code not in mixture and not used.isdisjoint(rows.get(c.member_code, ()))
+        ]
+        mixed = [(c.member_code, c.value) for c in (*own, *ours) if c.member_code in mixture]
+        if not complete:
+            joined = _add_up(v for _, v in mixed)
+            return (
+                not exactly
+                and any(c.member_code in mixture for c in own)
+                and any(value > _tolerance(joined) for value in left_out)
+            )
+        whole = _add_up(c.value for c in own if c.member_code in members)
+        replaced = _add_up(c.value for c in own if c.member_code in members - mixture)
+        stand_in = _add_up(c.value for c in ours if c.member_code in mixture)
+        if stand_in - replaced > _tolerance(whole):
+            return False
+        rounding = len(mixed) / 2 * _rounded_to(mixed, whole)
+        off = abs(_add_up(v for _, v in mixed) - whole)
+        if members & mixture and off > max(rounding, _tolerance(whole, ONE_KIND_EXACT)):
+            return True
+        return replaced - stand_in > _tolerance(whole) or any(
+            replaced + _tolerance(whole) < value < whole - _tolerance(whole) for value in left_out
+        )
+
+    chosen: dict[Bucket, _Reading] = {}
+    for key in crossed:
+        chosen[key] = best(key)
+    out: list[_Candidate] = []
+    for key, reading in chosen.items():
+        # A METRIC WITH NO TOTAL OF ITS OWN IS SUMMED AS THE REVENUE BESIDE IT IS, where its cells
+        # stand in the same rows.
+        if reading == _EACH_ONCE and key[1] not in _ADDS_UP:
+            beside = chosen.get((key[0], "revenue", *key[2:]), _EACH_ONCE)
+            if bears_out(key, reading) == (False, 0) and summed(key, beside):
+                reading = beside
+        ours = summed(key, reading)
+        if not mixed_by_chance(key, ours, reading):
+            out.extend(ours)
+    return out
 
 
 def _target(
@@ -2262,16 +2635,21 @@ def places_a_split(facts: Sequence[SegmentFact]) -> bool:
 #: sibling extension fills holes only, so this must stay empty; if it is not, the stock page shows
 #: two splits for one year. Measured 2026-11-26: 0 periods, 6.9 s over 2.28 M rows, which is why
 #: the check runs with the daily classification and not with every SEC wave.
+#: THE SMALLEST AND THE LARGEST SOURCE, NOT A COUNT OF DISTINCT ONES, which sorts every row, and in
+#: a CTE of its own, or the order wanted outside turns it into 1.3 M index lookups. The count passed
+#: the worker's two minutes at 5.4 M rows (2026-12-26).
 TWO_REGULATORS = """
+with two as materialized (
+  select g.security_id, g.period_type, g.period_ending,
+         min(g.source_code) || '+' || max(g.source_code) sources
+    from market.security_segment g
+   where g.metric_code = 'revenue' and g.partition_id > 0 and g.parent_member is null
+   group by 1, 2, 3
+  having min(g.source_code) <> max(g.source_code))
 select count(*), count(distinct security_id),
        (array_agg(security_id::text || ' ' || period_type || ' ' || period_ending || ' '
                   || sources order by period_ending desc))[1:10]
-  from (select g.security_id, g.period_type, g.period_ending,
-               string_agg(distinct g.source_code, '+' order by g.source_code) sources
-          from market.security_segment g
-         where g.metric_code = 'revenue' and g.partition_id > 0 and g.parent_member is null
-         group by 1, 2, 3
-        having count(distinct g.source_code) > 1) x
+  from two
 """
 
 
