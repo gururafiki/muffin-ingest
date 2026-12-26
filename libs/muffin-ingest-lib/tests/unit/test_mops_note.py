@@ -680,8 +680,9 @@ def test_only_the_same_figure_of_the_same_year_names_a_metric() -> None:
 
 
 def test_a_page_number_and_dashes_beside_a_column_are_no_columns() -> None:
-    # Darfon FY2024: the `69` of `〜69〜` at the page's foot stands under its first segment's dashes,
-    # and `智能產品` was cut after `智能產`. U-Ming's dashes end a point left of its shorter figures.
+    # Darfon FY2024: the `69` of `〜69〜` at the page's foot stands under its first segment's
+    # dashes, and `智能產品` was cut after `智能產`. U-Ming's dashes end a point left of its
+    # shorter figures.
     table = _page(
         [("智能產品", 274), ("租賃部門", 381), ("合計", 501)],
         [("外部收入", 110), ("15,311,853", 274), ("7,962", 391), ("15,319,815", 480)],
