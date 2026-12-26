@@ -32,10 +32,12 @@ from __future__ import annotations
 import ctypes
 import re
 import unicodedata
-from collections.abc import Callable, Sequence
+from collections import Counter
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
+from muffin_ingest.facets import cn_script
 from muffin_ingest.facets.segment_note import NoteTable, NoteVocabulary
 from muffin_ingest.facets.segments import SegmentFact, assign_partitions
 
@@ -434,9 +436,10 @@ def _header_axis(
 
 
 #: How far the page scan goes. The mandated table is in 管理层讨论与分析; measured on page 13, 23
-#: and (Canadian Solar's 327-page report) 68. A bound is still right: its cost falls on every report
-#: with no table.
-SCAN_PAGES = 90
+#: and (Canadian Solar's 327-page report) 68; and on pages 95 and 96 of 迈瑞医疗's and 联影医疗's, set
+#: like a Hong Kong report (FY2025). A bound is still right: its cost falls on every report with no
+#: table.
+SCAN_PAGES = 120
 
 _CJK = re.compile(r"[㐀-鿿豈-﫿]")
 #: The year before `年度报告`, which older covers letter-space (`2010 年 年 度 报 告`, `2010年 度 报
@@ -1853,6 +1856,66 @@ def reporting_period_from(text: str) -> str | None:
     return None
 
 
+#: A year as a page states it, in text whose spaces are taken out: `2 0 1 0年 度 报 告` (002088),
+#: `二零一四年年度報告` (交通銀行), `2025年年报` (601598). `2024年半年度报告` is no annual title.
+_CN_NUMERALS = "〇○零一二三四五六七八九"
+_TITLE_YEAR = re.compile(rf"(\d{{4,}}|[{_CN_NUMERALS}]{{4}})年年?度?[报報]")
+_YEAR_END = re.compile(
+    rf"(\d{{4,}}|[{_CN_NUMERALS}]{{4}})年(?:12|十二)月(?:31|三十一)日"
+)
+#: Pages read to tell which script a report is set in (`cn_script`).
+_SCRIPT_PAGES = 10
+#: Pages read for the year where the title does not settle it, and how many open pages may state
+#: no title before they are.
+_YEAR_PAGES = 60
+_TITLE_PAGES = 5
+
+
+def _last_year_of(run: str, before: int) -> int | None:
+    """The last plausible four digits of a run (`fiscal_year_end_from`) that come before a year."""
+    digits = "".join(_CN_DIGIT.get(c, c) for c in run)
+    for start in range(len(digits) - 4, -1, -1):
+        if 1990 <= (year := int(digits[start : start + 4])) < before:
+            return year
+    return None
+
+
+def fiscal_year_end_of(pages: Iterable[str], published: str, stated: str | None) -> str | None:
+    """The year a report covers, from its pages and the day it was published. `stated` is what its
+    title gave (`fiscal_year_end_from`), and stands wherever it is the year before publication.
+
+    A TITLE CAN NAME ANOTHER YEAR, AND THEN EVERY FIGURE IS FILED UNDER IT. 云南铝业 (000807) left
+    `2021 年年度报告全文` in the header of its FY2025 cover, and 三钢闽光 (002110) `2021年` on
+    FY2022's; a bank whose cover is an image is read from the first page that mentions last year's
+    report. Of 38,668 reports read, 643 held nothing newer than two years before their publication
+    (measured 2026-12-26), and some of those are real: a report corrected years later
+    (山河智能's FY2020 to FY2022, published 2024-10-31).
+
+    So the pages decide: the title a running header repeats on half of them, or else the latest
+    year end they state about as often as any other. A report states its own year end and the one
+    before it throughout, and a date in a contract once or twice. No year as late as the
+    publication's own can be the report's."""
+    year = int(published[:4])
+    if stated is not None and int(stated[:4]) == year - 1:
+        return stated
+    titles: Counter[int] = Counter()
+    ends: Counter[int] = Counter()
+    read = 0
+    for page in pages:
+        read += 1
+        text = re.sub(r"\s", "", page)
+        for pattern, found in ((_TITLE_YEAR, titles), (_YEAR_END, ends)):
+            found.update({y for m in pattern.finditer(text) if (y := _last_year_of(m[1], year))})
+    if titles:
+        repeated, on = max(titles.items(), key=lambda t: (t[1], t[0]))
+        if on * 2 >= read:
+            return f"{repeated}-12-31"
+    if ends:
+        often = max(ends.values())
+        return f"{max(y for y, on in ends.items() if on * 3 >= often)}-12-31"
+    return stated
+
+
 #: How close a split must come to its total. The tables are stated to the fen, and a 万元 table to
 #: 0.01 万元 a cell (100 yuan), so rounding is at most a few thousand yuan; SEC's 0.5% let five of
 #: 1225177612's six products, 18,395.9 m, pass for its stated 18,386.3 m. 0.01% refuses that and
@@ -2147,6 +2210,11 @@ def join_pages(
     )
 
 
+#: What a page holding a revenue table read by its columns says (`_by_columns`).
+_REVENUE_TABLE = re.compile(r"收入.{0,60}(成本|支出|比重|占)|金额.{0,30}占")
+_HOW_IT_SPLITS = re.compile(r"[分按].{0,8}(行业|产品|地区|区域|业务|板块)")
+
+
 def _older_heading_on(items: Sequence[TextItem]) -> bool:
     """Whether a page sets an older form's heading (`_OLDER_HEADING`) as a line of its own."""
     buckets: dict[int, list[TextItem]] = {}
@@ -2176,9 +2244,11 @@ def segment_facts_from_pdf(
     scan_pages: int = SCAN_PAGES,
     items_of: Callable[[object, int], list[TextItem]] | None = None,
     note: NoteVocabulary | None = None,
+    published: str | None = None,
 ) -> CnParseResult:
-    """Read one annual report: the period from the first page stating it, the tables from the first
-    page carrying the industry heading, read with the page after it (`join_pages`).
+    """Read one annual report: the period from the first page stating it, held against the day the
+    report was `published` (`fiscal_year_end_of`), the tables from the first page carrying the
+    industry heading, read with the page after it (`join_pages`).
 
     A report carrying no mandated heading is read from its `营业收入构成` table (`COMPOSITION`):
     Shenzhen's form, and the only split most Shenzhen reports state. Never both: the mandated
@@ -2209,12 +2279,23 @@ def segment_facts_from_pdf(
 
     def read_items(document: object, index: int) -> list[TextItem]:
         if index not in itemised:
-            itemised[index] = itemise(document, index)
+            found = itemise(document, index)
+            if traditional:
+                found = [replace(i, s=cn_script.simplified(i.s)) for i in found]
+            itemised[index] = found
         return list(itemised[index])
 
     document = pdfium.PdfDocument(body)
+    traditional = cn_script.is_traditional(
+        document[i].get_textpage().get_text_range()
+        for i in range(min(_SCRIPT_PAGES, len(document)))
+    )
     try:
-        found = _tables(document, scan_pages, read_items)
+        found = _tables(document, scan_pages, read_items, published)
+        if found.period_ending is not None and not any(f.partition_id for f in found.facts):
+            columned = _by_columns(document, scan_pages, read_items, found.period_ending)
+            if columned is not None:
+                found = columned
         # A SECURITIES FIRM'S BUSINESS TABLE IS READ BESIDE ITS NOTE, never instead of it: the
         # note states each segment's operating profit and eliminations, which the business table
         # does not, and reports whose note was read before read as before, with the business lines
@@ -2230,7 +2311,8 @@ def segment_facts_from_pdf(
             return found
         from muffin_ingest.facets import cn_note
 
-        read = cn_note.read_document(document, found.period_ending, note, read_items)
+        turned = cn_script.simplified if traditional else str
+        read = cn_note.read_document(document, found.period_ending, note, read_items, turned)
         if not read.facts:
             return found
         return CnParseResult(
@@ -2238,6 +2320,60 @@ def segment_facts_from_pdf(
         )
     finally:
         document.close()
+
+
+def _by_columns(
+    document: Any,
+    scan_pages: int,
+    read_items: Callable[[object, int], list[TextItem]],
+    period: str,
+) -> CnParseResult | None:
+    """The page whose tables, read by their columns (`cn_columns`), split the revenue best. Tried
+    where no form placed anything, and only for tables that add up."""
+    from muffin_ingest.facets import cn_columns
+
+    best: tuple[tuple[int, int], CnParseResult] | None = None
+    above = 0  # the unit the page before stated last: an older one is another table's
+    for index in range(min(scan_pages, len(document))):
+        items = read_items(document, index)
+        stated = unit_stated_last(items, 0)
+        text = re.sub(r"\s", "", "".join(i.s for i in items))
+        if _REVENUE_TABLE.search(text) and _HOW_IT_SPLITS.search(text):
+            rules = page_rules(document, index)
+            if index + 1 < len(document):
+                items, rules = join_pages(
+                    items, rules, read_items(document, index + 1), page_rules(document, index + 1)
+                )
+            for half in _halves(items):
+                facts: list[SegmentFact] = []
+                for rows in cn_columns.tables_of(half, rules, above or None, int(period[:4])):
+                    done = {f.axis for f in facts if f.partition_id}
+                    more = [f for f in facts_from_rows(rows, period) if f.axis not in done]
+                    better = {f.axis for f in more if f.partition_id}
+                    facts = [f for f in facts if f.axis not in better]
+                    facts += [f for f in more if f.axis not in {g.axis for g in facts}]
+                split = Counter(
+                    f.axis for f in facts if f.partition_id and f.metric_code == "revenue"
+                )
+                if not split or any(abs(f.value) > _MOST_REVENUE for f in facts):
+                    continue
+                # The page that splits the revenue most ways, then into most parts.
+                found = (sum(n > 1 for n in split.values()), sum(split.values()))
+                if best is None or found > best[0]:
+                    best = found, CnParseResult(facts, index + 1, period, form="columns")
+        above = stated
+    return best[1] if best else None
+
+
+def _halves(items: Sequence[TextItem]) -> list[list[TextItem]]:
+    """A page's items, or each half's where two pages are set side by side (国货航 FY2025, 上海家化
+    FY2017): wider than an A4 page is tall, with nothing across its middle."""
+    if not items or max(_end(i) for i in items) < 860:
+        return [list(items)]
+    middle = 595.0
+    if any(i.x < middle - 4 and _end(i) > middle + 4 for i in items):
+        return [list(items)]
+    return [[i for i in items if i.x < middle], [i for i in items if i.x >= middle]]
 
 
 def _splits_the_business(facts: Sequence[SegmentFact]) -> bool:
@@ -2249,7 +2385,10 @@ def _splits_the_business(facts: Sequence[SegmentFact]) -> bool:
 
 
 def _tables(
-    document: Any, scan_pages: int, read_items: Callable[[object, int], list[TextItem]]
+    document: Any,
+    scan_pages: int,
+    read_items: Callable[[object, int], list[TextItem]],
+    published: str | None = None,
 ) -> CnParseResult:
     """The mandated, composition and older-form tables: the reader without the note stage."""
 
@@ -2318,6 +2457,18 @@ def _tables(
             carried = unit_stated_last(items, carried)
         return []
 
+    def covered(index: int) -> str | None:
+        """The period as page `index` states it, or as the whole report does."""
+        text = "".join(i.s for i in read_items(document, index))
+        stated = fiscal_year_end_from(text) or reporting_period_from(text)
+        if published is None or (stated is None and index < _TITLE_PAGES):
+            return stated
+        pages = (
+            document[i].get_textpage().get_text_range()
+            for i in range(min(_YEAR_PAGES, len(document)))
+        )
+        return fiscal_year_end_of(pages, published, stated)
+
     period: str | None = None
     carried = 1  # the unit the previous page stated last
     #: Pages carrying the composition heading's words, with the unit in force above each.
@@ -2326,7 +2477,7 @@ def _tables(
         items = read_items(document, index)
         text = "".join(i.s for i in items)
         if period is None:
-            period = fiscal_year_end_from(text) or reporting_period_from(text)
+            period = covered(index)
         if not any(h in text for h in _OPENING_HEADINGS):
             if _COMPOSITION_WORDS.search(text) and _composition_heading_on(items):
                 candidates.append((index, carried))

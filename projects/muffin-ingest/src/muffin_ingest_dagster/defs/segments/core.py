@@ -447,7 +447,8 @@ def cninfo_segment(
             CNINFO_FILINGS, key, {"accession": filing.accession}
         )
         body = cn.report_body(documents, held)
-        return None if body is None else cn_child.read(body, note=note)
+        published = filing.filing_date.isoformat() if filing.filing_date else None
+        return None if body is None else cn_child.read(body, note=note, published=published)
 
     for key in keys:
         filer = found.get(key)
