@@ -109,8 +109,6 @@ CACHE_LOCATIONS: dict[str, str] = {
     "bis": "stats.bis.org",
     # Alpha Vantage's earnings calendar, which replaced nasdaq's on 2026-12-22 (not cached).
     "alphavantage": "www.alphavantage.co",
-    "tiingo": "api.tiingo.com",
-    "openbb": "openbb-api",
 }
 
 
