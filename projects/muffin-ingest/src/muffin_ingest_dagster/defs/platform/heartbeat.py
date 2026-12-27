@@ -6,6 +6,7 @@ from datetime import timedelta
 import dagster as dg
 from dagster import AssetExecutionContext
 
+from muffin_ingest_dagster.lib.priority import SHORT_LANE
 from muffin_ingest_dagster.lib.resources import Postgres
 from muffin_ingest_dagster.lib.runtime import SHORT_RUN
 
@@ -54,11 +55,15 @@ def heartbeat(context: AssetExecutionContext, postgres: Postgres) -> "dg.Materia
 # It is also the liveness signal the old system never had. `refresh_log` holds one row per resource
 # and overwrites it, so a resource dying on every firing kept a fresh `started_at` and read as
 # just-started; `security-cn-segments` was dead for two days behind exactly that.
+#
+# FIRST IN THE QUEUE TOO. Taking no pool stopped being enough on 2026-12-25, when pools came to be
+# held per step: a run then starts before its slot is free, so at night price runs fill all four
+# run slots, and the 00:07 beat of 2026-12-27 stood behind the other eighty, 40 minutes and on.
 heartbeat_schedule = dg.ScheduleDefinition(
     name="heartbeat",
     target=[heartbeat],
     cron_schedule="7 * * * *",
     execution_timezone="UTC",
     default_status=dg.DefaultScheduleStatus.RUNNING,
-    tags=SHORT_RUN,
+    tags={**SHORT_RUN, **SHORT_LANE},
 )
