@@ -11,6 +11,7 @@ import csv
 import io
 import json
 import re
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 #: An ISIN is twelve characters. Anything else is a truncated or column-shifted row, and a bad key
@@ -120,3 +121,41 @@ def nse_equities(body: bytes) -> list[dict[str, Any]]:
             "statement that India has no listed companies"
         )
     return out
+
+
+#: An Indian ISIN: `INE`, the issuer's four characters and the kind of security (`01` equity
+#: shares), then a serial and a check digit. A split gives the same shares a new serial.
+_INDIAN_ISIN = re.compile(r"^INE[A-Z0-9]{4}\d\d")
+
+
+def renewed_isins(listed: Mapping[str, str], held: Iterable[str]) -> dict[str, str]:
+    """Held ISIN -> NSE symbol, for shares NSE lists under a later serial than the one we hold.
+
+    A split or a consolidation retires an ISIN, and N-PORT and OpenFIGI go on naming the old one:
+    TD Power Systems is held as `INE419M01027` and listed as `INE419M01035` (2026-12-27), so the
+    exact join found nothing. The nine characters before the serial are the company and the kind of
+    share, so they name the same shares. Two symbols under one start are no answer, and an ISIN the
+    list has is not looked for here.
+    """
+    symbols: dict[str, set[str]] = {}
+    for isin, symbol in listed.items():
+        if start := _INDIAN_ISIN.match(isin):
+            symbols.setdefault(start[0], set()).add(symbol)
+    out: dict[str, str] = {}
+    for isin in held:
+        start = _INDIAN_ISIN.match(isin)
+        if isin in listed or start is None:
+            continue
+        found = symbols.get(start[0], set())
+        if len(found) == 1:
+            out[isin] = min(found)
+    return out
+
+
+#: The ISINs of Indian equities, the exact list's or not.
+INDIAN_ISINS = """
+select i.value
+  from market.security s
+  join market.security_identifier i on i.security_id = s.security_id and i.kind_code = 'isin'
+ where s.security_type_code = 'equity' and s.country_iso2 = 'IN'
+"""

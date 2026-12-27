@@ -71,15 +71,28 @@ def security_nse_filer(
     vendor abbreviation. `in-filings` reported `walked: 6, mapped: 0, failed: 0`: a resource
     succeeding at asking the wrong question, with no count in the system able to show it.
     Coverage 37% -> 97% on the ISIN.
+
+    AND A SPLIT RENEWS AN ISIN: shares held under the old one are found by the part of it that does
+    not change (`registries.renewed_isins`), and counted apart.
     """
     body = bytes(raw_nse_equity_list[0]["body"])
     equities = registries.nse_equities(body)
     mapping = {row["isin"]: row["symbol"] for row in equities}
 
     with postgres.connect() as conn, conn.cursor() as cur:
-        cur.execute("select market.apply_nse_symbol_map(%s::jsonb)", (json.dumps(mapping),))
+        cur.execute(registries.INDIAN_ISINS)
+        renewed = registries.renewed_isins(mapping, [str(isin) for (isin,) in cur.fetchall()])
+        cur.execute(
+            "select market.apply_nse_symbol_map(%s::jsonb)", (json.dumps(mapping | renewed),)
+        )
         row = cur.fetchone()
         conn.commit()
     updated = int(row[0]) if row else 0
 
-    return dg.MaterializeResult(metadata={"equities": len(equities), "securities_updated": updated})
+    return dg.MaterializeResult(
+        metadata={
+            "equities": len(equities),
+            "renewed_isins": len(renewed),
+            "securities_updated": updated,
+        }
+    )

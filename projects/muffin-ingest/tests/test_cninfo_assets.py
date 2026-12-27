@@ -241,7 +241,7 @@ class Cursor:
             self.rows = [(u, at) for u, at in READ_AT.items() if u in urls]
         elif "from market.security_filer where source_code" in text:
             self.rows = [(org,) for org in FILERS]
-        elif text.startswith("select s.security_id::text, min(l.symbol)"):
+        elif text.startswith("select holder.security_id::text, min(c.code)"):
             self.rows = [("s-cn1", "600900"), ("s-cn2", "601012"), ("s-cn3", "688999")]
         elif text.startswith("select s.security_id::text, min(c.code::int)"):
             # Hong Kong lines: an H-share of Yangtze (939) and a Hong Kong company with no A-share.
