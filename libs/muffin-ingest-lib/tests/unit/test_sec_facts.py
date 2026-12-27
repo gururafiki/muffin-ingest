@@ -913,6 +913,30 @@ def test_cash_is_not_read_where_it_is_something_else_for_the_filer() -> None:
     assert any(c.concept == "Cash" for c in sec_facts.for_company(WORDS, [], {}, Counter()))
 
 
+def test_a_whole_that_states_less_than_another_name_is_read_last() -> None:
+    """Illinois Tool Works: 7,556m under the name of the whole, 8,969m under the goods sold."""
+    whole = Concept("cost_of_revenue", "us-gaap", "CostOfRevenue", 110, "USD")
+    goods = Concept("cost_of_revenue", "us-gaap", "CostOfGoodsAndServicesSold", 100, "USD")
+
+    def order(*years: tuple[float | None, float | None]) -> list[str]:
+        facts = [
+            tagged(c, f"{2020 + i}-12-31", v)
+            for i, year in enumerate(years)
+            for c, v in zip((whole, goods), year, strict=True)
+            if v is not None
+        ]
+        named = sec_facts.for_company([whole, goods], facts, {}, Counter())
+        return [c.concept for c in sorted(named, key=lambda c: -c.priority)]
+
+    usual = ["CostOfRevenue", "CostOfGoodsAndServicesSold"]
+    # A year stated only under the first name is still read, after the other.
+    assert order((7_604.0, 8_858.0), (7_556.0, 8_969.0), (7_900.0, None)) == usual[::-1]
+    # One year of three is a restatement or a slip, and a rounding is no difference.
+    assert order((90.0, 100.0), (120.0, 100.0), (130.0, 100.0)) == usual
+    assert order((99.5, 100.0), (99.5, 100.0)) == usual
+    assert order((120.0, None), (None, 100.0)) == usual
+
+
 def test_yahoo_s_revenue_is_read_per_security() -> None:
     conn = _Conn([("s", "annual", date(2022, 12, 31), "5857000000")])
     found = sec_facts.yahoo_revenue(conn, ["s"])

@@ -281,6 +281,20 @@ SAME_FIGURE = 0.01
 STAND_INS = {"Cash": "CashAndCashEquivalentsAtCarryingValue"}
 SELDOM = 0.3
 
+#: THE NAMES OF ONE WHOLE LINE, in the order they are read. A whole is not less than its part, so a
+#: name whose figure mostly is less than a later one's is a part for that filer, and goes last.
+#: Illinois Tool Works states 7,556m under `CostOfRevenue` and 8,969m under the other. Where the
+#: first states less, the larger is Yahoo's figure 14 times of 14 for cost and 117 times against 41
+#: for depreciation (measured 2026-12-27).
+WHOLES = {
+    "cost_of_revenue": ("CostOfRevenue", "CostOfGoodsAndServicesSold"),
+    "depreciation": (
+        "DepreciationAmortizationAndAccretionNet",
+        "DepreciationDepletionAndAmortization",
+        "DepreciationAndAmortization",
+    ),
+}
+
 _PERIOD_TYPE: dict[str, PeriodType] = {
     "FY": "annual",
     "Q1": "quarter",
@@ -762,6 +776,18 @@ def for_company(
         if both and sum(_same(v[name], v[own]) for v in both) < SELDOM * len(both):
             out = [c for c in out if (c.taxonomy, c.concept) != ("us-gaap", name)]
             stats["stand_in_not_read"] += 1
+    for names in WHOLES.values():
+        stated = _latest(facts, names, lambda f: (f.start, f.end)).values()
+        for i, name in enumerate(names[:-1]):
+            beside = [
+                (v[name], max(v[n] for n in names[i + 1 :] if n in v))
+                for v in stated
+                if name in v and any(n in v for n in names[i + 1 :])
+            ]
+            if 2 * sum(a < b * (1 - SAME_FIGURE) for a, b in beside) > len(beside):
+                last = min((c.priority for c in out if c.concept in names), default=0) - 1
+                out = [replace(c, priority=last) if c.concept == name else c for c in out]
+                stats["whole_is_a_part"] += 1
     return out
 
 
