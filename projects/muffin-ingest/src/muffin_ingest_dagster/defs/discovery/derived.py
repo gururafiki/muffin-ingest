@@ -173,7 +173,7 @@ def security_listing(
     THE RULES LIVE IN THE DATABASE, where CI tests them against real Postgres with fixtures that
     make them disagree (muffin-deployment `tests/a-listing-is-derived-from-the-directory.sql`). The
     function joins the directory to the tracked share classes, retracts what the directory no
-    longer says, and picks the primary: the line we price, else the legacy primary venue, else
+    longer says, and picks the primary: the line we price, else the line it already has, else
     the home venue, else none.
 
     Re-running over unchanged inputs writes nothing, so the asset can fire on every upstream
@@ -185,14 +185,14 @@ def security_listing(
     counts: dict[str, Any] = row[0] if row else {}
     context.log.info(
         "listings: %s lines for %s securities; inserted %s, changed %s, retracted %s; "
-        "primary by symbol %s, legacy venue %s, home venue %s, none %s",
+        "primary by symbol %s, kept %s, home venue %s, none %s",
         counts.get("lines"),
         counts.get("securities"),
         counts.get("inserted"),
         counts.get("changed"),
         counts.get("retracted"),
         counts.get("primary_by_symbol"),
-        counts.get("primary_by_legacy_venue"),
+        counts.get("primary_kept"),
         counts.get("primary_by_home_venue"),
         counts.get("without_primary"),
     )

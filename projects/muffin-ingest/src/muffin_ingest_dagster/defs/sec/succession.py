@@ -157,11 +157,20 @@ def _check(
     return rows
 
 
+#: The US tickers a filer's company trades under: the ones it holds, and its US lines'.
 TICKERS = """
-select s.cik::bigint, array_agg(distinct l.symbol)
+select s.cik::bigint, array_agg(distinct t.symbol)
   from market.security s
-  join market.listing l on l.security_id = s.security_id
-  join market.exchange e on e.exch_code = l.exch_code and e.country_iso2 = 'US'
+  join lateral (
+        select i.value as symbol
+          from market.security_identifier i
+         where i.security_id = s.security_id and i.kind_code = 'ticker'
+        union
+        select l.symbol
+          from market.listing l
+          join market.exchange e on e.exch_code = l.exch_code and e.country_iso2 = 'US'
+         where l.security_id = s.security_id
+       ) t on true
  where s.cik is not null and s.cik::bigint = any(%s::bigint[])
  group by 1
 """

@@ -120,10 +120,6 @@
       "additional_deps": [],
       "blocking": false
     },
-    "security_listing:listing_covers_legacy": {
-      "additional_deps": [],
-      "blocking": false
-    },
     "security_segment_spine:the_business_lines_match_a_rebuild": {
       "additional_deps": [],
       "blocking": false
