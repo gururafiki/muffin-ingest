@@ -124,6 +124,10 @@
       "additional_deps": [],
       "blocking": false
     },
+    "security_segment_spine:the_business_lines_match_a_rebuild": {
+      "additional_deps": [],
+      "blocking": false
+    },
     "security_symbology:one_security_per_share_class": {
       "additional_deps": [],
       "blocking": false
@@ -2696,6 +2700,32 @@
       ],
       "tags": {}
     },
+    "security_facets": {
+      "automation_condition": null,
+      "backfill_policy": null,
+      "code_version": null,
+      "deps": {
+        "security_classification": null,
+        "security_listing": null
+      },
+      "execution_type": "MATERIALIZATION",
+      "freshness_policy": {
+        "fail_window_seconds": 10800.0,
+        "kind": "time_window",
+        "warn_window_seconds": null
+      },
+      "group_name": "serving",
+      "io_manager_key": "io_manager",
+      "kinds": [
+        "postgres"
+      ],
+      "owners": [],
+      "partitions": null,
+      "pools": [
+        "serving"
+      ],
+      "tags": {}
+    },
     "security_filer_siblings": {
       "automation_condition": null,
       "backfill_policy": null,
@@ -2990,6 +3020,39 @@
       "partitions": null,
       "pools": [
         "sql"
+      ],
+      "tags": {}
+    },
+    "security_segment_spine": {
+      "automation_condition": null,
+      "backfill_policy": null,
+      "code_version": null,
+      "deps": {
+        "cninfo_segment": null,
+        "cvm_segment": null,
+        "dart_segment": null,
+        "edinet_segment": null,
+        "esef_segment": null,
+        "hkex_segment": null,
+        "mops_segment": null,
+        "nse_segment": null,
+        "sec_segment": null
+      },
+      "execution_type": "MATERIALIZATION",
+      "freshness_policy": {
+        "fail_window_seconds": 10800.0,
+        "kind": "time_window",
+        "warn_window_seconds": null
+      },
+      "group_name": "serving",
+      "io_manager_key": "io_manager",
+      "kinds": [
+        "postgres"
+      ],
+      "owners": [],
+      "partitions": null,
+      "pools": [
+        "serving"
       ],
       "tags": {}
     },
@@ -3953,6 +4016,21 @@
       ],
       "partitions": null
     },
+    "segment_spine_rebuild": {
+      "assets": [],
+      "ops": [
+        "security_segment_spine_the_business_lines_match_a_rebuild"
+      ],
+      "partitions": null
+    },
+    "serving_tables": {
+      "assets": [
+        "security_facets",
+        "security_segment_spine"
+      ],
+      "ops": [],
+      "partitions": null
+    },
     "wikidata_industries": {
       "assets": [
         "raw_wikidata_industry",
@@ -4215,6 +4293,18 @@
       "default_status": "RUNNING",
       "execution_timezone": "UTC",
       "job": "segment_read_checks"
+    },
+    "segment_spine_rebuild_daily": {
+      "cron_schedule": "40 14 * * *",
+      "default_status": "RUNNING",
+      "execution_timezone": "UTC",
+      "job": "segment_spine_rebuild"
+    },
+    "serving_tables_hourly": {
+      "cron_schedule": "16 * * * *",
+      "default_status": "RUNNING",
+      "execution_timezone": "UTC",
+      "job": "serving_tables"
     },
     "weekly_promotion_wave": {
       "cron_schedule": "17 6 * * 1",

@@ -29,6 +29,10 @@ SHORT_LANE: dict[str, str] = {PRIORITY_TAG: "2"}
 #: lanes, which must outrank everything.
 COMPANY_LANE: dict[str, str] = {PRIORITY_TAG: "1"}
 
+#: THE HOURLY REFRESH OF THE SERVED TABLES, about fifteen seconds of work that a day of queued
+#: re-reads would hold back for hours. Below the short lanes, which must outrank everything.
+SERVING_LANE: dict[str, str] = {PRIORITY_TAG: "1"}
+
 #: A REGULATOR FLOOR YIELDS TO EVERY SCHEDULED LANE. A floor is background work, and a tick can
 #: cover the whole grid: on 2026-11-29 the CNINFO floor's 07:35 tick read a re-queue of ~4,000
 #: reports in 49 runs of ~205 s at priority 0, held the `sql` pool 07:36-~10:25, and `macro_daily`

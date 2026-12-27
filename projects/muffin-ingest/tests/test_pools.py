@@ -11,11 +11,13 @@ from __future__ import annotations
 
 from collections import defaultdict
 
+from muffin_ingest_dagster.defs.serving.core import SERVING_POOL
 from muffin_ingest_dagster.lib.priority import FLOOR_LANE
 from muffin_ingest_dagster.lib.readers import READERS_POOL
 from tests import loaded_defs
 
-#: One provider, one slot. `sql` is the database's, `pdf` the readers' of long documents.
+#: One provider, one slot. `sql` is the database's, `pdf` the readers' of long documents,
+#: and `serving` that of the tables made from what the lanes wrote.
 PROVIDERS = {
     "alphavantage",
     "cninfo",
@@ -46,7 +48,7 @@ def _assets_by_pool() -> dict[str | None, set[str]]:
 
 def test_every_pool_is_one_we_know() -> None:
     named = {pool for pool in _assets_by_pool() if pool is not None}
-    assert named == PROVIDERS | {"sql", READERS_POOL}
+    assert named == PROVIDERS | {"sql", READERS_POOL, SERVING_POOL}
 
 
 def test_yahoo_has_one_slot_whichever_lane_asks() -> None:
