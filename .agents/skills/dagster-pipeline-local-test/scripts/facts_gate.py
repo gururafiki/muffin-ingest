@@ -27,6 +27,12 @@ def queries(folder: Path) -> None:
     yahoo = "market.security_statement st join market.metric_source_field f on f.source_code = st.source_code " \
         "and f.statement = st.statement"
     wanted = "st.source_code = 'yfinance' and jsonb_typeof(st.data->f.field) = 'number'"
+    stated = (
+        "f.sign * coalesce(own.sign, 1) * (st.data->>f.field)::numeric "
+        f"from {yahoo} join {one} s using (security_id) left join lateral (select max(o.sign) as sign "
+        "from market.metric_source_field o where o.source_code = 'sec-xbrl' "
+        f"and o.metric_code = f.metric_code) own on true where {wanted}"
+    )
     dumps = {
         "calendars": "select s.cik, p.regime, p.fiscal_year, p.fiscal_period, p.period_start, p.period_end, "
         f"p.is_canonical, p.is_observed, p.is_recast from market.fiscal_period p join {one} s using (security_id)",
@@ -34,15 +40,10 @@ def queries(folder: Path) -> None:
         "from market.xbrl_concept union all select metric_code, taxonomy, concept, priority, unit "
         "from market.xbrl_fact_concept order by 1, 2, 3",
         "lines": "select metric_code, statement from market.metric_source_field where source_code = 'sec-xbrl'",
-        # Every line, in the sign a filing states it: the reader keeps those it lets Yahoo judge.
-        "judge": "select s.cik, f.metric_code, st.period_type, st.period_ending, "
-        "f.sign * coalesce(own.sign, 1) * (st.data->>f.field)::numeric "
-        f"from {yahoo} join {one} s using (security_id) left join lateral (select max(o.sign) as sign "
-        "from market.metric_source_field o where o.source_code = 'sec-xbrl' "
-        f"and o.metric_code = f.metric_code) own on true where {wanted} "
+        # Every line in the sign a filing states it: the reader keeps those it lets Yahoo judge.
+        "judge": f"select s.cik, f.metric_code, st.period_type, st.period_ending, {stated} "
         "and st.period_type in ('annual', 'quarter')",
-        "yahoo": "select s.cik, f.metric_code, st.period_ending, f.sign * (st.data->>f.field)::numeric "
-        f"from {yahoo} join {one} s using (security_id) where {wanted} and st.period_type = 'annual'",
+        "yahoo": f"select s.cik, f.metric_code, st.period_ending, {stated} and st.period_type = 'annual'",
     }
     for name, query in dumps.items():
         (folder / f"{name}.sql").write_text(f"{HEAD}\\copy ({query}) to stdout csv\n")
