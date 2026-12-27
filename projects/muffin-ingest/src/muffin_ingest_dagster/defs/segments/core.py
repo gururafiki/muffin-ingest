@@ -447,7 +447,8 @@ def cninfo_segment(
             CNINFO_FILINGS, key, {"accession": filing.accession}
         )
         body = cn.report_body(documents, held)
-        return None if body is None else cn_child.read(body, note=note)
+        published = filing.filing_date.isoformat() if filing.filing_date else None
+        return None if body is None else cn_child.read(body, note=note, published=published)
 
     for key in keys:
         filer = found.get(key)
@@ -535,7 +536,15 @@ def cninfo_segment(
                             "report %s of %s unreadable: %s", filing.accession, key, result.reason
                         )
                     else:
-                        facts, rescaled = cn.rescale_misstated_units(result.facts, revenue)
+                        facts, rescaled = cn.rescale_misstated_units(
+                            result.facts,
+                            cn.with_key_revenue(revenue, result),
+                            cn.said_revenue(result),
+                        )
+                        facts, impossible = cn.without_impossible_splits(
+                            facts, cn.key_revenue(result)
+                        )
+                        stats["splits_impossible"] += impossible
                         facts, computed_dropped = cn.keep_computed_revenue(facts, revenue)
                         stats["computed_dropped"] += computed_dropped
                         stats["computed_kept"] += sum(f.computed for f in facts)
@@ -591,6 +600,7 @@ def cninfo_segment(
                 "no_table",
                 "read_note",
                 "units_rescaled",
+                "splits_impossible",
                 "computed_kept",
                 "computed_dropped",
                 "rows",

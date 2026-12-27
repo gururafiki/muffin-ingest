@@ -73,12 +73,14 @@ def read(
     note: NoteVocabulary | None = None,
     mops_period: str | None = None,
     english: English | None = None,
+    published: str | None = None,
 ) -> CnParseResult | Unreadable:
     """One report, read in its own child. Never raises for the report's sake.
 
     With `mops_period` (a fiscal year end, `2025-12-31`), the report is a Taiwanese MOPS one, read
     by `mops_note` with `note` as its vocabulary. With `english`, it is an English annual report,
-    read by `en_note`, or a Brazilian filing (`dfp`). Otherwise a CNINFO one, read by `cn_pdf`."""
+    read by `en_note`, or a Brazilian filing (`dfp`). Otherwise a CNINFO one, read by `cn_pdf`,
+    which holds its year against the day it was `published`."""
     from muffin_ingest.facets import cn_pdf
 
     pages = cn_pdf.SCAN_PAGES if scan_pages is None else scan_pages
@@ -91,6 +93,8 @@ def read(
         if note is None:
             return Unreadable("an English report is read only with its note vocabulary")
         extra += ["", json.dumps(asdict(english))]
+    if published is not None and mops_period is None and english is None:
+        extra = [*(extra or [""]), "", "", published]
     try:
         done = subprocess.run(
             [*_COMMAND, str(limit_mb), str(pages), *extra],
@@ -140,9 +144,10 @@ def note_from_json(text: str) -> NoteVocabulary:
 def _main(argv: list[str]) -> int:
     """The child: limit itself, read the PDF from stdin, answer on stdout."""
     limit_mb, scan_pages = int(argv[1]), int(argv[2])
-    note = note_from_json(argv[3]) if len(argv) > 3 else None
+    note = note_from_json(argv[3]) if len(argv) > 3 and argv[3] else None
     mops_period = argv[4] if len(argv) > 4 and argv[4] else None
-    english = json.loads(argv[5]) if len(argv) > 5 else None
+    english = json.loads(argv[5]) if len(argv) > 5 and argv[5] else None
+    published = argv[6] if len(argv) > 6 else None
     # A lane reads several reports at once for hours: whatever else runs beside them goes first.
     os.nice(CHILD_NICE)
     limit = limit_mb * 1024 * 1024
@@ -188,7 +193,8 @@ def _main(argv: list[str]) -> int:
         else:
             from muffin_ingest.facets import cn_pdf
 
-            payload = ("ok", cn_pdf.segment_facts_from_pdf(body, scan_pages, note=note))
+            read = cn_pdf.segment_facts_from_pdf(body, scan_pages, note=note, published=published)
+            payload = ("ok", read)
     except MemoryError:
         payload = ("error", f"memory limit of {limit_mb} MB")
     except Exception as exc:  # the report, not the run: reported as unreadable

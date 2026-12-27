@@ -99,7 +99,10 @@ _SCALE = {"元": 1, "千元": 1e3, "万元": 1e4, "百万元": 1e6, "千万元":
 #: 2025 年`).
 _YEAR = re.compile(r"((?:19|20)\d{2})\s*年")
 _DATE = re.compile(r"(?:19|20)\d{2}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日")
-_COVERS_YEAR = re.compile(r"年\s*度|止\s*年\s*度|日\s*及\s*(?:19|20)\d{2}\s*年")
+#: Or a year beside its last day: 瑞丰银行's `2024 年/2024 年 12 月 31 日`.
+_COVERS_YEAR = re.compile(
+    r"年\s*度|止\s*年\s*度|日\s*及\s*(?:19|20)\d{2}\s*年|年\s*/\s*(?:19|20)\d{2}\s*年"
+)
 #: A figure, or a piece of one: digits and their commas and point, a bracket, a leading minus.
 _PIECE = re.compile(r"^[(（]?-?[\d,.]*[)）]?$")
 _FIGURE = re.compile(r"^[(（]?-?\d[\d,]*(?:\.\d+)?[)）]?$")
@@ -366,24 +369,29 @@ def _header(lines: Sequence[list[Item]], at: int) -> list[_Column] | None:
 _YEAR_CELL = re.compile(r"((?:19|20)\d{2})(?:年度?)?")
 
 
+#: A year, or its last day, at the start of a header line, as far as it has been set: 江阴银行's
+#: `截至2025年12月31日`, 紫金银行's `2024年12月31日`.
+_LEADING = re.compile(
+    r"(?:截至?)?(?:(?:19|20)\d{2}(?:年度?(?:\d{1,2}(?:月(?:\d{1,2}(?:日(?:止(?:年度?)?)?)?)?)?)?)?)?"
+)
+
+
 def _leading_year_items(line: Sequence[Item]) -> list[Item]:
-    """The items of a year at the start of a header line (`2024` `年度`), with at least two more
-    items after them: the year, not the line, when the line is a header."""
+    """The items of a year at the start of a header line (`2024` `年度`), or of its last day, with
+    at least two more items after them: the year, not the line, when the line is a header."""
     out: list[Item] = []
+    text = ""
     for item in line:
-        if (not out and _YEAR_CELL.fullmatch(item.s)) or (
-            out and item.s in ("年", "年度", "度") and len(out) == 1
-        ):
-            out.append(item)
-        else:
+        if not _LEADING.fullmatch(text + item.s):
             break
-    return out if out and len(line) - len(out) >= 3 else []
+        text += item.s
+        out.append(item)
+    return out if re.search(r"(?:19|20)\d{2}", text) and len(line) - len(out) >= 3 else []
 
 
 def leading_year(line: Sequence[Item]) -> int | None:
     """The year a header line states in its label column, or None."""
-    items = _leading_year_items(line)
-    m = _YEAR_CELL.fullmatch(items[0].s) if items else None
+    m = re.search(r"((?:19|20)\d{2})", "".join(i.s for i in _leading_year_items(line)))
     return int(m.group(1)) if m else None
 
 
@@ -465,6 +473,7 @@ def _grid(
     label_edge = min(c.left for c in columns) - 4
     rows: list[list[str]] = []
     pending: list[str] = []
+    last_y = 0.0  # the last row of figures
     i = start
     while i < len(lines):
         line = lines[i]
@@ -482,6 +491,15 @@ def _grid(
                 break
             if _header(lines, i) is not None:
                 break
+            if label and rows and not pending and i + 1 < len(lines):
+                # THE END OF A NAME SET AROUND ITS FIGURES: 张家港行's `手续费及佣金` / figures /
+                # `净收入` ran into the next row (`净收入其他收益`), and no row named its fees.
+                # Nearer the row above than the line below by more than a rounding.
+                up, down = last_y - line[0].y, line[0].y - lines[i + 1][0].y
+                if up + 3 < down:
+                    rows[-1][0] += label
+                    i += 1
+                    continue
             if label:
                 pending.append(label)
                 if len(pending) > 3:  # prose, not a wrapped label
@@ -495,6 +513,7 @@ def _grid(
                 cells[nearest] = fig.s
         rows.append([_ENUMERATOR.sub("", "".join(pending) + label), *cells])
         pending = []
+        last_y = line[0].y
         i += 1
     return rows, i
 
@@ -796,14 +815,16 @@ def read_document(
     fy_end: str,
     vocabulary: sn.NoteVocabulary,
     items_of: Callable[[object, int], Sequence[object]],
+    turned: Callable[[str], str] = str,
 ) -> NoteResult:
-    """A pdfium document's segment note."""
+    """A pdfium document's segment note. `turned` is what `items_of` does to the text, for the pages
+    looked through before any is itemised (`cn_script.simplified`)."""
     pdf = document
 
     def page_text(index: int) -> str:
         page = pdf[index]  # type: ignore[index]
         try:
-            return str(page.get_textpage().get_text_range())
+            return turned(str(page.get_textpage().get_text_range()))
         finally:
             page.close()
 
@@ -836,11 +857,21 @@ def per_share(text: str, at: int) -> bool:
 _NOTES_WIDE = re.compile(r"除(?:特别|另有|非另有)?(?:注明|说明|指明)(?:者)?外")
 
 
+#: The first note, right after a unit set over the notes: 长沙银行's `单位：人民币千元`, then
+#: `一、本行基本情况`.
+_NOTES_BEGIN = re.compile(
+    r"元[)）]?[一1][、.\uff0e]"
+    r"(?:公司|本行|本集团|集团|本公司)?(?:的)?基本情况"
+)
+
+
 def notes_wide(text: str, at: int) -> bool:
     """Whether a unit statement at `at` is made for every note: after `除…外` within 15 characters.
     A table's own `单位:万元` is not: Guosheng's segment note is in yuan with cents, and the 万元
     of a structured-entity table 22 pages earlier made it ten thousand times too large (measured
     2026-12-20)."""
+    if _NOTES_BEGIN.search(text[at : at + 45]):
+        return True
     return bool(_NOTES_WIDE.search(text[max(0, at - 15) : at + 1]))
 
 

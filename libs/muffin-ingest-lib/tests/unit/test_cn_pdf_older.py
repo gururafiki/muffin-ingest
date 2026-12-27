@@ -6,10 +6,14 @@ read none of these tables, which is why `older` exists; it runs only when they g
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 import pytest
 
 from muffin_ingest.facets import cn_pdf
 from muffin_ingest.facets.cn_pdf import TextItem
+
+from .test_cn_pdf import _blank_pages
 
 #: 大同煤业 (601001) FY2010, page 20: one table for industry and product, its `分行业` and `分产品`
 #: rows above each group, a note that it lists only the lines at or above 10%, and the region table
@@ -858,6 +862,13 @@ def test_a_bracketed_currency_in_the_unit_line_still_names_the_unit() -> None:
     assert found is not None and found.group(1) == "万元"
 
 
+def test_a_unit_misspelt_still_names_the_unit() -> None:
+    """鲁阳股份 (002088) writes `单元` for `单位` ; three years were stored in yuan."""
+    found = cn_pdf._UNIT.search("单元：万元 币种：人民币")
+    assert found is not None and found.group(1) == "万元"
+    assert cn_pdf._UNIT.search("业务单元：陶瓷纤维") is None
+
+
 def test_a_unit_printed_without_a_colon_still_scales_the_table() -> None:
     """000603 FY2011 prints `单位（万元）`; read without the colon, 941,829,500 yuan was stored
     as 94,182.95."""
@@ -918,3 +929,142 @@ def test_an_older_table_headed_composition_with_a_split_label_reads_every_axis()
         ("cninfo:分地区", "四川省内", 789069500.0, None),
         ("cninfo:分地区", "四川省外", 307380600.0, None),
     ]
+
+
+#: The heading of the section the key figures stand in.
+KEY = "二、主要会计数据和财务指标 "
+
+
+@pytest.mark.parametrize(
+    ("said", "yuan", "key"),
+    [
+        # To the fen: 鲁阳股份 FY2009. Its table of businesses says `单元：万元`.
+        (KEY + "营业收入 776,010,120.65 809,874,197.66 -4.18%", 776_010_120.65, True),
+        (KEY + "营业总收入（元） 1,254,570,131.23", 1_254_570_131.23, True),
+        (KEY + "营业收入（千元） 12,021,195 9,621,510", 12_021_195_000.0, True),
+        # 中国国航 states the unit over the table, 中国神华 between the name and the figure.
+        (KEY + "单位:千元 币种:人民币 2023年 2022年 增减(%) 营业收入 141,100,234 52,897,584",
+         141_100_234_000.0, True),
+        (KEY + "营业收入 百万元 177,069 248,360", 177_069_000_000.0, True),
+        # A small company's, in yuan by the section's own word.
+        (KEY + "单位:人民币元 主营业务收入 4,015,694.10 795,218.28", 4_015_694.10, True),
+        (KEY + "营业收入 4,015,694.10 795,218.28", None, False),
+        # Some print thousands so: 大唐发电 FY2012. And with no unit it says nothing.
+        (KEY + "单位:千元 币种:人民币 营业收入 77,598,143.00 72,381,865.00",
+         77_598_143_000.0, True),
+        ("营业收入 77,598,143.00 72,381,865.00", None, False),
+        # Cut by the line's end: 长源电力 FY2021. The next page has it whole.
+        (KEY + "营业收入(元) 12,163,965,7 39.06 5,722,155,05 4.78", None, False),
+        (KEY + "营业收入(元) 12,163,965, 739.06 5,722,155, 054.78", None, False),
+        # 安信信托 FY2019 had none; its total is the figure.
+        (KEY + "营业收入 0.00 营业总收入 478,162,710.56", 478_162_710.56, True),
+        (KEY + "营业收入（元） 0.00 47,192,260.06", None, False),
+        # To the fen under ten thousands: one of the two is wrong, so it says nothing.
+        (KEY + "单位：万元 营业收入 776,010,120.65", None, False),
+        # Outside the section it may be anyone's: a subsidiary's of 2001, to the fen, or a chart's.
+        ("实现主营业务收入 28,742,336.22 净利润 18,032,319.87", 28_742_336.22, False),
+        ("营业收入(亿元) 55.44 59.72 2023年 2024年", 5_544_000_000.0, False),
+        # A sentence with its unit: 重庆钢铁 FY2008, 招商轮船 FY2009.
+        ("本公司实现主营业务收入人民币 16,482,183 千元，比上年增加", 16_482_183_000.0, False),
+        ("报告期内公司实现营业收入 18.64 亿元，比上年同期减少 41.94%", 1_864_000_000.0, False),
+        ("本公司 2015 年营业收入为 13,386 百万元", 13_386_000_000.0, False),
+        ("本集团 2015 年营业收入为 13,386 百万元", 13_386_000_000.0, False),
+        # Ten thousands without saying so: no evidence.
+        ("营业收入 125,457.01 115,184.33", None, False),
+        ("营业收入 12,545,701 11,518,433", None, False),
+        # A hope is not a revenue; the year's own comes after it.
+        ("力争实现营业收入 500.00 亿元。全年营业收入 77,601.01 万元", 776_010_100.0, False),
+        ("营业收入比上年增减 12.50%", None, False),
+        # Another's: the industry's, a subsidiary's, one business's.
+        ("全国规模以上工业企业实现主营业务收入 65.00 亿元", None, False),
+        ("子公司万国纸业实现营业收入 12,498.03 万元", None, False),
+        ("注:(1)大庆油田有限责任公司2016年营业收入人民币788.74亿元", None, False),
+        ("2. 朔黄铁路发展公司 2015 年营业收入为 13,386 百万元", None, False),
+        ("报告期内,经纪及财富管理业务实现营业收入 49.78 亿元", None, False),
+        # The first quarter's, in the same section.
+        (KEY + "第一季度 (1-3 月份) 第四季度 (10-12 月份) 营业收入 25,067,711.10 34,545,482.20",
+         None, False),
+    ],
+)  # fmt: skip
+def test_the_revenue_a_report_states_says_what_it_is_in(
+    said: str, yuan: float | None, key: bool
+) -> None:
+    found = cn_pdf.stated_revenue(["第一节 重要提示", said])
+    assert found == (None if yuan is None else pytest.approx(yuan), key)
+
+
+def test_the_first_page_that_states_it_is_believed() -> None:
+    pages = [KEY + "营业收入 20,000,000.10", KEY + "营业收入 30,000,000.10"]
+    assert cn_pdf.stated_revenue(pages) == (20_000_000.1, True)
+    # And a sentence, or a chart, on an earlier page gives way to the key figures on a later one.
+    assert cn_pdf.stated_revenue(["实现营业收入 5.00 亿元", pages[1]]) == (30_000_000.1, True)
+    said = ["实现营业收入 5.00 亿元", "实现营业收入 6.00 亿元"]
+    assert cn_pdf.stated_revenue(said) == (5e8, False)
+    # A trust's fees are in its total operating revenue alone, stated after its operating revenue,
+    # on that page or the next: 安信信托 FY2012.
+    trust = KEY + "营业收入 20,345,933.78 47,192,260.06"
+    whole = KEY + "营业总收入 475,305,400.02 485,006,465.51"
+    assert cn_pdf.stated_revenue([trust + " 归属于 " + whole]) == (475_305_400.02, True)
+    assert cn_pdf.stated_revenue([trust, whole]) == (475_305_400.02, True)
+    assert cn_pdf.stated_revenue([trust, "", whole]) == (20_345_933.78, True)
+    # The section reaches so far and no further.
+    beyond = KEY + "一" * 420 + "营业收入 30,000,000.10"
+    assert cn_pdf.stated_revenue([beyond]) == (30_000_000.1, False)
+
+
+def test_what_was_read_comes_with_the_revenue_the_report_states(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """And a report nothing was read from is not searched for one."""
+    asked: list[int] = []
+
+    def stated(texts: Iterable[str]) -> tuple[float, bool]:
+        asked.append(len(list(texts)))
+        return 5e8, True
+
+    monkeypatch.setattr(cn_pdf, "stated_revenue", stated)
+    table = [
+        TextItem("单位：元", 400, 740, 440), TextItem("主营业务分行业情况", 263.4, 720, 350),
+        TextItem("分行业", 111.1, 700, 140), TextItem("营业收入", 180.1, 700, 220),
+        TextItem("营业成本", 257.7, 700, 300), TextItem("医药制造业", 89.9, 680, 140),
+        TextItem("418,000,000.20", 180.0, 680, 245.0),
+    ]  # fmt: skip
+    cover = [TextItem("某某股份有限公司 2012 年年度报告", 100, 700, 400)]
+    read = cn_pdf.segment_facts_from_pdf(_blank_pages(2), items_of=lambda _d, i: [cover, table][i])
+    assert (len(read.facts), read.revenue_stated, read.revenue_is_key, asked) == (1, 5e8, True, [2])
+    nothing = cn_pdf.segment_facts_from_pdf(_blank_pages(2), items_of=lambda _d, _i: cover)
+    assert (nothing.facts, nothing.revenue_stated, asked) == ([], None, [2])
+
+
+def _table(*rows: tuple[str, float], axis: str = "cninfo:分行业") -> list[cn_pdf.CnSegmentRow]:
+    return [cn_pdf.CnSegmentRow(axis, name, revenue, revenue / 2) for name, revenue in rows]
+
+
+def test_a_last_row_called_the_company_is_the_total() -> None:
+    """中煤能源 FY2025: `公司 1,480.57` under five businesses doubled its revenue, every year. The
+    regions come to that total; the businesses, stated before what they sell each other, do not."""
+    industries = _table(("煤炭业务", 1_203.97), ("煤化工业务", 186.58), ("煤矿装备业务", 93.94),
+                        ("金融业务", 22.07), ("其他业务", 101.12), ("公司", 1_480.57))  # fmt: skip
+    regions = _table(("国内市场", 1_472.37), ("海外市场", 8.20), axis="cninfo:分地区")
+    facts = cn_pdf.facts_from_rows([*industries, *regions], "2025-12-31")
+    revenue = [f for f in facts if f.metric_code == "revenue"]
+    assert "cninfo:公司" not in {f.member_code for f in revenue}
+    placed = {f.member_code: f.value for f in revenue if f.partition_id}
+    assert placed == {"cninfo:国内市场": 1_472.37, "cninfo:海外市场": 8.20}
+    assert {f.reconciled_to for f in revenue if f.partition_id} == {1_480.57}
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [("公司", 90.0), ("个人", 10.0)],  # a kind of customer, and not the last
+        [("个人", 90.0), ("公司", 10.0)],  # the last, and smaller than the other
+        [("公司", 100.0)],  # alone
+    ],
+)
+def test_a_line_called_the_company_is_kept_where_it_is_no_total(
+    rows: list[tuple[str, float]],
+) -> None:
+    facts = cn_pdf.facts_from_rows(_table(*rows, axis="cninfo:分业务"), "2025-12-31")
+    names = {f.member_code for f in facts if f.metric_code == "revenue"}
+    assert names == {f"cninfo:{name}" for name, _ in rows}

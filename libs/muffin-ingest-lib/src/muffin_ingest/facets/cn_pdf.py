@@ -32,10 +32,12 @@ from __future__ import annotations
 import ctypes
 import re
 import unicodedata
-from collections.abc import Callable, Sequence
+from collections import Counter
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
+from muffin_ingest.facets import cn_script
 from muffin_ingest.facets.segment_note import NoteTable, NoteVocabulary
 from muffin_ingest.facets.segments import SegmentFact, assign_partitions
 
@@ -73,10 +75,12 @@ _DIGITS = re.compile(r"^\d+$")
 #: a page that states none is read as 元, as the edge read every page.
 #: `人民币` may be bracketed (深物业 000591 FY2010: `单位：（人民币）万元`); missing it read a
 #: 万元 table as yuan, every figure 10,000 times too small.
+#: 鲁阳股份 (002088) writes `单元：万元`: read in yuan, its FY2006 to FY2008 were ten thousand times
+#: too small (measured 2026-12-26).
 #: The colon is optional: older reports print `单位（万元）` (000603 FY2011), and read without it
 #: every figure was stored ten thousand times too small.
 _UNIT = re.compile(
-    r"单位\s*(?:[:：]\s*)?[（(]?\s*(?:人民币)?\s*[)）]?\s*(亿元|千万元|百万元|万元|千元|元)"
+    r"单[位元]\s*(?:[:：]\s*)?[（(]?\s*(?:人民币)?\s*[)）]?\s*(亿元|千万元|百万元|万元|千元|元)"
 )
 #: An older table's unit stated in its column header, with no `单位`: `营业收入（万元）`, or a
 #: `（万元）（万元）` line under the labels (002020 FY2007-2011, 000636 FY2011; measured
@@ -224,7 +228,7 @@ SHARE_HDR = "占营业"
 #: What ends the table besides `_TABLE_ENDS`: the next section (`占公司营业收入或营业利润10%
 #: 以上的…`), the industry-disclosure notice before the quarterly table (`公司需遵守《深圳证券
 #: 交易所…》`), and a new unit line, which opens another table.
-_COMPOSITION_ENDS = re.compile(r"占公司营业收入|公司需遵守|单位\s*[:：]")
+_COMPOSITION_ENDS = re.compile(r"占公司营业收入|公司需遵守|单[位元]\s*[:：]")
 
 #: WHAT ENDS A TABLE. The edge kept reading until the next mandated heading, so the explanation
 #: under the tables (`…情况的说明`), the next numbered section (`（2）产销量情况分析表`) and
@@ -433,10 +437,11 @@ def _header_axis(
     return None
 
 
-#: How far the page scan goes. The mandated table is in 管理层讨论与分析; measured on page 13, 23
-#: and (Canadian Solar's 327-page report) 68. A bound is still right: its cost falls on every report
-#: with no table.
-SCAN_PAGES = 90
+#: How far the page scan goes. The mandated table is in 管理层讨论与分析: measured on pages 13, 23
+#: and 68 (Canadian Solar's 327-page report), and on 95 and 96 of two FY2025 reports set like a
+#: Hong Kong one (迈瑞医疗, 联影医疗). A bound is still right: its cost falls on every report with
+#: no table.
+SCAN_PAGES = 120
 
 _CJK = re.compile(r"[㐀-鿿豈-﫿]")
 #: The year before `年度报告`, which older covers letter-space (`2010 年 年 度 报 告`, `2010年 度 报
@@ -492,6 +497,86 @@ class CnParseResult:
     form: str = ""
     #: The note's tables as printed, from a reader that keeps them (`en_note`).
     tables: tuple[NoteTable, ...] = ()
+    #: The year's revenue in yuan as the report states it apart from its tables (`stated_revenue`),
+    #: and whether that is its key figures' or a sentence's, which may speak of something else.
+    revenue_stated: float | None = None
+    revenue_is_key: bool = False
+
+
+#: The report's own revenue: `营业收入 1,254,570,131.23` in its key figures, or in a sentence with
+#: its unit, `实现主营业务收入人民币 16,482,183 千元`. 中国神华 sets the unit before the figure.
+_REVENUE_STATED = re.compile(
+    r"(?:营业总?收入|主营业务收入)\s*(?:[（(]([^（）()]{0,12})[)）])?\s*(?:为|达到?|约)?(?:人民币)?\s*"
+    r"(百万元|万元|千元)?\s*"
+    # Never a figure cut by a line's end: 长源电力 sets `12,163,965,7` over `39.06`.
+    r"(\d{1,3}(?:,\d{3})+(?:\.\d+|(?![\d,.]))|\d+\.\d+)\s*(亿元|千万元|百万元|万元|千元|元)?"
+)
+#: What stands before a revenue that is not the company's own for the year: a hope for the next, the
+#: industry's, a subsidiary's (`大庆油田有限责任公司2016年营业收入`), or one business's
+#: (`零售业务营业收入`, `动车组业务实现营业收入`).
+_NOT_ITS_OWN = re.compile(
+    r"目标|计划|预计|力争|争取|预算|未来|将|行业|全国|全省|全市|规模以上|子公司|参股|控股"
+    r"|业务|板块|分部|(?:责任|股份|发展|(?<!本)集团|有限|科技|银行)(?:公司)?\s*(?:\d{4}\s*年)?\s*(?:度)?\s*(?:实现)?\s*$"
+)
+#: Heads the figures of the year's quarters, whose first is not the year's.
+_QUARTERS = re.compile(r"季度")
+#: The section of the key figures (`主要会计数据和财务指标`), and how far after its name they stand.
+_KEY_FIGURES = re.compile(r"会计数据|财务指标|财务数据|会计资料")
+_KEY_FIGURES_REACH = 400
+#: How far in the key figures and the year's review stand: by page 30 in the 428 reports whose
+#: stored split was in the wrong unit (2026-12-26).
+_STATED_PAGES = 40
+
+
+def stated_revenue(texts: Iterable[str]) -> tuple[float | None, bool]:
+    """The first revenue the pages state that says what it is in, and whether it is the report's key
+    figure: named within its section, under the unit that section states (中国国航's in thousands),
+    or to the fen, which no report prints of ten thousands. Any other is a sentence's, a chart's or
+    a subsidiary's, taken only where no page has the first: 云铝股份 draws `营业收入（亿元）` with
+    last year's beside this year's, and a report of 2001 states each subsidiary's to the fen.
+
+    ITS TOTAL OPERATING REVENUE BEFORE ITS OPERATING REVENUE, where the key figures state both: a
+    trust's fees and a lessor's interest are in `营业总收入` alone (安信信托 FY2012: 475 m, and
+    `营业收入` 20 m, a twentieth of what it earned).
+
+    WHY: 346 company-years were stored a thousand or ten thousand times off, the table's unit
+    missing, wrong, misspelt, or cut by a line's end (`（单位：人民币万` / `元）`), and before 2019
+    no provider states the revenue to hold them against (`cninfo.rescale_misstated_units`)."""
+    said: float | None = None
+    key: tuple[float, int] | None = None  # the key figure, and the page it stands on
+    for page, text in enumerate(texts):
+        if key is not None and page > key[1] + 1:
+            break
+        flat = re.sub(r"[ \t\r\n]+", " ", unicodedata.normalize("NFKC", text))
+        for m in _REVENUE_STATED.finditer(flat):
+            if _NOT_ITS_OWN.search(flat[max(0, m.start() - 20) : m.start()]):
+                continue
+            if _QUARTERS.search(flat[max(0, m.start() - 60) : m.start()]):
+                continue
+            above = flat[max(0, m.start() - _KEY_FIGURES_REACH) : m.start()]
+            section = [k.start() for k in _KEY_FIGURES.finditer(above)]
+            value = float(m.group(3).replace(",", ""))
+            if not value:
+                continue
+            # `.00` is how some print thousands: 大唐发电's `77,598,143.00` under `单位:千元`.
+            to_the_fen = value >= 1e7 and re.search(r"\.(?!00)\d\d$", m.group(3)) is not None
+            unit = m.group(2) or next(
+                (u for u in sorted(_SCALE, key=len, reverse=True) if u in (m.group(1) or "")), None
+            )
+            if section and unit is None:
+                stated = [u.group(1) for u in _UNIT.finditer(above)]
+                unit = stated[-1] if stated else None
+                if to_the_fen and unit not in (None, "元"):
+                    continue  # ten million of ten thousands, to the fen: one of the two is wrong
+            unit = unit or m.group(4) or ("元" if to_the_fen else None)
+            if unit is None:
+                continue
+            if section:
+                if "总收入" in m[0]:
+                    return value * _SCALE[unit], True
+                key = key or (value * _SCALE[unit], page)
+            said = said if said is not None else value * _SCALE[unit]
+    return (said, False) if key is None else (key[0], True)
 
 
 def tidy_member_name(raw: str) -> str:
@@ -1853,6 +1938,64 @@ def reporting_period_from(text: str) -> str | None:
     return None
 
 
+#: A year as a page states it, in text whose spaces are taken out: `2 0 1 0年 度 报 告` (002088),
+#: `二零一四年年度報告` (交通銀行), `2025年年报` (601598). `2024年半年度报告` is no annual title.
+_CN_NUMERALS = "〇○零一二三四五六七八九"
+_TITLE_YEAR = re.compile(rf"(\d{{4,}}|[{_CN_NUMERALS}]{{4}})年年?度?[报報]")
+_YEAR_END = re.compile(rf"(\d{{4,}}|[{_CN_NUMERALS}]{{4}})年(?:12|十二)月(?:31|三十一)日")
+#: Pages read to tell which script a report is set in (`cn_script`).
+_SCRIPT_PAGES = 10
+#: Pages read for the year where the title does not settle it, and how many open pages may state
+#: no title before they are.
+_YEAR_PAGES = 60
+_TITLE_PAGES = 5
+
+
+def _last_year_of(run: str, before: int) -> int | None:
+    """The last plausible four digits of a run (`fiscal_year_end_from`) that come before a year."""
+    digits = "".join(_CN_DIGIT.get(c, c) for c in run)
+    for start in range(len(digits) - 4, -1, -1):
+        if 1990 <= (year := int(digits[start : start + 4])) < before:
+            return year
+    return None
+
+
+def fiscal_year_end_of(pages: Iterable[str], published: str, stated: str | None) -> str | None:
+    """The year a report covers, from its pages and the day it was published. `stated` is what its
+    title gave (`fiscal_year_end_from`), and stands wherever it is the year before publication.
+
+    A TITLE CAN NAME ANOTHER YEAR, AND THEN EVERY FIGURE IS FILED UNDER IT. 云南铝业 (000807) left
+    `2021 年年度报告全文` in the header of its FY2025 cover, and 三钢闽光 (002110) `2021年` on
+    FY2022's; a bank whose cover is an image is read from the first page that mentions last year's
+    report. Of 38,668 reports read, 643 held nothing newer than two years before their publication
+    (measured 2026-12-26), and some of those are real: a report corrected years later
+    (山河智能's FY2020 to FY2022, published 2024-10-31).
+
+    So the pages decide: the title a running header repeats on half of them, or else the latest
+    year end they state about as often as any other. A report states its own year end and the one
+    before it throughout, and a date in a contract once or twice. No year as late as the
+    publication's own can be the report's."""
+    year = int(published[:4])
+    if stated is not None and int(stated[:4]) == year - 1:
+        return stated
+    titles: Counter[int] = Counter()
+    ends: Counter[int] = Counter()
+    read = 0
+    for page in pages:
+        read += 1
+        text = re.sub(r"\s", "", page)
+        for pattern, found in ((_TITLE_YEAR, titles), (_YEAR_END, ends)):
+            found.update({y for m in pattern.finditer(text) if (y := _last_year_of(m[1], year))})
+    if titles:
+        repeated, on = max(titles.items(), key=lambda t: (t[1], t[0]))
+        if on * 2 >= read:
+            return f"{repeated}-12-31"
+    if ends:
+        often = max(ends.values())
+        return f"{max(y for y, on in ends.items() if on * 3 >= often)}-12-31"
+    return stated
+
+
 #: How close a split must come to its total. The tables are stated to the fen, and a 万元 table to
 #: 0.01 万元 a cell (100 yuan), so rounding is at most a few thousand yuan; SEC's 0.5% let five of
 #: 1225177612's six products, 18,395.9 m, pass for its stated 18,386.3 m. 0.01% refuses that and
@@ -1891,6 +2034,28 @@ def _merged(rows: Sequence[CnSegmentRow]) -> list[CnSegmentRow]:
     return out
 
 
+#: A total named after what it is of: 中煤能源 ends its industry table with `公司 1,480.57`.
+_THE_COMPANY = re.compile(r"^(?:本)?(?:公司|集团)$")
+
+
+def _company_rows_as_totals(rows: Sequence[CnSegmentRow]) -> list[CnSegmentRow]:
+    """The rows, a table's last row called `公司` marked as the total it is. Taken for a line, it
+    doubled 中煤能源's revenue in every year's split. Only a last row, and only one at least as
+    large as every other: `公司` beside `个人` is a kind of customer."""
+    last: dict[str, int] = {}
+    largest: dict[str, float] = {}
+    for n, row in enumerate(rows):
+        if row.parent is None and not row.kept:
+            last[row.axis] = n
+            largest[row.axis] = max(largest.get(row.axis, 0.0), row.revenue)
+    totals = {
+        n for axis, n in last.items()
+        if _THE_COMPANY.match(rows[n].name) and rows[n].revenue >= largest[axis]
+        and sum(r.axis == axis for r in rows) > 1
+    }  # fmt: skip
+    return [replace(r, stated_total=True) if n in totals else r for n, r in enumerate(rows)]
+
+
 def facts_from_rows(
     rows: Sequence[CnSegmentRow], period_ending: str, *, partial_lists: bool = False
 ) -> list[SegmentFact]:
@@ -1919,7 +2084,7 @@ def facts_from_rows(
     by its own sum (凤凰光学's positive `合并抵消` sums past its stated `合计`).
     """
     period_start = f"{int(period_ending[:4])}-01-01"
-    rows = _merged(rows)
+    rows = _company_rows_as_totals(_merged(rows))
     kept = [r for r in rows if r.kept]
     rows = [r for r in rows if not r.kept]
     by_axis: dict[str, list[CnSegmentRow]] = {}
@@ -2147,6 +2312,11 @@ def join_pages(
     )
 
 
+#: What a page holding a revenue table read by its columns says (`_by_columns`).
+_REVENUE_TABLE = re.compile(r"收入.{0,60}(成本|支出|比重|占)|金额.{0,30}占")
+_HOW_IT_SPLITS = re.compile(r"[分按].{0,8}(行业|产品|地区|区域|业务|板块)")
+
+
 def _older_heading_on(items: Sequence[TextItem]) -> bool:
     """Whether a page sets an older form's heading (`_OLDER_HEADING`) as a line of its own."""
     buckets: dict[int, list[TextItem]] = {}
@@ -2176,9 +2346,11 @@ def segment_facts_from_pdf(
     scan_pages: int = SCAN_PAGES,
     items_of: Callable[[object, int], list[TextItem]] | None = None,
     note: NoteVocabulary | None = None,
+    published: str | None = None,
 ) -> CnParseResult:
-    """Read one annual report: the period from the first page stating it, the tables from the first
-    page carrying the industry heading, read with the page after it (`join_pages`).
+    """Read one annual report: the period from the first page stating it, held against the day the
+    report was `published` (`fiscal_year_end_of`), the tables from the first page carrying the
+    industry heading, read with the page after it (`join_pages`).
 
     A report carrying no mandated heading is read from its `营业收入构成` table (`COMPOSITION`):
     Shenzhen's form, and the only split most Shenzhen reports state. Never both: the mandated
@@ -2196,7 +2368,12 @@ def segment_facts_from_pdf(
     table read once the reader learns its form must never take the note's figures away. 爱普股份
     (GD165419) read its note (日用香精 167.1 m, FY2025) until its tables, stated in whole yuan, were
     read; their one industry line (香精) splits nothing, and its products (日用香精 156.3 m) are
-    another measure. 国金证券's note restates its industry table to the yuan, so it stays unread."""
+    another measure. 国金证券's note restates its industry table to the yuan, so it stays unread.
+    And so is every report whose tables only their figures found (`_by_columns`): its note was read
+    before they were, and 顺丰控股's of FY2024 states its segments (速运及大件, 供应链及国际, 同城),
+    where its tables state an industry and its products.
+
+    The revenue the report itself states comes with what was read (`stated_revenue`)."""
     import pypdfium2 as pdfium
 
     itemise = items_of or page_items
@@ -2209,12 +2386,33 @@ def segment_facts_from_pdf(
 
     def read_items(document: object, index: int) -> list[TextItem]:
         if index not in itemised:
-            itemised[index] = itemise(document, index)
+            found = itemise(document, index)
+            if traditional:
+                found = [replace(i, s=cn_script.simplified(i.s)) for i in found]
+            itemised[index] = found
         return list(itemised[index])
 
     document = pdfium.PdfDocument(body)
+    traditional = cn_script.is_traditional(
+        document[i].get_textpage().get_text_range()
+        for i in range(min(_SCRIPT_PAGES, len(document)))
+    )
+
+    def with_revenue(read: CnParseResult) -> CnParseResult:
+        if not read.facts:
+            return read
+        pages = range(min(_STATED_PAGES, len(document)))
+        texts = (turned(document[i].get_textpage().get_text_range()) for i in pages)
+        stated, is_key = stated_revenue(texts)
+        return replace(read, revenue_stated=stated, revenue_is_key=is_key)
+
+    turned: Callable[[str], str] = cn_script.simplified if traditional else str
     try:
-        found = _tables(document, scan_pages, read_items)
+        found = _tables(document, scan_pages, read_items, published)
+        if found.period_ending is not None and not any(f.partition_id for f in found.facts):
+            columned = _by_columns(document, scan_pages, read_items, found.period_ending)
+            if columned is not None:
+                found = columned
         # A SECURITIES FIRM'S BUSINESS TABLE IS READ BESIDE ITS NOTE, never instead of it: the
         # note states each segment's operating profit and eliminations, which the business table
         # does not, and reports whose note was read before read as before, with the business lines
@@ -2223,21 +2421,82 @@ def segment_facts_from_pdf(
         # beside both.
         broker = any(f.axis == _BROKER_AXIS for f in found.facts)
         if (
-            (found.facts and not broker and _splits_the_business(found.facts))
+            (
+                found.facts
+                and not broker
+                and found.form != "columns"
+                and _splits_the_business(found.facts)
+            )
             or note is None
             or found.period_ending is None
         ):
-            return found
+            return with_revenue(found)
         from muffin_ingest.facets import cn_note
 
-        read = cn_note.read_document(document, found.period_ending, note, read_items)
+        read = cn_note.read_document(document, found.period_ending, note, read_items, turned)
         if not read.facts:
-            return found
-        return CnParseResult(
-            [*read.facts, *found.facts], read.pages[0], found.period_ending, form="note"
+            return with_revenue(found)
+        return with_revenue(
+            CnParseResult(
+                [*read.facts, *found.facts], read.pages[0], found.period_ending, form="note"
+            )
         )
     finally:
         document.close()
+
+
+def _by_columns(
+    document: Any,
+    scan_pages: int,
+    read_items: Callable[[object, int], list[TextItem]],
+    period: str,
+) -> CnParseResult | None:
+    """The page whose tables, read by their columns (`cn_columns`), split the revenue best. Tried
+    where no form placed anything, and only for tables that add up."""
+    from muffin_ingest.facets import cn_columns
+
+    best: tuple[tuple[int, int], CnParseResult] | None = None
+    above = 0  # the unit the page before stated last: an older one is another table's
+    for index in range(min(scan_pages, len(document))):
+        items = read_items(document, index)
+        stated = unit_stated_last(items, 0)
+        text = re.sub(r"\s", "", "".join(i.s for i in items))
+        if _REVENUE_TABLE.search(text) and _HOW_IT_SPLITS.search(text):
+            rules = page_rules(document, index)
+            if index + 1 < len(document):
+                items, rules = join_pages(
+                    items, rules, read_items(document, index + 1), page_rules(document, index + 1)
+                )
+            for half in _halves(items):
+                facts: list[SegmentFact] = []
+                for rows in cn_columns.tables_of(half, rules, above or None, int(period[:4])):
+                    done = {f.axis for f in facts if f.partition_id}
+                    more = [f for f in facts_from_rows(rows, period) if f.axis not in done]
+                    better = {f.axis for f in more if f.partition_id}
+                    facts = [f for f in facts if f.axis not in better]
+                    facts += [f for f in more if f.axis not in {g.axis for g in facts}]
+                split = Counter(
+                    f.axis for f in facts if f.partition_id and f.metric_code == "revenue"
+                )
+                if not split or any(abs(f.value) > _MOST_REVENUE for f in facts):
+                    continue
+                # The page that splits the revenue most ways, then into most parts.
+                found = (sum(n > 1 for n in split.values()), sum(split.values()))
+                if best is None or found > best[0]:
+                    best = found, CnParseResult(facts, index + 1, period, form="columns")
+        above = stated
+    return best[1] if best else None
+
+
+def _halves(items: Sequence[TextItem]) -> list[list[TextItem]]:
+    """A page's items, or each half's where two pages are set side by side (国货航 FY2025, 上海家化
+    FY2017): wider than an A4 page is tall, with nothing across its middle."""
+    if not items or max(_end(i) for i in items) < 860:
+        return [list(items)]
+    middle = 595.0
+    if any(i.x < middle - 4 and _end(i) > middle + 4 for i in items):
+        return [list(items)]
+    return [[i for i in items if i.x < middle], [i for i in items if i.x >= middle]]
 
 
 def _splits_the_business(facts: Sequence[SegmentFact]) -> bool:
@@ -2249,7 +2508,10 @@ def _splits_the_business(facts: Sequence[SegmentFact]) -> bool:
 
 
 def _tables(
-    document: Any, scan_pages: int, read_items: Callable[[object, int], list[TextItem]]
+    document: Any,
+    scan_pages: int,
+    read_items: Callable[[object, int], list[TextItem]],
+    published: str | None = None,
 ) -> CnParseResult:
     """The mandated, composition and older-form tables: the reader without the note stage."""
 
@@ -2318,6 +2580,18 @@ def _tables(
             carried = unit_stated_last(items, carried)
         return []
 
+    def covered(index: int) -> str | None:
+        """The period as page `index` states it, or as the whole report does."""
+        text = "".join(i.s for i in read_items(document, index))
+        stated = fiscal_year_end_from(text) or reporting_period_from(text)
+        if published is None or (stated is None and index < _TITLE_PAGES):
+            return stated
+        pages = (
+            document[i].get_textpage().get_text_range()
+            for i in range(min(_YEAR_PAGES, len(document)))
+        )
+        return fiscal_year_end_of(pages, published, stated)
+
     period: str | None = None
     carried = 1  # the unit the previous page stated last
     #: Pages carrying the composition heading's words, with the unit in force above each.
@@ -2326,7 +2600,7 @@ def _tables(
         items = read_items(document, index)
         text = "".join(i.s for i in items)
         if period is None:
-            period = fiscal_year_end_from(text) or reporting_period_from(text)
+            period = covered(index)
         if not any(h in text for h in _OPENING_HEADINGS):
             if _COMPOSITION_WORDS.search(text) and _composition_heading_on(items):
                 candidates.append((index, carried))

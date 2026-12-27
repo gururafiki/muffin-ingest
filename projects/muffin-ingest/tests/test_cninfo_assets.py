@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -487,6 +488,23 @@ def test_a_split_whose_unit_line_is_wrong_is_written_at_the_company_s_revenue(
     values = {Decimal(str(v)) for params in segment_inserts() for v in params
               if isinstance(v, (int, float, Decimal)) and not isinstance(v, bool)}  # fmt: skip
     assert Decimal("75661563300") in values and Decimal("7566156.33") not in values
+
+
+def test_a_split_is_put_right_by_the_revenue_its_own_report_states(
+    tmp_path: Path, provider: Cninfo
+) -> None:
+    """Before 2019 no provider states the revenue, so nothing is stored to compare with."""
+    rows = [CnSegmentRow("cninfo:分行业", "电力", 191_000_000_000_000.0, None)]
+    READER["result"] = replace(
+        cn_pdf.CnParseResult(cn_pdf.facts_from_rows(rows, "2025-12-31"), 13, "2025-12-31"),
+        revenue_stated=19_146_889_036.73,
+    )
+    result = run(tmp_path, instance_with(YANGTZE), [YANGTZE])
+    assert result.success
+    assert meta(result, "cninfo_segment")["units_rescaled"] == 2
+    values = {Decimal(str(v)) for params in segment_inserts() for v in params
+              if isinstance(v, (int, float, Decimal)) and not isinstance(v, bool)}  # fmt: skip
+    assert Decimal("19100000000") in values and Decimal("191000000000000") not in values
 
 
 def test_a_split_is_written_as_read_when_the_company_s_revenue_says_nothing(
