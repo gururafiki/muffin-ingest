@@ -104,6 +104,11 @@ HKEX_RUN: dict[str, str] = _limit(1800)
 #: budget and be asked for four times, five minutes each at worst.
 CVM_RUN: dict[str, str] = _limit(2700)
 
+#: ONE BUCKET OF WIKIDATA'S INDUSTRIES: about a dozen questions of 1-5 s, two seconds apart, so
+#: under a minute (2026-12-27). A refused one is asked again after five minutes, twice, and a slow
+#: one may take the service's own 60 seconds. Thirty minutes holds one slow try and both waits.
+WIKIDATA_RUN: dict[str, str] = _limit(1800)
+
 #: ONE ESEF RUN: five filers' lists and the annual reports due, one request every eight seconds,
 #: bounded by its own 15-minute budget. Thirty minutes is twice that budget.
 XBRL_ORG_RUN: dict[str, str] = _limit(1800)

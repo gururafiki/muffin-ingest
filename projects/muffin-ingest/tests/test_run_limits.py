@@ -87,6 +87,9 @@ def test_the_two_sweeps_get_room_for_their_work_and_the_rest_are_short() -> None
     budget.
 
     The visit after a report is the thirteenth: up to ~350 paced summary requests, within a budget.
+
+    Wikidata's industries are the fourteenth: a minute's questions, and five minutes before each of
+    two retries of a service that times out now and then.
     """
     limits = _limits()
     assert limits[SWEEP_SCHEDULE] == runtime.PRICE_RUN[MAX_RUNTIME_SECONDS_TAG]
@@ -100,6 +103,7 @@ def test_the_two_sweeps_get_room_for_their_work_and_the_rest_are_short() -> None
         PROBE_SCHEDULE,
         INDEX_SCHEDULE,
         DATASET_SCHEDULE,
+        "wikidata_industries",
         "cninfo_filers_floor",
         "cninfo_retention",
         "dart_corp_codes",

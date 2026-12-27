@@ -29,6 +29,7 @@ PROVIDERS = {
     "openfigi_filter",
     "openfigi_mapping",
     "sec",
+    "wikidata",
     "xbrl_org",
     "yfinance",
 }
