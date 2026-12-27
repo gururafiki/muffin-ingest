@@ -2042,6 +2042,50 @@
       ],
       "tags": {}
     },
+    "raw_wikidata_industry": {
+      "automation_condition": null,
+      "backfill_policy": {
+        "max_partitions_per_run": 1,
+        "type": "MULTI_RUN"
+      },
+      "code_version": null,
+      "deps": {},
+      "execution_type": "MATERIALIZATION",
+      "freshness_policy": {
+        "fail_window_seconds": 864000.0,
+        "kind": "time_window",
+        "warn_window_seconds": null
+      },
+      "group_name": "industries",
+      "io_manager_key": "parquet_io",
+      "kinds": [
+        "parquet",
+        "wikidata"
+      ],
+      "owners": [],
+      "partitions": {
+        "keys": [
+          "00",
+          "01",
+          "02",
+          "03",
+          "04",
+          "05",
+          "06",
+          "07",
+          "08",
+          "09",
+          "10",
+          "11",
+          "12"
+        ],
+        "kind": "static"
+      },
+      "pools": [
+        "wikidata"
+      ],
+      "tags": {}
+    },
     "raw_yahoo_after_report": {
       "automation_condition": null,
       "backfill_policy": {
@@ -3009,6 +3053,51 @@
       ],
       "tags": {}
     },
+    "security_wikidata_industry": {
+      "automation_condition": null,
+      "backfill_policy": {
+        "max_partitions_per_run": 1,
+        "type": "MULTI_RUN"
+      },
+      "code_version": null,
+      "deps": {
+        "raw_wikidata_industry": "IdentityPartitionMapping"
+      },
+      "execution_type": "MATERIALIZATION",
+      "freshness_policy": {
+        "fail_window_seconds": 864000.0,
+        "kind": "time_window",
+        "warn_window_seconds": null
+      },
+      "group_name": "industries",
+      "io_manager_key": "io_manager",
+      "kinds": [
+        "postgres"
+      ],
+      "owners": [],
+      "partitions": {
+        "keys": [
+          "00",
+          "01",
+          "02",
+          "03",
+          "04",
+          "05",
+          "06",
+          "07",
+          "08",
+          "09",
+          "10",
+          "11",
+          "12"
+        ],
+        "kind": "static"
+      },
+      "pools": [
+        "sql"
+      ],
+      "tags": {}
+    },
     "symbol_security": {
       "automation_condition": "on a symbol, security or listing change, or daily (4697d16f40b3)",
       "backfill_policy": null,
@@ -3864,6 +3953,31 @@
       ],
       "partitions": null
     },
+    "wikidata_industries": {
+      "assets": [
+        "raw_wikidata_industry",
+        "security_wikidata_industry"
+      ],
+      "ops": [],
+      "partitions": {
+        "keys": [
+          "00",
+          "01",
+          "02",
+          "03",
+          "04",
+          "05",
+          "06",
+          "07",
+          "08",
+          "09",
+          "10",
+          "11",
+          "12"
+        ],
+        "kind": "static"
+      }
+    },
     "yahoo_after_report": {
       "assets": [
         "raw_yahoo_after_report",
@@ -4113,6 +4227,12 @@
       "default_status": "RUNNING",
       "execution_timezone": "UTC",
       "job": "__anonymous_asset_job_weekly_registries"
+    },
+    "wikidata_industries": {
+      "cron_schedule": "30 4 * * 1",
+      "default_status": "RUNNING",
+      "execution_timezone": null,
+      "job": "wikidata_industries"
     },
     "yahoo_after_report": {
       "cron_schedule": "20 3 * * *",
