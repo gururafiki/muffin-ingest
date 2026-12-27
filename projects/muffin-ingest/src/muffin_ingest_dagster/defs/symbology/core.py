@@ -1,6 +1,7 @@
 """Stage 2 of the symbology family: raw parsed and normalised into core rows."""
 
 from collections.abc import Sequence
+from datetime import timedelta
 from typing import Any
 
 import dagster as dg
@@ -59,6 +60,8 @@ def _abroad(conn: Any) -> list[sym.AbroadVenue]:
     pool="sql",
     group_name="symbology",
     kinds={"postgres"},
+    # Something is due every day: a missing symbol is asked about again on its own day of a month.
+    freshness_policy=dg.FreshnessPolicy.time_window(fail_window=timedelta(days=3)),
     # EAGER, MINUS THE WAIT ON THE ONE RUNG NOTHING WILL EVER MATERIALISE.
     #
     # `eager()` will not fire while ANY upstream partition is missing, and `raw_yahoo_symbol`

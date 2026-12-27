@@ -885,7 +885,11 @@
         "raw_price_chart": "IdentityPartitionMapping"
       },
       "execution_type": "MATERIALIZATION",
-      "freshness_policy": null,
+      "freshness_policy": {
+        "fail_window_seconds": 129600.0,
+        "kind": "time_window",
+        "warn_window_seconds": null
+      },
       "group_name": "prices",
       "io_manager_key": "postgres_io",
       "kinds": [
@@ -1331,7 +1335,11 @@
       "code_version": null,
       "deps": {},
       "execution_type": "MATERIALIZATION",
-      "freshness_policy": null,
+      "freshness_policy": {
+        "fail_window_seconds": 259200.0,
+        "kind": "time_window",
+        "warn_window_seconds": null
+      },
       "group_name": "symbology",
       "io_manager_key": "parquet_io",
       "kinds": [
@@ -1357,7 +1365,11 @@
       "code_version": null,
       "deps": {},
       "execution_type": "MATERIALIZATION",
-      "freshness_policy": null,
+      "freshness_policy": {
+        "fail_window_seconds": 259200.0,
+        "kind": "time_window",
+        "warn_window_seconds": null
+      },
       "group_name": "symbology",
       "io_manager_key": "parquet_io",
       "kinds": [
@@ -1718,7 +1730,11 @@
       "code_version": null,
       "deps": {},
       "execution_type": "MATERIALIZATION",
-      "freshness_policy": null,
+      "freshness_policy": {
+        "fail_window_seconds": 129600.0,
+        "kind": "time_window",
+        "warn_window_seconds": null
+      },
       "group_name": "prices",
       "io_manager_key": "parquet_io",
       "kinds": [
@@ -3100,7 +3116,11 @@
         "raw_yahoo_symbol": "IdentityPartitionMapping"
       },
       "execution_type": "MATERIALIZATION",
-      "freshness_policy": null,
+      "freshness_policy": {
+        "fail_window_seconds": 259200.0,
+        "kind": "time_window",
+        "warn_window_seconds": null
+      },
       "group_name": "symbology",
       "io_manager_key": "io_manager",
       "kinds": [

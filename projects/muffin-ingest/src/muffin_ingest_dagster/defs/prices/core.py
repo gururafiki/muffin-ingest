@@ -29,6 +29,7 @@ _loaded_rows = partitioned.loaded_rows
     group_name="prices",
     kinds={"postgres"},
     metadata={"table": "market.price_bar", "conflict": ["security_id", "trade_date"]},
+    freshness_policy=dg.FreshnessPolicy.time_window(fail_window=timedelta(hours=36)),
     description="Each security's chart documents as daily bars, labelled with the quote currency.",
 )
 def price_bar_history(

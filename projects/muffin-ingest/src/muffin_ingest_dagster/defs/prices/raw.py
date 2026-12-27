@@ -300,6 +300,9 @@ def _collect_charts(
     # at `fetched_at`. A full history that answers replaces the file (`partitioned.Complete`); an
     # extension is appended to it.
     metadata={"merge_on": ["security_id", "fetched_at"]},
+    # A slice of the securities every night. A partition is one security, whose own turn comes every
+    # few days; the policy reads the newest of them, which is the lane's.
+    freshness_policy=dg.FreshnessPolicy.time_window(fail_window=timedelta(hours=36)),
     description="Each security's Yahoo chart documents: its whole history, then a week per visit.",
 )
 def raw_price_chart(
