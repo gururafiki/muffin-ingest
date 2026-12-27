@@ -175,8 +175,13 @@ def company_facts(
                     "enterprise_value",
                     "market_cap",
                     "market_cap_currency",
+                    "market_cap_as_of",
                     "raw",
                 ],
+                # YAHOO LEAVES THE CAP OUT OF SOME ANSWERS (94 companies in the week of 2026-12-27,
+                # Kweichow Moutai among them) and states it again the next week. The three move
+                # together, so a held cap keeps its currency and its date.
+                keep_when_null=["market_cap", "market_cap_currency", "market_cap_as_of"],
             )
             reporting = update_existing(
                 cur,
