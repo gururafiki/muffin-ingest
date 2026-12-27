@@ -1,11 +1,9 @@
-"""The listing derivation's Dagster side: a thin caller, the check that gates the swap, and when it
-fires.
+"""The listing derivation's Dagster side: a thin caller, and when it fires.
 
 The rules themselves are SQL, tested against real Postgres in muffin-deployment
 (`stack/supabase/tests/a-listing-is-derived-from-the-directory.sql`) and mutation-proven there on
-2026-09-30. What this side owns is that the function's counts reach the materialization, that the
-legacy-coverage check fails on exactly the state Stage 2c would break, and that the asset fires at
-all while its upstreams hold unmaterialised partitions.
+2026-09-30. What this side owns is that the function's counts reach the materialization, and that
+the asset fires at all while its upstreams hold unmaterialised partitions.
 """
 
 from __future__ import annotations
@@ -27,7 +25,7 @@ COUNTS: dict[str, int] = {
     "changed": 0,
     "retracted": 0,
     "primary_by_symbol": 10227,
-    "primary_by_legacy_venue": 972,
+    "primary_kept": 972,
     "primary_by_home_venue": 16,
     "without_primary": 261,
     "primaries_demoted": 0,
@@ -53,8 +51,6 @@ class _Cursor:
         if text == "select market.derive_security_listing()":
             # psycopg decodes a jsonb result to a dict.
             self._rows = [(dict(self._db.counts),)]
-        elif "from market.listing l where l.is_primary" in text:
-            self._rows = list(self._db.legacy_rows)
         else:
             raise AssertionError(f"unexpected query: {text[:120]}")
 
@@ -76,8 +72,6 @@ class _Conn:
 class FakePostgres(Postgres):
     executed: ClassVar[list[str]] = []
     counts: ClassVar[dict[str, int]] = {}
-    #: (legacy venue, same venue, other venue, lost, legacy only) — the check's query, per venue.
-    legacy_rows: ClassVar[list[tuple[Any, ...]]] = []
 
     @contextmanager
     def connect(self) -> Iterator[Any]:
@@ -99,41 +93,6 @@ def test_the_asset_calls_the_derivation_and_records_what_it_did() -> None:
     assert len(events) == 1
     recorded = {k: v.value for k, v in events[0].metadata.items()}
     assert recorded == COUNTS
-
-
-def _check(rows: list[tuple[Any, ...]]) -> dg.AssetCheckResult:
-    from muffin_ingest_dagster.defs.discovery.checks import listing_covers_legacy
-
-    FakePostgres.executed = []
-    FakePostgres.legacy_rows = rows
-    result = listing_covers_legacy(FakePostgres())
-    assert isinstance(result, dg.AssetCheckResult)
-    return result
-
-
-def test_the_check_fails_on_a_security_that_would_lose_its_primary_and_names_the_venue() -> None:
-    """LOST IS THE ONE STATE THE SWAP BREAKS: the security has derived lines and none became
-    primary, so once `market.listing` is a view over `security_listing` its display symbol and
-    currency go. The production shape was 177 of 182 on the US venue, past the directory's cap."""
-    result = _check([("US", 900, 5, 177, 30), ("AT", 100, 2, 0, 0), ("HK", 50, 0, 5, 0)])
-
-    assert result.passed is False
-    assert result.severity == dg.AssetCheckSeverity.WARN
-    assert result.metadata["lost"].value == 182
-    assert result.metadata["lost_by_legacy_venue"].value == "US 177, HK 5"
-    assert result.metadata["legacy_primaries"].value == 1269
-
-
-def test_another_venue_or_no_line_at_all_does_not_fail_it() -> None:
-    """THE OTHER TWO STATES ARE NOT THE SWAP'S PROBLEM, and failing on them would make the gate
-    unpassable. A primary on another venue is the held symbol naming a sibling line (AT and AU both
-    spell `.AX`); a security with no derived line at all keeps its legacy row through 2c."""
-    result = _check([("US", 900, 54, 0, 899)])
-
-    assert result.passed is True
-    assert result.metadata["other_venue"].value == 54
-    assert result.metadata["legacy_only"].value == 899
-    assert result.metadata["lost_by_legacy_venue"].value == "none"
 
 
 #: Two evaluations 30 s apart at midday: no cron tick of the daily floor falls between them, so

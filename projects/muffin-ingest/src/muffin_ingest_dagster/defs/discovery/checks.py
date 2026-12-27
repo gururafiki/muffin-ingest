@@ -4,7 +4,6 @@ from typing import Any
 
 import dagster as dg
 
-from muffin_ingest_dagster.defs.discovery.derived import security_listing
 from muffin_ingest_dagster.defs.discovery.partitions import SWEEP_PARTITIONS
 from muffin_ingest_dagster.defs.discovery.queries import directory_queries
 from muffin_ingest_dagster.defs.discovery.raw import raw_exchange_sweep
@@ -148,74 +147,3 @@ def _every_query(context: dg.AssetCheckExecutionContext) -> list[str]:
     """
     instance: Any = context.instance
     return sorted(instance.get_dynamic_partitions(SWEEP_PARTITIONS))
-
-
-#: Per legacy primary venue, where the derived primary landed. `market.listing` is the edge's table
-#: and nothing writes it any more. Stage 2c renames it `listing_legacy`; this check then reads that
-#: name, and goes when the table does.
-LISTING_AGAINST_LEGACY = """
-with legacy as (
-  select l.security_id, l.exch_code from market.listing l where l.is_primary
-), derived as (
-  select sl.security_id, v.exch_code
-    from market.security_listing sl
-    join market.venue_listing v using (figi)
-   where sl.is_primary
-), lines as (
-  select distinct security_id from market.security_listing
-)
-select lg.exch_code,
-       count(*) filter (where d.exch_code = lg.exch_code),
-       count(*) filter (where d.exch_code <> lg.exch_code),
-       count(*) filter (where d.security_id is null and ln.security_id is not null),
-       count(*) filter (where ln.security_id is null)
-  from legacy lg
-  left join derived d using (security_id)
-  left join lines ln using (security_id)
- group by lg.exch_code
-"""
-
-
-@dg.asset_check(asset=security_listing, blocking=False)
-def listing_covers_legacy(postgres: Postgres) -> dg.AssetCheckResult:
-    """Does every security the legacy table gives a primary listing get one when derived?
-
-    TRANSITIONAL, AND IT GATES STAGE 2C, which makes `market.listing` a view over
-    `security_listing`. Two views read its primary row: `security_symbol` (the symbol the app
-    shows) and `security_currency` (the currency a price is labelled in). A security the legacy
-    table places and the derivation does not would lose both at the swap.
-
-    THREE STATES, AND ONLY ONE FAILS. Measured on production before the derivation shipped:
-    - PLACED, on the legacy venue (10,983) or another one (54). Another venue is expected where the
-      held symbol names a sibling line: AT and AU both spell `.AX`.
-    - LOST (182): the security has derived lines and none became primary. This is what the swap
-      would break. 177 of the 182 are US, because the directory stops at OpenFIGI's 15,000-result
-      cap and holds no US line for them.
-    - LEGACY ONLY (899): no derived line at all, because the security has no share class or none of
-      its lines is in the directory. Reported, not failed: 2c keeps their legacy rows.
-    """
-    with postgres.connect() as conn, conn.cursor() as cur:
-        cur.execute(LISTING_AGAINST_LEGACY)
-        rows = cur.fetchall()
-    same = sum(int(r[1]) for r in rows)
-    other = sum(int(r[2]) for r in rows)
-    lost = sum(int(r[3]) for r in rows)
-    legacy_only = sum(int(r[4]) for r in rows)
-    lost_by_venue = sorted(
-        ((str(r[0]), int(r[3])) for r in rows if r[3]), key=lambda x: (-x[1], x[0])
-    )
-    return dg.AssetCheckResult(
-        passed=lost == 0,
-        severity=dg.AssetCheckSeverity.WARN,
-        metadata={
-            "legacy_primaries": same + other + lost + legacy_only,
-            "same_venue": same,
-            "other_venue": other,
-            "lost": lost,
-            "legacy_only": legacy_only,
-            # NAMED BY VENUE, because the cause is usually a venue: the US lines past the cap.
-            "lost_by_legacy_venue": ", ".join(f"{v} {n}" for v, n in lost_by_venue[:10]) or "none",
-            "note": "a LOST security has derived lines and no derived primary, and would lose its "
-            "display symbol and currency when market.listing becomes a view over security_listing",
-        },
-    )

@@ -1147,7 +1147,7 @@ def _exxon(sec: Sec) -> None:
     sec.filer(XOM, _without_pages(AAPL_SUB), None, XOM_NEW_FACTS)
     FILERS[:] = [(XOM, ["s-xom"])]
     ANSWERS[SUCCESSIONS_MARK] = [(XOM, XOM_ACC, "8-K12B", XOM_DAY)]
-    ANSWERS["join market.listing l"] = [(XOM, ["XOM"])]
+    ANSWERS["from market.listing l"] = [(XOM, ["XOM"])]
 
 
 def run_succession(
