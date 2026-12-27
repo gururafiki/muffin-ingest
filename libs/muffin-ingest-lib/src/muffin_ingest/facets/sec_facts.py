@@ -156,6 +156,8 @@ class Sum:
 
     Each part is a list of ways to state it, best first; a way naming two concepts takes the ones
     stated. The sum needs EVERY part: one part alone is that part, and ranks as its own tag does.
+    Unless `every` is false: then the parts are the only names a filer has for the line, and those
+    it states are the line.
     """
 
     metric_code: str
@@ -164,7 +166,23 @@ class Sum:
     parts: tuple[tuple[tuple[str, ...], ...], ...]
     #: Between the names of the whole and of a part (`market.xbrl_fact_concept`).
     priority: int
+    every: bool = True
+    #: Only where the first part is larger than the second, whose name some filers use for both: a
+    #: whole is not smaller than its part.
+    first_larger: bool = False
 
+
+_NONCURRENT_BONDS = (
+    ("NoncurrentPortionOfNoncurrentBondsIssued",),
+    ("NoncurrentPortionOfNoncurrentNotesAndDebenturesIssued",),
+)
+_NONCURRENT_LOANS = (
+    ("NoncurrentPortionOfNoncurrentLoansReceived",),
+    (
+        "NoncurrentPortionOfNoncurrentSecuredBankLoansReceived",
+        "NoncurrentPortionOfNoncurrentUnsecuredBankLoansReceived",
+    ),
+)
 
 #: MEASURED 2026-12-27 against Yahoo's figure for the same company and year. Depreciation with the
 #: amortisation of intangibles is right 329 times where depreciation alone is 19. Current debt as
@@ -194,6 +212,58 @@ SUMS = (
         "ifrs-full",
         ((("CurrentPortionOfNoncurrentBorrowings",),), (("ShorttermBorrowings",),)),
         105,
+    ),
+    # A HEALTH INSURER SELLS DRUGS AND PAYS FOR CARE, and tags the two costs apart: UnitedHealth's
+    # 50.7bn of products beside 314bn of care read as its whole cost. The two are Yahoo's figure in
+    # every year of UnitedHealth and CVS.
+    Sum(
+        "cost_of_revenue",
+        "cost of goods and services plus policyholder benefits",
+        "us-gaap",
+        (
+            (("CostOfGoodsAndServicesSold",),),
+            (
+                ("PolicyholderBenefitsAndClaimsIncurredNet",),
+                ("PolicyholderBenefitsAndClaimsIncurredHealthCare",),
+            ),
+        ),
+        105,
+    ),
+    # A FILER WITH NO NAME FOR ITS LONG-TERM DEBT names what it owes: convertible notes, a credit
+    # line, senior notes. Those stated are its debt 326 times of 400, where none was read.
+    Sum(
+        "long_term_debt",
+        "the long-term notes, loans and credit lines stated",
+        "us-gaap",
+        (
+            (("ConvertibleDebtNoncurrent",), ("ConvertibleLongTermNotesPayable",)),
+            (("LongTermLineOfCredit",),),
+            (("SeniorLongTermNotes",),),
+            (("SecuredLongTermDebt",),),
+            (("UnsecuredLongTermDebt",),),
+            (("OtherLongTermDebtNoncurrent",),),
+            (("LongTermLoansPayable",), ("LongTermLoansFromBank",)),
+        ),
+        60,
+        every=False,
+    ),
+    # THE SAME UNDER IFRS: bonds and bank loans, no total. Right 16 times of 16.
+    Sum(
+        "long_term_debt",
+        "noncurrent bonds plus noncurrent loans",
+        "ifrs-full",
+        (_NONCURRENT_BONDS, _NONCURRENT_LOANS),
+        70,
+    ),
+    # `LongtermBorrowings` is the whole for most filers and the bank loans alone for some: TSMC's
+    # 32bn beside 927bn of bonds. It is the loans where it is less than the bonds.
+    Sum(
+        "long_term_debt",
+        "noncurrent bonds plus long-term borrowings",
+        "ifrs-full",
+        (_NONCURRENT_BONDS, (("LongtermBorrowings",),)),
+        85,
+        first_larger=True,
     ),
     Sum("revenue", BANK_REVENUE, "us-gaap", tuple(((c,),) for c in BANK_LINES), 0),
 )
@@ -569,7 +639,7 @@ def revenue_is_whole(facts: Iterable[Fact], yahoo: Mapping[tuple[str, date], flo
 
 
 def summed(line: Sum, facts: Iterable[Fact]) -> list[Fact]:
-    """A line's parts added up, for every filing and period that states each of them.
+    """A line's parts added up, for every filing and period that states each of them (`Sum`).
 
     FROM ONE FILING, so a figure restated in a later one is never added to one that was not.
     """
@@ -585,10 +655,16 @@ def summed(line: Sum, facts: Iterable[Fact]) -> list[Fact]:
         values: list[float] = []
         for part in line.parts:
             way = next((w for w in part if any(c in stated for c in w)), None)
-            if way is None:
+            if way is not None:
+                values.append(sum(stated[c].value for c in way if c in stated))
+            elif line.every:
                 break
-            values.append(sum(stated[c].value for c in way if c in stated))
         else:
+            if line.first_larger and values[0] <= values[1]:
+                continue
+            # A line of zeros says only that nothing of these is owed.
+            if not line.every and not any(values):
+                continue
             any_part = next(iter(stated.values()))
             out.append(replace(any_part, taxonomy=COMPUTED, concept=line.name, value=sum(values)))
     return out
