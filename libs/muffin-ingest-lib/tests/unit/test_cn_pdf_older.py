@@ -990,6 +990,13 @@ def test_the_first_page_that_states_it_is_believed() -> None:
     assert cn_pdf.stated_revenue(["实现营业收入 5.00 亿元", pages[1]]) == (3e7, True)
     said = ["实现营业收入 5.00 亿元", "实现营业收入 6.00 亿元"]
     assert cn_pdf.stated_revenue(said) == (5e8, False)
+    # A trust's fees are in its total operating revenue alone, stated after its operating revenue,
+    # on that page or the next: 安信信托 FY2012.
+    trust = KEY + "营业收入 20,345,933.78 47,192,260.06"
+    whole = KEY + "营业总收入 475,305,400.02 485,006,465.51"
+    assert cn_pdf.stated_revenue([trust + " 归属于 " + whole]) == (475_305_400.02, True)
+    assert cn_pdf.stated_revenue([trust, whole]) == (475_305_400.02, True)
+    assert cn_pdf.stated_revenue([trust, "", whole]) == (20_345_933.78, True)
     # The section reaches so far and no further.
     assert cn_pdf.stated_revenue([KEY + "一" * 420 + "营业收入 30,000,000.00"]) == (3e7, False)
 

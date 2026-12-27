@@ -534,11 +534,18 @@ def stated_revenue(texts: Iterable[str]) -> tuple[float | None, bool]:
     a subsidiary's, taken only where no page has the first: 云铝股份 draws `营业收入（亿元）` with
     last year's beside this year's, and a report of 2001 states each subsidiary's to the fen.
 
+    ITS TOTAL OPERATING REVENUE BEFORE ITS OPERATING REVENUE, where the key figures state both: a
+    trust's fees and a lessor's interest are in `营业总收入` alone (安信信托 FY2012: 475 m, and
+    `营业收入` 20 m, a twentieth of what it earned).
+
     WHY: 346 company-years were stored a thousand or ten thousand times off, the table's unit
     missing, wrong, misspelt, or cut by a line's end (`（单位：人民币万` / `元）`), and before 2019
     no provider states the revenue to hold them against (`cninfo.rescale_misstated_units`)."""
     said: float | None = None
-    for text in texts:
+    key: tuple[float, int] | None = None  # the key figure, and the page it stands on
+    for page, text in enumerate(texts):
+        if key is not None and page > key[1] + 1:
+            break
         flat = re.sub(r"[ \t\r\n]+", " ", unicodedata.normalize("NFKC", text))
         for m in _REVENUE_STATED.finditer(flat):
             if _NOT_ITS_OWN.search(flat[max(0, m.start() - 20) : m.start()]):
@@ -561,9 +568,11 @@ def stated_revenue(texts: Iterable[str]) -> tuple[float | None, bool]:
             if unit is None:
                 continue
             if section:
-                return value * _SCALE[unit], True
+                if "总收入" in m[0]:
+                    return value * _SCALE[unit], True
+                key = key or (value * _SCALE[unit], page)
             said = said if said is not None else value * _SCALE[unit]
-    return said, False
+    return (said, False) if key is None else (key[0], True)
 
 
 def tidy_member_name(raw: str) -> str:
