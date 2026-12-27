@@ -170,6 +170,8 @@ class Sum:
     #: Only where the first part is larger than the second, whose name some filers use for both: a
     #: whole is not smaller than its part.
     first_larger: bool = False
+    #: A figure the filing states apart that is taken away; without it there is no sum.
+    less: str | None = None
 
 
 _NONCURRENT_BONDS = (
@@ -189,6 +191,17 @@ _NONCURRENT_LOANS = (
 #: the sum of its parts is right 3,278 times of 4,193, for 1,581 read as the current part of
 #: long-term debt alone, which leaves out commercial paper and bank loans.
 SUMS = (
+    # A COMPANY WITH MINORITY OWNERS may state only the profit it shares with them, and their share.
+    # Its own is the difference: Yahoo's figure 140 times where the shared profit is 3 (2026-12-27).
+    # Texas Roadhouse, Welltower. Its own word for it, where it has one, comes first.
+    Sum(
+        "net_income",
+        "profit less the share of minority owners",
+        "us-gaap",
+        ((("ProfitLoss",),),),
+        75,
+        less="NetIncomeLossAttributableToNoncontrollingInterest",
+    ),
     Sum(
         "depreciation",
         "depreciation plus amortization of intangibles",
@@ -368,6 +381,14 @@ class Normalised:
 _PROXY = re.compile(r"14[AC](/A)?$")
 
 
+def _names(line: Sum) -> list[str]:
+    """Every concept a sum reads."""
+    return [
+        *(c for part in line.parts for way in part for c in way),
+        *([line.less] if line.less else []),
+    ]
+
+
 def concepts(conn: Any) -> list[Concept]:
     """Every concept read, refusing one that two metrics name.
 
@@ -385,7 +406,7 @@ def concepts(conn: Any) -> list[Concept]:
         # A bank's revenue is read as a sum only for a bank (`for_company`).
         if line.name != BANK_REVENUE:
             found.append(Concept(line.metric_code, COMPUTED, line.name, line.priority, "USD"))
-        for concept in dict.fromkeys(c for part in line.parts for way in part for c in way):
+        for concept in dict.fromkeys(_names(line)):
             if (line.taxonomy, concept) not in held_already and line.name != BANK_REVENUE:
                 held_already.add((line.taxonomy, concept))
                 found.append(Concept(PART, line.taxonomy, concept, 0, "USD"))
@@ -656,8 +677,12 @@ def summed(line: Sum, facts: Iterable[Fact]) -> list[Fact]:
     """A line's parts added up, for every filing and period that states each of them (`Sum`).
 
     FROM ONE FILING, so a figure restated in a later one is never added to one that was not.
+
+    ONE DEBT UNDER TWO NAMES IS ONE DEBT. T-Mobile states the 5,164m due in 2023 both as the
+    current part of its long-term debt and as short-term borrowings. Where the two are the same
+    figure, Yahoo's is that figure 27 times and twice it never (2026-12-27).
     """
-    wanted = {c for part in line.parts for way in part for c in way}
+    wanted = set(_names(line))
     held: dict[tuple[str | None, date | None, date, str], dict[str, Fact]] = {}
     for fact in facts:
         if fact.taxonomy == line.taxonomy and fact.concept in wanted:
@@ -676,6 +701,12 @@ def summed(line: Sum, facts: Iterable[Fact]) -> list[Fact]:
         else:
             if line.first_larger and values[0] <= values[1]:
                 continue
+            if line.less is not None:
+                if line.less not in stated:
+                    continue
+                values.append(-stated[line.less].value)
+            if line.metric_code.endswith("_debt"):
+                values = list(dict.fromkeys(values))
             # A line of zeros says only that nothing of these is owed.
             if not line.every and not any(values):
                 continue
@@ -788,6 +819,23 @@ def for_company(
                 last = min((c.priority for c in out if c.concept in names), default=0) - 1
                 out = [replace(c, priority=last) if c.concept == name else c for c in out]
                 stats["whole_is_a_part"] += 1
+    # A TOTAL OF DEPRECIATION AND AMORTISATION THAT IS NO MORE THAN THE DEPRECIATION leaves the
+    # amortisation stated beside it out. The two added up are Yahoo's figure 144 times there, the
+    # total 36 (2026-12-27); above the depreciation the total is right.
+    parts = next(line for line in SUMS if line.metric_code == "depreciation")
+    alone, amortisation = _names(parts)
+    for name in WHOLES["depreciation"]:
+        beside = [
+            (v[name], v[alone])
+            for v in _latest(
+                facts, {name, alone, amortisation}, lambda f: (f.start, f.end)
+            ).values()
+            if len(v) == 3 and v[amortisation]
+        ]
+        if 2 * sum(a <= b * (1 + SAME_FIGURE) for a, b in beside) > len(beside):
+            last = parts.priority - 1
+            out = [replace(c, priority=last) if c.concept == name else c for c in out]
+            stats["whole_leaves_out_amortisation"] += 1
     return out
 
 
