@@ -60,6 +60,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
+from types import MappingProxyType
 from typing import Any, Literal, cast
 
 from muffin_ingest.facets import fiscal
@@ -129,6 +130,12 @@ CONTRACT_REVENUE = (
     "RevenueFromContractWithCustomerExcludingAssessedTax",
     "RevenueFromContractWithCustomerIncludingAssessedTax",
 )
+
+#: A BANK'S REVENUE is the interest it keeps and everything else it earns. Most banks tag the two
+#: and no total, so the reader adds them, per filing (`bank_revenue`).
+BANK_LINES = ("InterestIncomeExpenseNet", "NoninterestIncome")
+COMPUTED = "computed"
+BANK_REVENUE = "net interest income plus noninterest income"
 
 #: Two statements of one figure: equal but for rounding and a small reclassification.
 SAME_FIGURE = 0.01
@@ -460,6 +467,77 @@ def revenue_is_whole(facts: Iterable[Fact], yahoo: Mapping[tuple[str, date], flo
     return above * 2 <= differ
 
 
+def bank_revenue(facts: Iterable[Fact]) -> list[Fact]:
+    """The sum of the two bank lines, for every filing and period that states both.
+
+    FROM ONE FILING, so a figure restated in a later one is never added to one that was not.
+    """
+    held: dict[tuple[str | None, date, date, str], dict[str, Fact]] = {}
+    for fact in facts:
+        if fact.taxonomy == "us-gaap" and fact.concept in BANK_LINES and fact.start is not None:
+            held.setdefault((fact.accession, fact.start, fact.end, fact.unit), {})[fact.concept] = (
+                fact
+            )
+    return [
+        replace(
+            two[BANK_LINES[0]],
+            taxonomy=COMPUTED,
+            concept=BANK_REVENUE,
+            value=sum(f.value for f in two.values()),
+        )
+        for two in held.values()
+        if len(two) == len(BANK_LINES)
+    ]
+
+
+def _bank_reading(concepts: Sequence[Concept], facts: Sequence[Fact]) -> list[Concept] | None:
+    """How a bank's revenue is read, or None for a company that is not one.
+
+    A BANK is a filer whose contract revenue, where it states any, is less than the two bank lines
+    together: a retailer with a lending arm states both lines and sells far more. Its contract
+    revenue is its fees, and was served as its revenue: Fifth Third's 577m for 2023, of 8.7bn. Of
+    499 yearly figures like it, none agreed with Yahoo; the sum is a median 2% away from Yahoo's
+    figure, which leaves some gains out (measured 2026-12-27, 302 banks).
+
+    ITS OWN WORD FOR THE WHOLE GOES FIRST WHERE IT IS THE SUM (JPMorgan), so a stated figure is not
+    marked as computed. Where the two differ the sum is right or closer in 123 of 130 figures,
+    because `Revenues` is then a bank's gross interest (Mitsubishi UFJ, 11.9tn yen for 6.9tn) or one
+    division's (Zions, 662m for 3,385m): it is not read for that bank.
+    """
+    sums = [f for f in bank_revenue(facts)]
+    if not sums:
+        return None
+
+    def period(fact: Fact) -> Hashable:
+        return (fact.start, fact.end)
+
+    whole_and_part = _latest(facts, {*WHOLE_REVENUE, *CONTRACT_REVENUE}, period)
+    latest: dict[Hashable, Fact] = {}
+    for fact in sums:
+        if period(fact) not in latest or _vintage(fact) >= _vintage(latest[period(fact)]):
+            latest[period(fact)] = fact
+    banking = both = agree = 0
+    for at, fact in latest.items():
+        stated = whole_and_part.get(at, {})
+        part = next((stated[c] for c in CONTRACT_REVENUE if c in stated), None)
+        whole = next((stated[c] for c in WHOLE_REVENUE if c in stated), None)
+        banking += part is None or part < fact.value * (1 - SAME_FIGURE)
+        if whole is not None:
+            both += 1
+            agree += _same(whole, fact.value)
+    if banking * 2 <= len(latest):
+        return None
+    top = max(c.priority for c in concepts) + 1
+    kept = [c for c in concepts if c.metric_code != "revenue" or c.taxonomy != "us-gaap"]
+    words = [c for c in concepts if c.metric_code == "revenue" and c.concept in WHOLE_REVENUE]
+    order = {name: i for i, name in enumerate(reversed(WHOLE_REVENUE))}
+    if both and agree * 2 >= both:
+        kept += [replace(c, priority=top + 1 + order[c.concept]) for c in words]
+    elif not both:
+        kept += words
+    return [*kept, Concept("revenue", COMPUTED, BANK_REVENUE, top, "USD")]
+
+
 def for_company(
     concepts: Iterable[Concept],
     facts: Sequence[Fact],
@@ -474,7 +552,11 @@ def for_company(
     stand-in that is something else for this filer is not read (`STAND_INS`).
     """
     out = list(concepts)
-    whole = revenue_is_whole(facts, yahoo)
+    bank = _bank_reading(out, facts)
+    whole = None if bank else revenue_is_whole(facts, yahoo)
+    if bank:
+        stats["revenue_is_bank"] += 1
+        out = bank
     if whole is not None:
         stats["revenue_is_whole" if whole else "revenue_is_contract"] += 1
     if whole:
@@ -518,6 +600,8 @@ def statement_rows(
     out = Normalised(rows=[])
     stats = out.stats
     rank = {(c.taxonomy, c.concept): c for c in concepts}
+    if (COMPUTED, BANK_REVENUE) in rank:
+        facts = [*facts, *bank_revenue(facts)]
     by_end: dict[date, list[Period]] = {}
     for period in calendar.periods:
         by_end.setdefault(period.period_end, []).append(period)
@@ -559,18 +643,21 @@ def statement_rows(
                 best[key] = (score, fact)
 
     grouped: dict[tuple[str, PeriodType, date], dict[str, tuple[float, str | None]]] = {}
+    summed: dict[tuple[str, PeriodType, date], list[str]] = {}
     for (metric, period_type, end), (_, fact) in best.items():
         grouped.setdefault((lines[metric], period_type, end), {})[metric] = (
             fact.value,
             fact.currency,
         )
+        if fact.taxonomy == COMPUTED:
+            summed.setdefault((lines[metric], period_type, end), []).append(metric)
     computed: dict[tuple[str, PeriodType, date], dict[str, tuple[float, str | None]]] = {}
     for (metric, end), (value, currency) in _computed_quarters(
         cumulative, year_starts, rank, best, stats
     ).items():
         computed.setdefault((lines[metric], "quarter", end), {})[metric] = (value, currency)
 
-    rows = _rows(grouped, SOURCE, known_currencies, as_of, stats)
+    rows = _rows(grouped, SOURCE, known_currencies, as_of, stats, summed)
     rows += _rows(computed, SOURCE_YTD, known_currencies, as_of, stats)
     stats["statements"] = len(rows)
     out.rows = [{"security_id": sid, **row} for sid in security_ids for row in rows]
@@ -625,8 +712,12 @@ def _rows(
     known_currencies: Collection[str],
     as_of: str,
     stats: Counter[str],
+    summed: Mapping[tuple[str, PeriodType, date], Sequence[str]] = MappingProxyType({}),
 ) -> list[dict[str, Any]]:
-    """One row per statement and period, labelled with its lines' most common currency."""
+    """One row per statement and period, labelled with its lines' most common currency.
+
+    `summed` names the lines this reader added up from two the filer states, and the row says so
+    under `computed`; both parts are lines of the same row."""
     rows: list[dict[str, Any]] = []
     for (statement, period_type, end), carried in sorted(grouped.items()):
         codes = Counter(code for _, code in carried.values() if code)
@@ -642,6 +733,8 @@ def _rows(
         data: dict[str, Any] = {"period_ending": end.isoformat()}
         for metric in sorted(carried):
             data[metric] = carried[metric][0]
+        if at := summed.get((statement, period_type, end)):
+            data[COMPUTED] = sorted(at)
         rows.append(
             {
                 "statement": statement,

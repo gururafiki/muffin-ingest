@@ -891,3 +891,106 @@ def test_yahoo_s_revenue_is_read_per_security() -> None:
     found = sec_facts.yahoo_revenue(conn, ["s"])
     assert found == {"s": {("annual", date(2022, 12, 31)): 5_857_000_000.0}}
     assert conn.sql[0][1] == (["s"],)
+
+
+# --- a bank's revenue ----------------------------------------------------------------------------
+
+SAYS_INTEREST = Concept("net_interest_income", "us-gaap", "InterestIncomeExpenseNet", 100, "USD")
+SAYS_OTHER = Concept("noninterest_income", "us-gaap", "NoninterestIncome", 100, "USD")
+BANK_WORDS = [*WORDS, SAYS_INTEREST, SAYS_OTHER]
+BANK_LINES = {
+    "revenue": "income", "net_interest_income": "income", "noninterest_income": "income",
+    "cash_and_equivalents": "balance",
+}  # fmt: skip
+
+
+def lender(end: str, interest: float, other: float, **words: float) -> list[sec_facts.Fact]:
+    """A year of the two bank lines, with whatever else it states."""
+    named = {"contract": SAYS_CONTRACT, "whole": SAYS_WHOLE}
+    return [
+        tagged(SAYS_INTEREST, end, interest),
+        tagged(SAYS_OTHER, end, other),
+        *(tagged(named[w], end, v) for w, v in words.items()),
+    ]
+
+
+def bank_rows(
+    facts: list[sec_facts.Fact], stats: Counter[str] | None = None
+) -> dict[str, dict[str, Any]]:
+    years = sorted({f.end.year for f in facts})
+    named = sec_facts.for_company(BANK_WORDS, facts, {}, Counter() if stats is None else stats)
+    out = sec_facts.statement_rows(
+        facts, yearly(*years), named, BANK_LINES,
+        security_ids=["s"], known_currencies=KNOWN, as_of="2026-12-27T12:00:00+00:00",
+    )  # fmt: skip
+    return {r["period_ending"][:4]: json.loads(r["data"]) for r in out.rows}
+
+
+def yearly(*years: int) -> Calendar:
+    return fiscal.calendar_from_sec(
+        [
+            fiscal.Report(f"a{y}", "10-K", date(y, 12, 31), "annual", date(y + 1, 2, 1))
+            for y in years
+        ],
+        {f"a{y}": fiscal.FilingLabel(y, "FY") for y in years},
+        [fiscal.Span(f"a{y}", "10-K", date(y, 1, 1), date(y, 12, 31), 5) for y in years],
+    )
+
+
+def test_a_bank_s_fees_are_not_its_revenue() -> None:
+    """Fifth Third tags 577m of contract revenue for 2023 and no total. Its two lines are 8,708m."""
+    stats: Counter[str] = Counter()
+    facts = [
+        *lender("2023-12-31", 5_827.0, 2_881.0, contract=577.0),
+        *lender("2022-12-31", 5_609.0, 2_766.0, contract=560.0),
+    ]
+    rows = bank_rows(facts, stats)
+    assert rows["2023"]["revenue"] == 8_708.0
+    assert rows["2023"]["computed"] == ["revenue"]
+    assert (rows["2023"]["net_interest_income"], rows["2023"]["noninterest_income"]) == (
+        5_827.0, 2_881.0,
+    )  # fmt: skip
+    assert stats["revenue_is_bank"] == 1
+
+
+def test_a_total_the_bank_states_itself_is_not_marked_as_computed() -> None:
+    """JPMorgan's `Revenues` is the sum, so the year it states no total is the only computed one."""
+    rows = bank_rows(
+        [
+            *lender("2024-12-31", 92_583.0, 84_973.0, whole=177_556.0),
+            *lender("2023-12-31", 89_267.0, 68_837.0),
+        ]
+    )
+    assert rows["2024"]["revenue"] == 177_556.0
+    assert "computed" not in rows["2024"]
+    assert rows["2023"]["revenue"] == 158_104.0
+    assert rows["2023"]["computed"] == ["revenue"]
+
+
+def test_a_total_before_the_interest_a_bank_pays_is_not_read() -> None:
+    """Mitsubishi UFJ's `Revenues` is gross: 11.9tn yen, of which it keeps 6.9tn. In a year with no
+    second line to add, the gross figure is no stand-in."""
+    rows = bank_rows(
+        [
+            *lender("2024-12-31", 3_000.0, 3_938.0, whole=11_867.0),
+            tagged(SAYS_WHOLE, "2023-12-31", 10_000.0),
+            tagged(SAYS_INTEREST, "2023-12-31", 2_900.0),
+        ]
+    )
+    assert rows["2024"]["revenue"] == 6_938.0
+    assert "revenue" not in rows["2023"]
+
+
+def test_a_shop_with_a_lending_arm_is_not_a_bank() -> None:
+    stats: Counter[str] = Counter()
+    rows = bank_rows(lender("2023-12-31", 40.0, 10.0, contract=2_000.0), stats)
+    assert rows["2023"]["revenue"] == 2_000.0
+    assert not stats["revenue_is_bank"]
+
+
+def test_two_filings_figures_are_never_added_together() -> None:
+    """The later filing restates one line alone; the sum stays the one a filing states whole."""
+    facts = lender("2023-12-31", 100.0, 50.0)
+    restated = replace(facts[0], value=70.0, accession="b", filed=date(2025, 2, 1))
+    for given in ([*facts, restated], [restated, *facts]):
+        assert bank_rows(given)["2023"]["revenue"] == 150.0
