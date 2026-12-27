@@ -398,6 +398,24 @@ dart`. `nse` holds 7,812 documents: gate it on the node in a container with the 
 - **Re-queue exactly the documents the gate lists**, plus every one read since the gate began, by
   accession in a one-shot. SEC's parser version stays: a bump makes 150,000 filings due.
 
+### The SEC company-facts reader
+
+`facets/sec_facts.py` turns SEC's company facts into statements. `facts_gate.sh` reads a sample of
+filers with the running image's library and with this checkout's, over production's stored answers and
+calendars, and `facts_gate_compare.py` holds every changed figure against Yahoo's for the year:
+
+```bash
+mkdir /tmp/facts && cp my_ciks.txt /tmp/facts/sample.txt       # every filer a rule touches, plus ~250 others
+.agents/skills/dagster-pipeline-local-test/scripts/facts_gate.sh /tmp/facts   # 611 filers: two minutes
+python3 .agents/skills/dagster-pipeline-local-test/scripts/facts_gate_compare.py /tmp/facts
+```
+
+- **Open the `worse` examples before counting the `better` ones.** On 2026-12-27 a depreciation rule was 95
+  better and 47 worse, and one of the 47 was 700 times too large. It was dropped; the two rules beside it
+  were 133 to 1 and 44 to 0.
+- **After a re-read, list what moved AWAY from Yahoo's figures.** That list found both of those rules, and
+  each was caused by a change that had put many more figures right.
+
 ### A reader of PDFs, and two checks from outside the report
 
 - **`scripts/pdf_gate_both.py`** reads every stored Hong Kong report with two copies of the library, a
