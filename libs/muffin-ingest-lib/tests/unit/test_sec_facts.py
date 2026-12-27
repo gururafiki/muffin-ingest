@@ -470,6 +470,27 @@ def test_a_body_that_is_not_company_facts_raises(raw: bytes) -> None:
         sec_facts.read(raw, SYNTHETIC)
 
 
+def test_a_proxy_statement_is_no_report() -> None:
+    # Medtronic, fiscal 2024: the annual report, and the pay table of a proxy filed two years after.
+    year = {"start": "2023-04-29", "end": "2024-04-26"}
+    forms = ("DEF 14A", "DEFR14A", "PRE 14A", "PREC14A", "DEF 14C", "DEF 14A/A")
+    points = [
+        year | {"val": 3_676_000_000, "form": "10-K", "filed": "2024-06-20"},
+        year | {"val": 3_676_000_000, "form": "10-K/A", "filed": "2024-07-01"},
+        *(year | {"val": 3676, "form": form, "filed": "2026-08-17"} for form in forms),
+        # A form that is not stated is not one of them.
+        year | {"val": 3_676_000_000, "filed": "2024-08-01"},
+    ]
+    body = json.dumps(
+        {"facts": {"us-gaap": {"NetIncomeLoss": {"units": {"USD": points}}}}}
+    ).encode()
+    read = sec_facts.read(
+        body, [sec_facts.Concept("net_income", "us-gaap", "NetIncomeLoss", 100, "USD")]
+    )
+    assert [f.form for f in read.facts] == ["10-K", "10-K/A", None]
+    assert read.stats["proxy"] == len(forms)
+
+
 def test_a_value_that_is_not_a_finite_number_is_skipped() -> None:
     raw = body({("us-gaap", REVENUE_HIGH.concept): {"USD": [
         fact("2024-12-31", True, start="2024-01-01"), fact("2024-12-31", "7", start="2024-01-01"),
@@ -527,7 +548,8 @@ def test_concepts_read_both_tables_and_refuse_a_concept_two_metrics_name() -> No
     spec, *added = sec_facts.concepts(conn)
     assert spec == Concept("total_assets", "us-gaap", "Assets", 100, "USD")
     # Then what the sums read and what they are called. A bank's is added for a bank alone.
-    assert {c.metric_code for c in added} == {"depreciation", "short_term_debt", sec_facts.PART}
+    lines = {"depreciation", "short_term_debt", "long_term_debt", "cost_of_revenue"}
+    assert {c.metric_code for c in added} == lines | {sec_facts.PART}
     assert sec_facts.BANK_REVENUE not in {c.concept for c in added}
     assert "coalesce(fact_priority, priority)" in conn.sql[0][0]
     assert "xbrl_fact_concept" in conn.sql[0][0] and "xbrl_concept" in conn.sql[0][0]
@@ -1013,19 +1035,38 @@ PAPER = Concept("short_term_debt", "us-gaap", "CommercialPaper", 80, "USD")
 OTHER_LOANS = Concept("short_term_debt", "us-gaap", "OtherShortTermBorrowings", 75, "USD")
 ALL_CURRENT = Concept("short_term_debt", "us-gaap", "DebtCurrent", 110, "USD")
 AMORTISATION = Concept("", "us-gaap", "AmortizationOfIntangibleAssets", 0, "USD")
+GOODS = Concept("cost_of_revenue", "us-gaap", "CostOfGoodsAndServicesSold", 100, "USD")
+ALL_COST = Concept("cost_of_revenue", "us-gaap", "CostOfRevenue", 110, "USD")
+CARE = Concept("", "us-gaap", "PolicyholderBenefitsAndClaimsIncurredNet", 0, "USD")
+LONG_TERM = Concept("long_term_debt", "us-gaap", "LongTermDebt", 90, "USD")
+CONVERTIBLE = Concept("", "us-gaap", "ConvertibleDebtNoncurrent", 0, "USD")
+CREDIT_LINE = Concept("", "us-gaap", "LongTermLineOfCredit", 0, "USD")
+BORROWINGS = Concept("long_term_debt", "ifrs-full", "LongtermBorrowings", 80, "USD")
+BONDS = Concept("", "ifrs-full", "NoncurrentPortionOfNoncurrentBondsIssued", 0, "USD")
+BANK_LOANS = Concept("", "ifrs-full", "NoncurrentPortionOfNoncurrentLoansReceived", 0, "USD")
 
 
 def parts_read(*stated: tuple[Concept, float]) -> dict[str, Any]:
     """One year's lines for a filer that states these figures, the sums read as in production."""
-    known = [DEPRECIATION, FULL_DEPRECIATION, CURRENT_LONG, LOANS, PAPER, OTHER_LOANS, ALL_CURRENT]
+    known = [
+        DEPRECIATION, FULL_DEPRECIATION, CURRENT_LONG, LOANS, PAPER, OTHER_LOANS, ALL_CURRENT,
+        GOODS, ALL_COST, LONG_TERM, BORROWINGS,
+    ]  # fmt: skip
     conn = _Conn([(c.metric_code, c.taxonomy, c.concept, c.priority, c.unit) for c in known])
+    over_a_year = ("Dep", "Amort", "Cost", "Pol")
     out = sec_facts.statement_rows(
         [
-            tagged(c, "2023-12-31", v, year=c.concept.startswith(("Dep", "Amort")))
+            replace(
+                tagged(c, "2023-12-31", v, year=c.concept.startswith(over_a_year)),
+                taxonomy=c.taxonomy,
+            )
             for c, v in stated
         ],
         yearly(2023), sec_facts.concepts(conn),
-        {"depreciation": "cash", "short_term_debt": "balance"},
+        {
+            "depreciation": "cash", "short_term_debt": "balance", "long_term_debt": "balance",
+            "cost_of_revenue": "income",
+        },
         security_ids=["s"], known_currencies=KNOWN, as_of="2026-12-27T12:00:00+00:00",
     )  # fmt: skip
     # A tag only a sum reads is not one nobody mapped.
@@ -1067,6 +1108,38 @@ def test_current_debt_is_every_part_of_it_that_is_stated() -> None:
         "short_term_debt": 17.0
     }
     assert parts_read((LOANS, 5.0)) == {"short_term_debt": 5.0}
+
+
+def test_a_health_insurer_s_cost_is_the_goods_and_the_care() -> None:
+    """UnitedHealth, 2025, in billions: 50.7 of products beside 314 of care."""
+    assert parts_read((GOODS, 50.7), (CARE, 314.0)) == {
+        "cost_of_revenue": 364.7,
+        "computed": ["cost_of_revenue"],
+    }
+    assert parts_read((GOODS, 50.7)) == {"cost_of_revenue": 50.7}
+    assert parts_read((CARE, 314.0)) == {}
+    # Evolent's own whole counts the care already.
+    assert parts_read((ALL_COST, 1.5), (GOODS, 1.0), (CARE, 0.9)) == {"cost_of_revenue": 1.5}
+
+
+def test_long_term_debt_is_what_a_filer_names_where_it_names_no_whole() -> None:
+    debt = {"computed": ["long_term_debt"]}
+    assert parts_read((CONVERTIBLE, 60.0), (CREDIT_LINE, 5.0)) == {"long_term_debt": 65.0} | debt
+    assert parts_read((CREDIT_LINE, 5.0)) == {"long_term_debt": 5.0} | debt
+    assert parts_read((CONVERTIBLE, 60.0), (LONG_TERM, 90.0)) == {"long_term_debt": 90.0}
+    # An unused credit line is not a company without debt.
+    assert parts_read((CREDIT_LINE, 0.0)) == {}
+
+
+def test_bonds_are_added_to_the_loans_of_a_foreign_filer() -> None:
+    debt = {"computed": ["long_term_debt"]}
+    assert parts_read((BONDS, 900.0), (BANK_LOANS, 30.0)) == {"long_term_debt": 930.0} | debt
+    assert parts_read((BANK_LOANS, 30.0)) == {}
+    # TSMC's borrowings are its bank loans: a whole would not be less than the bonds.
+    assert parts_read((BORROWINGS, 31.8), (BONDS, 926.6)) == {"long_term_debt": 958.4} | debt
+    # Wipro's is the whole, and one no smaller than the bonds may be.
+    assert parts_read((BORROWINGS, 940.0), (BONDS, 900.0)) == {"long_term_debt": 940.0}
+    assert parts_read((BORROWINGS, 900.0), (BONDS, 900.0)) == {"long_term_debt": 900.0}
 
 
 # --- the shares a figure stands on ----------------------------------------------------------------
