@@ -346,6 +346,26 @@ ssh muffin 'python3 /tmp/claude-gate/nordic/note_gate_classify.py /tmp/claude-ga
   rule also reads totals, so the label could not decide there at all. **A rule right for one
   regulator's vocabulary is gated per lane, because the vocabularies differ.**
 
+### China's reader, on this machine
+
+`cninfo_gate_here.py` reads stored reports with the branch's library and production's, side by side:
+
+```bash
+# The reader is several files, so take production's whole library.
+git worktree add /tmp/prod origin/main
+python scripts/cninfo_gate_here.py list.csv /tmp/gate <branch>/libs/muffin-ingest-lib/src \
+  /tmp/prod/libs/muffin-ingest-lib/src 4
+```
+
+160 reports take about a minute, so 4,000 take half an hour. **Do not run readers on the node between
+00:00 and 03:00 UTC:** six containers there took the price night's runs from ~90 to 167-192 seconds.
+
+- **Compare each split with the revenue the report states** (`revenue`, believed where `is_key`), not only
+  with the other version. The share of splits at 0.6 to 1.02 of it is the number to watch.
+- **Read every split that is lost, and where its yardstick came from.** Two companies were ruled out by a
+  chart and a unit read wrongly; the other 47 lost splits were wrong ones.
+- `raw` holds the figures before the last rules, so a change to those needs no second read.
+
 ### The XBRL segment parser
 
 `facets/segments.py` reads SEC, Korean and Indian instances. Raw holds SEC's whole history since
