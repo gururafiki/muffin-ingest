@@ -122,11 +122,15 @@ order by 1, 2
 #: YAHOO'S FIGURES for the same companies, which settle what a filer means by its two names for
 #: revenue, and whether a line this reader puts together is the line (`for_company`). Text, because
 #: a jsonb number is cast by the caller, not by a filter Postgres may evaluate second.
+#: AN OUTFLOW IN THE SEC'S OWN SIGN: Yahoo states capital spending as a negative figure, a filing
+#: as a payment.
 YAHOO_SQL = """
 select st.security_id::text, f.metric_code, st.period_type, st.period_ending,
-       st.data ->> f.field, f.sign
+       st.data ->> f.field, f.sign * coalesce(own.sign, 1)
 from market.security_statement st
 join market.metric_source_field f on f.source_code = st.source_code and f.statement = st.statement
+left join lateral (select max(o.sign) as sign from market.metric_source_field o
+                    where o.source_code = 'sec-xbrl' and o.metric_code = f.metric_code) own on true
 where st.security_id = any(%s::uuid[]) and st.source_code = 'yfinance' and f.metric_code = any(%s)
   and st.period_type in ('annual', 'quarter') and jsonb_typeof(st.data -> f.field) = 'number'
 """
@@ -183,6 +187,69 @@ class Sum:
     #: nearly every filer is read unless they refute it, and one that is right for four filers in
     #: five only where they confirm it.
     judged: Literal["unless_refuted", "if_confirmed"] | None = None
+    unit: str = "USD"
+
+
+def _before_tax(stated: Mapping[str, float]) -> float | None:
+    """A company that owes no tax states its loss and no line above it."""
+    profit = stated.get("ProfitLoss", stated.get("NetIncomeLoss"))
+    return None if profit is None else profit + stated.get("IncomeTaxExpenseBenefit", 0.0)
+
+
+#: NAMES THAT ARE THE LINE FOR SOME FILERS ONLY, best first: read where Yahoo's figures for the
+#: company confirm it, and for no other. Found 2026-12-27 by looking up, in 789 filers' own
+#: answers, every figure Yahoo states and this reader did not: 9% of them name their cash only
+#: together with what is restricted.
+STAND_BYS: dict[str, tuple[str, ...]] = {
+    "cash_and_equivalents": (
+        "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
+        "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalentsIncludingDisposalGroupAndDiscontinuedOperations",
+        "CashAndDueFromBanks",
+        "CashCashEquivalentsAndFederalFundsSold",
+        "CashEquivalentsAtCarryingValue",
+    ),
+    "rd_expense": (
+        "ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost",
+        "ResearchAndDevelopmentExpenseSoftwareExcludingAcquiredInProcessCost",
+    ),
+    "eps_basic": (
+        "EarningsPerShareBasicAndDiluted",
+        "IncomeLossFromContinuingOperationsPerBasicShare",
+    ),
+    "eps_diluted": (
+        "EarningsPerShareBasicAndDiluted",
+        "IncomeLossFromContinuingOperationsPerDilutedShare",
+        "EarningsPerShareBasic",
+    ),
+    "shares_basic": ("WeightedAverageNumberOfShareOutstandingBasicAndDiluted",),
+    "shares_diluted": (
+        "WeightedAverageNumberOfShareOutstandingBasicAndDiluted",
+        "WeightedAverageNumberOfSharesOutstandingBasic",
+    ),
+    "capital_expenditure": (
+        "PaymentsForProceedsFromProductiveAssets",
+        "PaymentsForCapitalImprovements",
+        "PaymentsToAcquireOtherProductiveAssets",
+        "PaymentsToAcquireOtherPropertyPlantAndEquipment",
+        "PaymentsToAcquireMachineryAndEquipment",
+    ),
+    "short_term_debt": (
+        "ConvertibleDebtCurrent",
+        "ConvertibleNotesPayableCurrent",
+        "NotesAndLoansPayableCurrent",
+        "LoansPayableCurrent",
+        "LineOfCredit",
+    ),
+    "long_term_debt": ("SubordinatedDebt", "NotesPayable", "OtherBorrowings"),
+    "dividends_paid": ("PaymentsOfDividendsPreferredStockAndPreferenceStock",),
+    "stock_based_comp": ("RestrictedStockExpense", "StockOptionPlanExpense"),
+}
+_UNITS = {
+    "eps_basic": "USD/shares",
+    "eps_diluted": "USD/shares",
+    "shares_basic": "shares",
+    "shares_diluted": "shares",
+}
 
 
 def _total_liabilities(stated: Mapping[str, float]) -> float | None:
@@ -405,6 +472,28 @@ SUMS = (
         70,
         every=False,
     ),
+    Sum(
+        "pretax_income",
+        "profit before the tax stated",
+        "us-gaap",
+        ((("ProfitLoss",),), (("NetIncomeLoss",),), (("IncomeTaxExpenseBenefit",),)),
+        45,
+        how=_before_tax,
+        judged="if_confirmed",
+    ),
+    *(
+        Sum(
+            metric,
+            f"{name} as {metric}",
+            "us-gaap",
+            (((name,),),),
+            45 - place,
+            judged="if_confirmed",
+            unit=_UNITS.get(metric, "USD"),
+        )
+        for metric, names in STAND_BYS.items()
+        for place, name in enumerate(names)
+    ),
 )
 
 #: A gross profit no filing states is its revenue less its cost, as this reader reads the two
@@ -538,11 +627,11 @@ def concepts(conn: Any) -> list[Concept]:
     for line in SUMS:
         # A bank's revenue is read as a sum only for a bank (`for_company`).
         if line.name != BANK_REVENUE:
-            found.append(Concept(line.metric_code, COMPUTED, line.name, line.priority, "USD"))
+            found.append(Concept(line.metric_code, COMPUTED, line.name, line.priority, line.unit))
         for concept in dict.fromkeys(_names(line)):
             if (line.taxonomy, concept) not in held_already and line.name != BANK_REVENUE:
                 held_already.add((line.taxonomy, concept))
-                found.append(Concept(PART, line.taxonomy, concept, 0, "USD"))
+                found.append(Concept(PART, line.taxonomy, concept, 0, line.unit))
     named: dict[tuple[str, str], str] = {}
     for spec in found:
         held = named.setdefault((spec.taxonomy, spec.concept), spec.metric_code)

@@ -34,10 +34,13 @@ def queries(folder: Path) -> None:
         "from market.xbrl_concept union all select metric_code, taxonomy, concept, priority, unit "
         "from market.xbrl_fact_concept order by 1, 2, 3",
         "lines": "select metric_code, statement from market.metric_source_field where source_code = 'sec-xbrl'",
+        # Every line, in the sign a filing states it: the reader keeps those it lets Yahoo judge.
         "judge": "select s.cik, f.metric_code, st.period_type, st.period_ending, "
-        f"f.sign * (st.data->>f.field)::numeric from {yahoo} join {one} s using (security_id) where {wanted} "
-        "and st.period_type in ('annual', 'quarter') and f.metric_code in "
-        "('revenue', 'gross_profit', 'sga_expense', 'total_liabilities', 'stock_based_comp')",
+        "f.sign * coalesce(own.sign, 1) * (st.data->>f.field)::numeric "
+        f"from {yahoo} join {one} s using (security_id) left join lateral (select max(o.sign) as sign "
+        "from market.metric_source_field o where o.source_code = 'sec-xbrl' "
+        f"and o.metric_code = f.metric_code) own on true where {wanted} "
+        "and st.period_type in ('annual', 'quarter')",
         "yahoo": "select s.cik, f.metric_code, st.period_ending, f.sign * (st.data->>f.field)::numeric "
         f"from {yahoo} join {one} s using (security_id) where {wanted} and st.period_type = 'annual'",
     }
@@ -91,7 +94,8 @@ def read(folder: Path, out: Path, lib: str | None) -> None:
     # What Yahoo states for the lines the reader lets it judge (`sec_facts.JUDGED`).
     judge: dict[int, dict[str, dict[tuple[str, date], float]]] = defaultdict(lambda: defaultdict(dict))
     for r in table("judge"):
-        judge[int(r[0])][r[1]][(r[2], day(r[3]))] = float(r[4])
+        if r[1] in getattr(sec_facts, "JUDGED", ("revenue",)):
+            judge[int(r[0])][r[1]][(r[2], day(r[3]))] = float(r[4])
     currencies = set("USD EUR GBP CAD JPY CNY TWD BRL MXN CHF DKK SEK NOK AUD INR ILS KRW HKD SGD".split())
     stats: Counter[str] = Counter()
     started, filers = time.monotonic(), 0

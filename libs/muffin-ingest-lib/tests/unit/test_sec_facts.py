@@ -550,7 +550,8 @@ def test_concepts_read_both_tables_and_refuse_a_concept_two_metrics_name() -> No
     # Then what the sums read and what they are called. A bank's is added for a bank alone.
     lines = {
         "depreciation", "short_term_debt", "long_term_debt", "cost_of_revenue", "net_income",
-        "sga_expense", "total_liabilities", "stock_based_comp", "revenue",
+        "sga_expense", "total_liabilities", "stock_based_comp", "revenue", "pretax_income",
+        *sec_facts.STAND_BYS,
     }  # fmt: skip
     assert {c.metric_code for c in added} == lines | {sec_facts.PART}
     assert sec_facts.BANK_REVENUE not in {c.concept for c in added}
@@ -985,7 +986,10 @@ def test_yahoo_s_figures_are_read_per_security_and_line() -> None:
     assert conn.sql[0][1] == (["s"], list(sec_facts.JUDGED))
     assert set(sec_facts.JUDGED) == {
         "revenue", "gross_profit", "sga_expense", "total_liabilities", "stock_based_comp",
+        "pretax_income", *sec_facts.STAND_BYS,
     }  # fmt: skip
+    # An outflow comes in the filing's own sign, so the two can be held against each other.
+    assert "f.sign * coalesce(own.sign, 1)" in conn.sql[0][0]
 
 
 # --- a bank's revenue ----------------------------------------------------------------------------
@@ -1125,18 +1129,21 @@ def parts_read(*stated: tuple[Concept, float]) -> dict[str, Any]:
     ]  # fmt: skip
     conn = _Conn([(c.metric_code, c.taxonomy, c.concept, c.priority, c.unit) for c in known])
     over_a_year = ("Dep", "Amort", "Cost", "Pol", "NetIncome", "ProfitLoss")
+    facts = [
+        replace(
+            tagged(c, "2023-12-31", v, year=c.concept.startswith(over_a_year)),
+            taxonomy=c.taxonomy,
+        )
+        for c, v in stated
+    ]
+    # As the lane reads them: a line only Yahoo's figures can confirm is not read without them.
+    named = sec_facts.for_company(sec_facts.concepts(conn), facts, {}, Counter())
     out = sec_facts.statement_rows(
-        [
-            replace(
-                tagged(c, "2023-12-31", v, year=c.concept.startswith(over_a_year)),
-                taxonomy=c.taxonomy,
-            )
-            for c, v in stated
-        ],
-        yearly(2023), sec_facts.concepts(conn),
+        facts,
+        yearly(2023), named,
         {
             "depreciation": "cash", "short_term_debt": "balance", "long_term_debt": "balance",
-            "cost_of_revenue": "income", "net_income": "income",
+            "cost_of_revenue": "income", "net_income": "income", "pretax_income": "income",
         },
         security_ids=["s"], known_currencies=KNOWN, as_of="2026-12-27T12:00:00+00:00",
     )  # fmt: skip
@@ -1223,10 +1230,21 @@ SERVICES_SOLD = Concept("", "us-gaap", "SalesRevenueServicesNet", 0, "USD")
 OLD_COST = Concept("", "us-gaap", "CostOfGoodsSold", 0, "USD")
 OLD_SERVICE_COST = Concept("", "us-gaap", "CostOfServices", 0, "USD")
 NOTE_PAY = Concept("", "us-gaap", "AllocatedShareBasedCompensationExpense", 0, "USD")
+OWN_CASH = Concept(
+    "cash_and_equivalents", "us-gaap", "CashAndCashEquivalentsAtCarryingValue", 100, "USD"
+)
+ALL_CASH = Concept(
+    "", "us-gaap", "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents", 0, "USD"
+)
+BANK_CASH = Concept("", "us-gaap", "CashAndDueFromBanks", 0, "USD")
+TAX = Concept("income_tax", "us-gaap", "IncomeTaxExpenseBenefit", 100, "USD")
+BASIC = Concept("eps_basic", "us-gaap", "EarningsPerShareBasic", 100, "USD/shares")
 JUDGED_LINES = {
     "sga_expense": "income", "gross_profit": "income", "revenue": "income",
     "cost_of_revenue": "income", "total_liabilities": "balance", "total_assets": "balance",
-    "total_equity": "balance", "stock_based_comp": "cash",
+    "total_equity": "balance", "stock_based_comp": "cash", "cash_and_equivalents": "balance",
+    "pretax_income": "income", "net_income": "income", "income_tax": "income",
+    "eps_diluted": "income", "eps_basic": "income",
 }  # fmt: skip
 
 
@@ -1238,6 +1256,7 @@ def years_read(
     """Each year's lines for a filer that states these figures, beside Yahoo's for the company."""
     known = [
         OWN_SGA, OWN_LIABILITIES, ASSETS, EQUITY, ALL_EQUITY, OWN_GROSS, SALES, GOODS, ALL_COST,
+        OWN_CASH, OWN_PROFIT, SHARED_PROFIT, TAX, BASIC,
     ]  # fmt: skip
     concepts = sec_facts.concepts(
         _Conn([(c.metric_code, c.taxonomy, c.concept, c.priority, c.unit) for c in known])
@@ -1246,7 +1265,7 @@ def years_read(
         c.concept
         for c in (
             OWN_LIABILITIES, ASSETS, EQUITY, ALL_EQUITY, MINORITY_EQUITY, REDEEMABLE,
-            PARENT_REDEEMABLE, OTHERS_REDEEMABLE,
+            PARENT_REDEEMABLE, OTHERS_REDEEMABLE, OWN_CASH, ALL_CASH, BANK_CASH,
         )
     }  # fmt: skip
     facts = [
@@ -1305,6 +1324,47 @@ def test_a_part_alone_is_the_line_only_where_yahoo_says_so() -> None:
     pay = {y: [(NOTE_PAY, 9.0)] for y in (2012, 2023)}
     assert "stock_based_comp" not in years_read(pay)[2012]
     assert years_read(pay, {"stock_based_comp": {2023: 9.0}})[2012]["stock_based_comp"] == 9.0
+
+
+def test_a_name_that_is_the_line_for_some_is_read_only_for_them() -> None:
+    """Cash with what is restricted, for a company that names no other. A bank's is what it has at
+    other banks. Yahoo's figures say which, and the filer's own line comes before either."""
+    years = {y: [(ALL_CASH, 50.0), (BANK_CASH, 9.0)] for y in (2012, 2023)}
+    assert "cash_and_equivalents" not in years_read(years)[2012]
+
+    def cash(yahoo: float) -> float | None:
+        read = years_read(years, {"cash_and_equivalents": {2023: yahoo}})[2012]
+        return cast("float | None", read.get("cash_and_equivalents"))
+
+    assert (cash(50.0), cash(9.0), cash(47.0)) == (50.0, 9.0, None)
+    years[2012].append((OWN_CASH, 48.0))
+    assert cash(50.0) == 48.0
+
+
+def test_a_company_that_owes_no_tax_has_a_profit_before_it() -> None:
+    years = {y: [(OWN_PROFIT, -80.0)] for y in (2012, 2022, 2023)}
+    years[2012].append((TAX, 5.0))
+    assert "pretax_income" not in years_read(years)[2012]
+    read = years_read(years, {"pretax_income": {2022: -80.0, 2023: -80.0}})
+    assert (read[2012]["pretax_income"], read[2023]["pretax_income"]) == (-75.0, -80.0)
+    # The others' share of a profit is before tax too.
+    shared = {y: [(SHARED_PROFIT, 90.0), (OWN_PROFIT, 80.0), (TAX, 10.0)] for y in (2012, 2023)}
+    read = years_read(shared, {"pretax_income": {2023: 100.0}})
+    assert read[2012]["pretax_income"] == 100.0
+
+
+def test_a_stand_by_keeps_the_unit_of_its_line() -> None:
+    """A loss is the same per share diluted or not, and a filer may state it once. The figure is one
+    per share, so its row says when it was stated and a split restates it."""
+    named = {(c.metric_code, c.concept): c.unit for c in sec_facts.concepts(_Conn([]))}
+    assert named[("eps_diluted", "EarningsPerShareBasic as eps_diluted")] == "USD/shares"
+    assert named[("cash_and_equivalents", "CashAndDueFromBanks as cash_and_equivalents")] == "USD"
+    assert named[(sec_facts.PART, "WeightedAverageNumberOfShareOutstandingBasicAndDiluted")] == (
+        "shares"
+    )
+    loss = {y: [(BASIC, -2.5)] for y in (2012, 2023)}
+    assert "eps_diluted" not in years_read(loss)[2012]
+    assert years_read(loss, {"eps_diluted": {2023: -2.5}})[2012]["eps_diluted"] == -2.5
 
 
 def test_liabilities_are_the_assets_the_owners_do_not_own() -> None:
