@@ -335,6 +335,7 @@ def sec_filer_facts(
         with conn.cursor() as cur:
             cur.execute(FILER_PROFILE, (mapped,))
             profiled = {str(r[0]) for r in cur.fetchall()}
+        yahoo_revenue = sec_facts.yahoo_revenue(conn, mapped)
     kept = {code for code, form in forms.items() if form.kept}
     chain_of: dict[int, list[sec_succession.Link]] = {}
     for link in links:
@@ -370,7 +371,8 @@ def sec_filer_facts(
             _parse_filer(
                 conn, cik_key(head), sids, raw_store, stats,
                 kept=kept, forms=forms, concepts=concepts, lines=lines, known=known,
-                log=context.log, filing_sids=holders.get(head, sids), chain=chain,
+                yahoo_revenue=yahoo_revenue, log=context.log,
+                filing_sids=holders.get(head, sids), chain=chain,
             )  # fmt: skip
             conn.commit()
 
@@ -399,7 +401,7 @@ def sec_filer_facts(
     )
     yield dg.MaterializeResult(
         asset_key="sec_statement",
-        metadata={**common, **picked("statement", "facts_", "labelled")},
+        metadata={**common, **picked("statement", "facts_", "revenue_is", "stand_in", "labelled")},
     )
 
 
@@ -514,6 +516,7 @@ def _parse_filer(
     concepts: Sequence[sec_facts.Concept],
     lines: Mapping[str, str],
     known: frozenset[str],
+    yahoo_revenue: Mapping[str, Mapping[tuple[str, date], float]],
     log: Any,
     filing_sids: Sequence[str] | None = None,
     chain: Sequence[sec_succession.Link] = (),
@@ -711,10 +714,15 @@ def _parse_filer(
             own = sec_facts.read(facts_body, concepts).facts if facts_body is not None else []
             stats["facts_read"] += len(own)
             as_of = str(facts["fetched_at"]) if facts is not None else str(prior.as_of)
+            # ONE READING FOR THE COMPANY, its predecessor's years included.
+            named = sec_facts.for_company(
+                concepts, [*own, *prior.facts],
+                next((yahoo_revenue[sid] for sid in sids if sid in yahoo_revenue), {}), stats,
+            )  # fmt: skip
 
             def rows_on(read: list[sec_facts.Fact], on: fiscal.Calendar) -> sec_facts.Normalised:
                 return sec_facts.statement_rows(
-                    read, on, concepts, lines,
+                    read, on, named, lines,
                     security_ids=sids, known_currencies=known, as_of=as_of,
                 )  # fmt: skip
 

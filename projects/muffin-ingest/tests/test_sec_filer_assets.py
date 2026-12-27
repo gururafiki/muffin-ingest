@@ -1318,3 +1318,50 @@ def test_a_restatement_the_predecessor_filed_after_the_succession_is_not_read(
     data = [str(r["data"]) for r in _statement_rows()]
     assert data, "no statement was written"
     assert not [d for d in data if str(marker) in d], "a later restatement was read as history"
+
+
+CONTRACT_REVENUE = "RevenueFromContractWithCustomerExcludingAssessedTax"
+
+
+def _with_a_larger_whole(body: bytes) -> bytes:
+    """Apple's facts, with half as much again tagged `Revenues` for every period it states."""
+    facts = json.loads(body)
+    gaap = facts["facts"]["us-gaap"]
+    whole = json.loads(json.dumps(gaap[CONTRACT_REVENUE]))
+    for points in whole["units"].values():
+        for p in points:
+            p["val"] = p["val"] * 1.5
+    gaap["Revenues"] = whole
+    return json.dumps(facts).encode()
+
+
+@pytest.mark.parametrize("yahoo_says_contract", [False, True])
+def test_a_company_s_revenue_is_read_as_the_whole_unless_yahoo_says_otherwise(
+    tmp_path: Path, sec: Sec, yahoo_says_contract: bool
+) -> None:
+    contract = {
+        date.fromisoformat(p["end"]): float(p["val"])
+        for p in json.loads(AAPL_FACTS)["facts"]["us-gaap"][CONTRACT_REVENUE]["units"]["USD"]
+        if p["fp"] == "FY" and p["form"] == "10-K" and 345 <= _days(p) <= 385
+    }
+    end = max(contract)
+    if yahoo_says_contract:
+        ANSWERS["join market.metric_source_field f on"] = [
+            ("s-a1", "annual", end, str(contract[end]))
+        ]
+    sec.filer(AAPL, AAPL_SUB, (AAPL_PAGE, 200, A_PAGE), _with_a_larger_whole(AAPL_FACTS))
+    result = run(tmp_path, instance_with(K_AAPL), [K_AAPL], stage2=True)
+    assert result.success, result.get_step_failure_events()
+    [served] = {
+        json.loads(r["data"])["revenue"]
+        for r in _statement_rows()
+        if (r["statement"], r["period_type"], str(r["period_ending"]))
+        == ("income", "annual", end.isoformat())
+    }
+    assert served == contract[end] * (1.0 if yahoo_says_contract else 1.5)
+    m = meta(result, "sec_statement")
+    assert m["revenue_is_contract" if yahoo_says_contract else "revenue_is_whole"] == 1
+
+
+def _days(point: dict[str, Any]) -> int:
+    return (date.fromisoformat(point["end"]) - date.fromisoformat(point["start"])).days

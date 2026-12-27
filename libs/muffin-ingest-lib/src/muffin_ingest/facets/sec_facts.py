@@ -57,10 +57,10 @@ import json
 import math
 import re
 from collections import Counter
-from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Collection, Hashable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from muffin_ingest.facets import fiscal
 from muffin_ingest.facets.fiscal import Calendar, FactsUnreadable, Period
@@ -105,6 +105,40 @@ order by 1, 2, 3
 LINES_SQL = """
 select metric_code, statement from market.metric_source_field where source_code = %s
 """
+
+#: YAHOO'S REVENUE for the same companies, which settles what a filer means by its two names for
+#: revenue (`for_company`). Text, because a jsonb number is cast by the caller, not by a filter
+#: Postgres may evaluate second.
+YAHOO_REVENUE_SQL = """
+select st.security_id::text, st.period_type, st.period_ending, st.data ->> f.field
+from market.security_statement st
+join market.metric_source_field f on f.source_code = st.source_code and f.statement = st.statement
+where st.security_id = any(%s::uuid[]) and st.source_code = 'yfinance' and f.metric_code = 'revenue'
+  and st.period_type in ('annual', 'quarter') and jsonb_typeof(st.data -> f.field) = 'number'
+"""
+
+#: A FILER'S WORDS FOR ITS WHOLE REVENUE, and for the part that comes from contracts with customers.
+#: Rent, interest and leases are no contract revenue, so a landlord's or a lender's contract figure
+#: is a fraction of its revenue; for a manufacturer the two are one number.
+WHOLE_REVENUE = (
+    "Revenues",
+    "RevenuesNetOfInterestExpense",
+    "RegulatedAndUnregulatedOperatingRevenue",
+)
+CONTRACT_REVENUE = (
+    "RevenueFromContractWithCustomerExcludingAssessedTax",
+    "RevenueFromContractWithCustomerIncludingAssessedTax",
+)
+
+#: Two statements of one figure: equal but for rounding and a small reclassification.
+SAME_FIGURE = 0.01
+
+#: A name read only for want of the line's own, and the line's own. Where a filer states both and
+#: they seldom agree, the stand-in is something else for that filer and is not read for it: `Cash`
+#: beside cash and equivalents agreed with Yahoo in 24 of 66 such figures, against 364 of 390 where
+#: the two agree elsewhere (measured 2026-12-27).
+STAND_INS = {"Cash": "CashAndCashEquivalentsAtCarryingValue"}
+SELDOM = 0.3
 
 _PERIOD_TYPE: dict[str, PeriodType] = {
     "FY": "annual",
@@ -342,6 +376,126 @@ def _targets(
     if canonical:
         return [], "ytd"
     return [], "off_calendar"
+
+
+def yahoo_revenue(
+    conn: Any, security_ids: Sequence[str]
+) -> dict[str, dict[tuple[str, date], float]]:
+    """Yahoo's stated revenue per security, by (period type, period end)."""
+    out: dict[str, dict[tuple[str, date], float]] = {}
+    with conn.cursor() as cur:
+        cur.execute(YAHOO_REVENUE_SQL, (list(security_ids),))
+        for sid, period_type, end, value in cur.fetchall():
+            out.setdefault(str(sid), {})[(str(period_type), end)] = float(value)
+    return out
+
+
+def _same(a: float, b: float) -> bool:
+    return abs(a - b) <= SAME_FIGURE * max(abs(a), abs(b))
+
+
+def _length(fact: Fact) -> str | None:
+    """`annual` or `quarter` by a duration's own length, which needs no calendar."""
+    if fact.start is None:
+        return None
+    days = (fact.end - fact.start).days
+    return "quarter" if 80 <= days <= 120 else "annual" if 345 <= days <= 385 else None
+
+
+def _latest(
+    facts: Iterable[Fact], names: Collection[str], key: Callable[[Fact], Hashable | None]
+) -> dict[Hashable, dict[str, float]]:
+    """Each named concept's figure per period, as its latest filing states it."""
+    held: dict[Hashable, dict[str, Fact]] = {}
+    for fact in facts:
+        if fact.taxonomy != "us-gaap" or fact.concept not in names:
+            continue
+        period = key(fact)
+        if period is None:
+            continue
+        at = held.setdefault(period, {})
+        if fact.concept not in at or _vintage(fact) >= _vintage(at[fact.concept]):
+            at[fact.concept] = fact
+    return {p: {c: f.value for c, f in at.items()} for p, at in held.items()}
+
+
+def revenue_is_whole(facts: Iterable[Fact], yahoo: Mapping[tuple[str, date], float]) -> bool | None:
+    """Whether this filer's revenue is its word for the whole, where its two words disagree.
+
+    ONE ANSWER PER COMPANY. Of 307 filers whose two figures differ and whom Yahoo covers, 249 agree
+    with Yahoo only through the whole and 56 only through contract revenue; two do both (measured
+    2026-12-27). So the periods vote, and the answer holds for the years no one else states.
+
+    YAHOO'S FIGURE DECIDES WHERE IT CAN. Hasbro tags `Revenues` before intersegment sales (6,666m in
+    2022, for 5,857m) and Chevron with its other income. Without it, contract revenue is a part and
+    cannot exceed the whole: where it mostly does, `Revenues` is a line of its own (General Mills
+    states 1,957m under it and 20,094m of sales).
+    """
+    stated = _latest(
+        facts, {*WHOLE_REVENUE, *CONTRACT_REVENUE},
+        lambda f: None if (n := _length(f)) is None else (n, f.end),
+    )  # fmt: skip
+    differ = above = whole_right = part_right = 0
+    for period, by_name in stated.items():
+        whole = next((by_name[c] for c in WHOLE_REVENUE if c in by_name), None)
+        part = next((by_name[c] for c in CONTRACT_REVENUE if c in by_name), None)
+        if whole is None or part is None or _same(whole, part):
+            continue
+        differ += 1
+        above += abs(part) > abs(whole)
+        length, end = cast("tuple[str, date]", period)
+        # Yahoo dates a 52/53-week period by its month end.
+        near = min(
+            (d for (n, d) in yahoo if n == length and abs((d - end).days) <= 7),
+            key=lambda d: abs((d - end).days),
+            default=None,
+        )
+        if near is not None:
+            whole_right += _same(whole, yahoo[(length, near)])
+            part_right += _same(part, yahoo[(length, near)])
+    if not differ:
+        return None
+    if whole_right != part_right:
+        return whole_right > part_right
+    return above * 2 <= differ
+
+
+def for_company(
+    concepts: Iterable[Concept],
+    facts: Sequence[Fact],
+    yahoo: Mapping[tuple[str, date], float],
+    stats: Counter[str],
+) -> list[Concept]:
+    """The concepts as this filer uses them, so one line of one company is one thing throughout.
+
+    The list ranks contract revenue first, which is right for a company that sells things. For one
+    whose word for the whole is larger, the whole goes first (`revenue_is_whole`): 2,111 yearly and
+    5,490 quarterly figures of about 450 filers were a part of revenue served as all of it. And a
+    stand-in that is something else for this filer is not read (`STAND_INS`).
+    """
+    out = list(concepts)
+    whole = revenue_is_whole(facts, yahoo)
+    if whole is not None:
+        stats["revenue_is_whole" if whole else "revenue_is_contract"] += 1
+    if whole:
+        top = max((c.priority for c in out if c.metric_code == "revenue"), default=0)
+        lift = {name: top + len(WHOLE_REVENUE) - i for i, name in enumerate(WHOLE_REVENUE)}
+        out = [
+            replace(c, priority=lift[c.concept])
+            if c.metric_code == "revenue" and c.taxonomy == "us-gaap" and c.concept in lift
+            else c
+            for c in out
+        ]
+    for name, own in STAND_INS.items():
+        both = [
+            v
+            for v in _latest(facts, {name, own}, lambda f: (f.start, f.end)).values()
+            if len(v) == 2
+        ]
+        if both and sum(_same(v[name], v[own]) for v in both) < SELDOM * len(both):
+            out = [c for c in out if (c.taxonomy, c.concept) != ("us-gaap", name)]
+            stats["stand_in_not_read"] += 1
+    return out
 
 
 def statement_rows(
