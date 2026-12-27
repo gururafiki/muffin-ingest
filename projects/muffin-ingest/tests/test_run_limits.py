@@ -10,7 +10,7 @@ labelling the schedule in the UI.
 from __future__ import annotations
 
 import dagster as dg
-from dagster._core.storage.tags import MAX_RUNTIME_SECONDS_TAG
+from dagster._core.storage.tags import MAX_RUNTIME_SECONDS_TAG, PRIORITY_TAG
 
 from muffin_ingest_dagster.defs.companies.automation import COMPANY_SCHEDULE
 from muffin_ingest_dagster.defs.companies.raw import CompanyRun
@@ -31,7 +31,7 @@ from muffin_ingest_dagster.defs.promotion.raw import ProbeRun
 from muffin_ingest_dagster.defs.sec.automation import DATASET_SCHEDULE, INDEX_SCHEDULE
 from muffin_ingest_dagster.defs.sec.raw import Form4Run
 from muffin_ingest_dagster.defs.segments.raw import CninfoRun, DartRun, NseRun
-from muffin_ingest_dagster.lib import runtime
+from muffin_ingest_dagster.lib import priority, runtime
 from tests import loaded_defs
 
 
@@ -158,3 +158,14 @@ def test_a_plain_schedule_s_tags_reach_its_run_request() -> None:
     assert len(requests) == 1
     limit = runtime.SHORT_RUN[MAX_RUNTIME_SECONDS_TAG]
     assert requests[0].tags.get(MAX_RUNTIME_SECONDS_TAG) == limit
+
+
+def test_the_heartbeat_goes_before_every_other_run() -> None:
+    """The canary must not queue behind the work it watches: since pools are held per step, the
+    price night's runs fill every run slot, and the beat of 00:07 on 2026-12-27 stood behind eighty
+    of them. Its priority must reach the run request, and no lane's may be higher."""
+    with dg.build_schedule_context() as context:
+        requests = heartbeat_schedule.evaluate_tick(context).run_requests or []
+    mine = int(requests[0].tags[PRIORITY_TAG])
+    lanes = (priority.SHORT_LANE, priority.COMPANY_LANE, priority.FLOOR_LANE)
+    assert mine == max(int(lane[PRIORITY_TAG]) for lane in lanes) and mine > 0
