@@ -179,7 +179,7 @@ class Cursor:
                 (c["metric_code"], c["taxonomy"], c["concept"], c["priority"], c["unit"])
                 for c in XBRL["concepts"]
             ]
-        elif "from market.metric_source_field" in text:
+        elif "select metric_code, statement from market.metric_source_field" in text:
             self.rows = [(m, CATEGORY.get(c, "income")) for m, c in XBRL["categories"].items()]
         elif text.startswith("select code from market.currency"):
             self.rows = [("USD",), ("TWD",), ("EUR",), ("DKK",)]
