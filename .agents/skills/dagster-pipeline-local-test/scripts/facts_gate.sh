@@ -8,7 +8,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd); folder=$(cd "$1" && pwd); node=/tmp/claude-facts-gate
 psql='docker exec -i $(docker ps -qf name=muffin_supabase-db) psql -U postgres -d postgres -q'
 python3 "$here/facts_gate.py" --queries "$folder"
-for q in calendars concepts lines revenue yahoo; do timeout 58 ssh muffin "$psql" < "$folder/$q.sql" > "$folder/$q.csv" & done; wait
+for q in calendars concepts lines judge yahoo; do timeout 58 ssh muffin "$psql" < "$folder/$q.sql" > "$folder/$q.csv" & done; wait
 wc -l "$folder"/*.csv
 timeout 30 ssh muffin "mkdir -p $node/lib && chmod 777 $node && rm -f $node/old.jsonl $node/new.jsonl $node/DONE"
 rsync -a --delete libs/muffin-ingest-lib/src/ "muffin:$node/lib/"

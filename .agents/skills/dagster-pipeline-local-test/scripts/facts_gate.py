@@ -34,9 +34,10 @@ def queries(folder: Path) -> None:
         "from market.xbrl_concept union all select metric_code, taxonomy, concept, priority, unit "
         "from market.xbrl_fact_concept order by 1, 2, 3",
         "lines": "select metric_code, statement from market.metric_source_field where source_code = 'sec-xbrl'",
-        "revenue": "select s.cik, st.period_type, st.period_ending, st.data->>f.field "
-        f"from {yahoo} join {one} s using (security_id) where {wanted} and f.metric_code = 'revenue' "
-        "and st.period_type in ('annual', 'quarter')",
+        "judge": "select s.cik, f.metric_code, st.period_type, st.period_ending, "
+        f"f.sign * (st.data->>f.field)::numeric from {yahoo} join {one} s using (security_id) where {wanted} "
+        "and st.period_type in ('annual', 'quarter') and f.metric_code in "
+        "('revenue', 'gross_profit', 'sga_expense', 'total_liabilities', 'stock_based_comp')",
         "yahoo": "select s.cik, f.metric_code, st.period_ending, f.sign * (st.data->>f.field)::numeric "
         f"from {yahoo} join {one} s using (security_id) where {wanted} and st.period_type = 'annual'",
     }
@@ -87,9 +88,10 @@ def read(folder: Path, out: Path, lib: str | None) -> None:
                 int(r[1]), int(r[2]), r[3], day(r[4]), day(r[5]), r[6] == "t", r[7] == "t", r[8] == "t"
             )
         )
-    revenue: dict[int, dict[tuple[str, date], float]] = defaultdict(dict)
-    for r in table("revenue"):
-        revenue[int(r[0])][(r[1], day(r[2]))] = float(r[3])
+    # What Yahoo states for the lines the reader lets it judge (`sec_facts.JUDGED`).
+    judge: dict[int, dict[str, dict[tuple[str, date], float]]] = defaultdict(lambda: defaultdict(dict))
+    for r in table("judge"):
+        judge[int(r[0])][r[1]][(r[2], day(r[3]))] = float(r[4])
     currencies = set("USD EUR GBP CAD JPY CNY TWD BRL MXN CHF DKK SEK NOK AUD INR ILS KRW HKD SGD".split())
     stats: Counter[str] = Counter()
     started, filers = time.monotonic(), 0
@@ -105,10 +107,14 @@ def read(folder: Path, out: Path, lib: str | None) -> None:
             except fiscal.FactsUnreadable:
                 stats["unreadable"] += 1
                 continue
-            named = sec_facts.for_company(concepts, facts, revenue[int(cik)], stats)
+            theirs = judge[int(cik)]
+            # A library from before muffin-ingest#329 took Yahoo's revenue alone.
+            whole = hasattr(sec_facts, "JUDGED")
+            named = sec_facts.for_company(concepts, facts, theirs if whole else theirs["revenue"], stats)
             rows = sec_facts.statement_rows(
                 facts, fiscal.Calendar([], periods[int(cik)]), named, lines,
                 security_ids=[cik], known_currencies=currencies, as_of="gate",
+                **({"yahoo": theirs} if whole else {}),
             ).rows  # fmt: skip
             for row in rows:
                 at = [cik, row["source_code"], row["period_type"], str(row["period_ending"])]

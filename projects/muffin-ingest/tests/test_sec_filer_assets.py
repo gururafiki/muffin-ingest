@@ -1353,7 +1353,7 @@ def test_a_company_s_revenue_is_read_as_the_whole_unless_yahoo_says_otherwise(
     end = max(contract)
     if yahoo_says_contract:
         ANSWERS["join market.metric_source_field f on"] = [
-            ("s-a1", "annual", end, str(contract[end]))
+            ("s-a1", "revenue", "annual", end, str(contract[end]), 1)
         ]
     sec.filer(AAPL, AAPL_SUB, (AAPL_PAGE, 200, A_PAGE), _with_a_larger_whole(AAPL_FACTS))
     result = run(tmp_path, instance_with(K_AAPL), [K_AAPL], stage2=True)
