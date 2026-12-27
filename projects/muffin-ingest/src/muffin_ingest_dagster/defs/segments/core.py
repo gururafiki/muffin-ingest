@@ -536,10 +536,13 @@ def cninfo_segment(
                             "report %s of %s unreadable: %s", filing.accession, key, result.reason
                         )
                     else:
-                        known = cn.revenue_or_stated(revenue, result)
-                        facts, rescaled = cn.rescale_misstated_units(result.facts, known)
-                        facts, stray = cn.without_stray_lines(facts, known)
-                        stats["stray_lines"] += stray
+                        facts, rescaled = cn.rescale_misstated_units(
+                            result.facts, cn.revenue_or_stated(revenue, result)
+                        )
+                        facts, impossible = cn.without_impossible_splits(
+                            facts, cn.revenue_or_stated(revenue, result, key=True)
+                        )
+                        stats["splits_impossible"] += impossible
                         facts, computed_dropped = cn.keep_computed_revenue(facts, revenue)
                         stats["computed_dropped"] += computed_dropped
                         stats["computed_kept"] += sum(f.computed for f in facts)
@@ -595,7 +598,7 @@ def cninfo_segment(
                 "no_table",
                 "read_note",
                 "units_rescaled",
-                "stray_lines",
+                "splits_impossible",
                 "computed_kept",
                 "computed_dropped",
                 "rows",

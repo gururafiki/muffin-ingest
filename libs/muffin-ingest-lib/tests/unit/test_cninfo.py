@@ -335,7 +335,7 @@ def test_a_revenue_dated_within_ten_days_of_the_period_end_is_that_year() -> Non
 
 @pytest.mark.parametrize(("stored", "scale"), [(1e4, 0.0001), (1e3, 0.001)])
 def test_a_split_stored_too_large_is_divided(stored: float, scale: float) -> None:
-    """华能国际 FY2004: figures in yuan under `单位：万元`, stored as 191 trillion."""
+    """山东钢铁 FY2004: figures in yuan under `单位：万元`, stored as 191 trillion."""
     revenue = {date(2004, 12, 31): 19_146_889_036.73}
     facts = [_fact("cninfo:分行业", "cninfo:电力", 19_100_000_000.0 * stored, ending="2004-12-31")]
     out, rescaled = cn.rescale_misstated_units(facts, revenue)
@@ -355,25 +355,34 @@ def test_a_line_and_its_parts_are_not_added_up_to_judge_the_unit() -> None:
     assert [f.value for f in out] == [477_351_400.0, 333_403_000.0, 143_948_400.0]
 
 
-def test_a_stray_line_is_kept_and_is_no_split() -> None:
-    """科泰电源 FY2010: `海外 5,420,000` alone was served as all of its revenue by region."""
+def test_a_split_its_year_s_revenue_rules_out_is_kept_and_is_no_split() -> None:
+    """鼎汉技术 FY2010: `海外 5,420,000` alone was served as all of its revenue by region. 江山化工
+    FY2008: its products and its regions read as one list, twice its revenue."""
     revenue = {date(2025, 12, 31): 295_361_905.58}
 
     def held(value: float, total: float | None = None, axis: str = "cninfo:分地区") -> SegmentFact:
         return replace(_fact(axis, "cninfo:海外", value), reconciled_to=total or value)
 
     stray, whole = held(5_420_000.0), held(295_000_000.0, axis="cninfo:分产品")
-    out, count = cn.without_stray_lines([stray, whole], revenue)
+    out, count = cn.without_impossible_splits([stray, whole], revenue)
     assert count == 1
     assert [(f.value, f.partition_id) for f in out] == [(5_420_000.0, 0), (295_000_000.0, 1)]
-    # A fifth of the revenue may be all that the report breaks down.
-    assert cn.without_stray_lines([held(60_000_000.0)], revenue)[1] == 0
+    twice = [replace(whole, member_code=m) for m in ("cninfo:甲胺", "cninfo:国内销售")]
+    twice = [replace(f, reconciled_to=590_000_000.0) for f in twice]
+    out, count = cn.without_impossible_splits(twice, revenue)
+    assert count == 1 and {f.partition_id for f in out} == {0}
+
+    def ruled_out(fact: SegmentFact, known: dict[date, float] = revenue) -> int:
+        return cn.without_impossible_splits([fact], known)[1]
+
+    # A fifth of the revenue may be all that the report breaks down, and segments stated before
+    # what they sell each other come to a little more than it (中煤能源: 1.09).
+    assert ruled_out(held(60_000_000.0)) == 0 and ruled_out(held(322_000_000.0)) == 0
     # A total the report prints vouches for the list, and no revenue is no evidence.
-    assert cn.without_stray_lines([held(5_420_000.0, 295_361_905.58)], revenue)[1] == 0
-    assert cn.without_stray_lines([stray], {})[1] == 0
+    assert ruled_out(held(5_420_000.0, 295_361_905.58)) == 0 and ruled_out(stray, {}) == 0
     # A sound split keeps its place beside a stray one on the same axis.
     other = replace(stray, partition_id=2)
-    kept, count = cn.without_stray_lines([held(295_000_000.0), other], revenue)
+    kept, count = cn.without_impossible_splits([held(295_000_000.0), other], revenue)
     assert count == 1 and [f.partition_id for f in kept] == [1, 0]
 
 
@@ -387,6 +396,11 @@ def test_the_report_s_own_revenue_is_used_only_where_none_is_stored() -> None:
     assert cn.revenue_or_stated(other, report) == {
         date(2008, 12, 31): 5.0, date(2009, 12, 31): 776_010_120.65,
     }  # fmt: skip
+    # A sentence may speak of something else (平安银行 in 中国平安's report): evidence about a
+    # factor of a thousand, and none about a factor of two.
+    assert cn.revenue_or_stated({}, report, key=True) == {}
+    sure = replace(report, revenue_is_key=True)
+    assert cn.revenue_or_stated({}, sure, key=True) == {date(2009, 12, 31): 776_010_120.65}
     silent = cn_pdf.CnParseResult([], 9, "2009-12-31")
     assert cn.revenue_or_stated(other, silent) == other
 

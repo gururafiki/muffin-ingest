@@ -605,7 +605,7 @@ def choose_prunes(
 # 1.0 of revenue unscaled, and the two factors' bands cannot overlap.
 #
 # AND THE OTHER WAY ROUND, which is the commoner: figures in yuan under a line that says ten
-# thousands. 华能国际's FY2004 split was stored as 191 trillion yuan. Of 428 reports far off their
+# thousands. 山东钢铁's FY2004 split was stored as 191 trillion yuan. Of 428 reports far off their
 # company's own norm, most were (measured 2026-12-26, against the revenue each report states).
 UNIT_FACTORS = (10_000, 1_000, 0.0001, 0.001)
 UNIT_REVENUE_BAND = (0.3, 1.2)
@@ -644,9 +644,14 @@ def _revenue_for(revenue: Mapping[date, float], ending: str) -> float | None:
 
 
 def revenue_or_stated(
-    revenue: Mapping[date, float], report: cn_pdf.CnParseResult
+    revenue: Mapping[date, float], report: cn_pdf.CnParseResult, *, key: bool = False
 ) -> Mapping[date, float]:
-    """The company's stored revenue, and for a year without one what the report itself states."""
+    """The company's stored revenue, and for a year without one what the report itself states. With
+    `key`, only its key figures count: 平安银行's revenue, told in 中国平安's report, is an eighth
+    of the group's. A sentence is evidence enough about a factor of a thousand, and none about a
+    factor of two."""
+    if key and not report.revenue_is_key:
+        return revenue
     if report.revenue_stated is None or report.period_ending is None:
         return revenue
     if _revenue_for(revenue, report.period_ending) is not None:
@@ -654,10 +659,11 @@ def revenue_or_stated(
     return {**revenue, date.fromisoformat(report.period_ending): report.revenue_stated}
 
 
-#: A list no line of the report totals, coming to less than this share of its revenue, is a line or
-#: two the reader took from a table it did not read. A list of what earns over a tenth of the
-#: revenue, which many reports print, comes to more.
-LEAST_OF_REVENUE = 0.2
+#: What a list no line of the report totals may come to, as a share of its revenue. Less is a line
+#: or two the reader took from a table it did not read; a list of what earns over a tenth of the
+#: revenue, which many reports print, comes to more. More is one thing listed twice; segments
+#: stated before what they sell each other come to less (中煤能源's to 1.09).
+SHARE_OF_REVENUE = (0.2, 1.2)
 
 
 def _placed_revenue(facts: Sequence[SegmentFact]) -> dict[tuple[str, str, int], float]:
@@ -675,16 +681,17 @@ def _placed_revenue(facts: Sequence[SegmentFact]) -> dict[tuple[str, str, int], 
     return totals
 
 
-def without_stray_lines(
+def without_impossible_splits(
     facts: Sequence[SegmentFact], revenue: Mapping[date, float]
 ) -> tuple[list[SegmentFact], int]:
-    """Facts with no split made of a stray line, and how many such splits there were.
-
-    科泰电源's FY2010 report gave `海外 5,420,000` alone, 1.8% of its revenue of 295 million, and it
-    was served as all of its revenue by region: with no total printed, a list is held against its
-    own sum. The figures are kept, outside any split. A total the report does print vouches for the
-    list, however small a part of the revenue it is (`reconciled_to` is then not its own sum)."""
-    stray: set[tuple[str, str, int]] = set()
+    """Facts with no split its year's revenue rules out, and how many such splits there were. With
+    no total printed a list is held against its own sum, so it always adds up:
+    - 鼎汉技术's of FY2010 gave `海外 5,420,000` alone, 1.8% of its revenue, served as all of it;
+    - 江山化工's of FY2008 gave its products and its regions as one list, twice its revenue.
+    The figures are kept, outside any split. A total the report does print vouches for the list
+    (`reconciled_to` is then not the list's own sum), however small a part of the revenue it is."""
+    impossible: set[tuple[str, str, int]] = set()
+    least, most = SHARE_OF_REVENUE
     for (axis, ending, partition), total in _placed_revenue(facts).items():
         stated = _revenue_for(revenue, ending)
         own_sum = all(
@@ -694,13 +701,13 @@ def without_stray_lines(
             and f.metric_code == "revenue"
             and f.parent_member is None
         )
-        if stated is not None and own_sum and total < LEAST_OF_REVENUE * stated:
-            stray.add((axis, ending, partition))
+        if stated is not None and own_sum and not least * stated <= total <= most * stated:
+            impossible.add((axis, ending, partition))
     out = [
-        replace(f, partition_id=0) if (f.axis, f.period_ending, f.partition_id) in stray else f
+        replace(f, partition_id=0) if (f.axis, f.period_ending, f.partition_id) in impossible else f
         for f in facts
     ]
-    return out, len(stray)
+    return out, len(impossible)
 
 
 def rescale_misstated_units(

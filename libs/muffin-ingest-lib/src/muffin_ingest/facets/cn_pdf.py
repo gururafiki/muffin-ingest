@@ -75,8 +75,8 @@ _DIGITS = re.compile(r"^\d+$")
 #: a page that states none is read as 元, as the edge read every page.
 #: `人民币` may be bracketed (深物业 000591 FY2010: `单位：（人民币）万元`); missing it read a
 #: 万元 table as yuan, every figure 10,000 times too small.
-#: 鲁阳股份 (002088) writes `单元：万元` in every report: read in yuan, 13 years were ten thousand
-#: times too small (measured 2026-12-26).
+#: 鲁阳股份 (002088) writes `单元：万元`: read in yuan, its FY2006 to FY2008 were ten thousand times
+#: too small (measured 2026-12-26).
 #: The colon is optional: older reports print `单位（万元）` (000603 FY2011), and read without it
 #: every figure was stored ten thousand times too small.
 _UNIT = re.compile(
@@ -497,48 +497,60 @@ class CnParseResult:
     form: str = ""
     #: The note's tables as printed, from a reader that keeps them (`en_note`).
     tables: tuple[NoteTable, ...] = ()
-    #: The year's revenue in yuan as the report states it apart from its tables (`stated_revenue`).
+    #: The year's revenue in yuan as the report states it apart from its tables (`stated_revenue`),
+    #: and whether that is its key figures' or a sentence's, which may speak of something else.
     revenue_stated: float | None = None
+    revenue_is_key: bool = False
 
 
 #: The report's own revenue: `营业收入 1,254,570,131.23` in its key figures, or in a sentence with
-#: its unit, `实现主营业务收入人民币 16,482,183 千元`.
+#: its unit, `实现主营业务收入人民币 16,482,183 千元`. 中国神华 sets the unit before the figure.
 _REVENUE_STATED = re.compile(
     r"(?:营业总?收入|主营业务收入)\s*(?:[（(]([^（）()]{0,12})[)）])?\s*(?:为|达到?|约)?(?:人民币)?\s*"
+    r"(百万元|万元|千元)?\s*"
     r"(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d+)\s*(亿元|千万元|百万元|万元|千元|元)?"
 )
-#: What it is meant to be is not what it was, and another's is not the company's:
-#: `全国规模以上企业实现主营业务收入`.
+#: What stands before a revenue that is not the company's own for the year: a hope for the next, the
+#: industry's, a subsidiary's (`大庆油田有限责任公司2016年营业收入`), or one business's
+#: (`零售业务营业收入`, `动车组业务实现营业收入`).
 _NOT_ITS_OWN = re.compile(
     r"目标|计划|预计|力争|争取|预算|未来|将|行业|全国|全省|全市|规模以上|子公司|参股|控股"
+    r"|业务|板块|分部|(?:责任|股份|发展|(?<!本)集团|有限|科技|银行)(?:公司)?\s*(?:\d{4}\s*年)?\s*(?:度)?\s*(?:实现)?\s*$"
 )
+#: Heads the figures of the year's quarters, whose first is not the year's.
+_QUARTERS = re.compile(r"第一季度|分季度")
 #: How far in the key figures and the year's review stand: by page 30 in the 428 reports whose
 #: stored split was in the wrong unit (2026-12-26).
 _STATED_PAGES = 40
 
 
-def stated_revenue(texts: Iterable[str]) -> float | None:
-    """The first revenue the pages state that says what it is in: with its unit, or to the fen,
-    which no report prints of ten thousands.
+def stated_revenue(texts: Iterable[str]) -> tuple[float | None, bool]:
+    """The first revenue the pages state that says what it is in, and whether it stands in the key
+    figures: to the fen, which no report prints of ten thousands, or under a label naming its unit.
+    A sentence's, `实现营业收入 18.64 亿元`, is taken only where no page has the other.
 
     WHY: 346 company-years were stored a thousand or ten thousand times off, the table's unit
     missing, wrong, misspelt, or cut by a line's end (`（单位：人民币万` / `元）`), and before 2019
     no provider states the revenue to hold them against (`cninfo.rescale_misstated_units`)."""
+    said: float | None = None
     for text in texts:
         flat = re.sub(r"[ \t\r\n]+", " ", unicodedata.normalize("NFKC", text))
         for m in _REVENUE_STATED.finditer(flat):
             if _NOT_ITS_OWN.search(flat[max(0, m.start() - 20) : m.start()]):
                 continue
-            value = float(m.group(2).replace(",", ""))
-            unit = m.group(3) or next(
+            if _QUARTERS.search(flat[max(0, m.start() - 80) : m.start()]):
+                continue
+            value = float(m.group(3).replace(",", ""))
+            label = m.group(2) or next(
                 (u for u in sorted(_SCALE, key=len, reverse=True) if u in (m.group(1) or "")), None
             )
-            if unit is not None:
-                value *= _SCALE[unit]
-            elif value < 1e7 or not re.search(r"\.\d\d$", m.group(2)):
-                continue
-            return value
-    return None
+            if label is not None:
+                return value * _SCALE[label], True
+            if m.group(4) not in (None, "元"):
+                said = said if said is not None else value * _SCALE[m.group(4)]
+            elif value >= 1e7 and re.search(r"\.\d\d$", m.group(3)):
+                return value, True
+    return said, False
 
 
 def tidy_member_name(raw: str) -> str:
@@ -1996,6 +2008,28 @@ def _merged(rows: Sequence[CnSegmentRow]) -> list[CnSegmentRow]:
     return out
 
 
+#: A total named after what it is of: 中煤能源 ends its industry table with `公司 1,480.57`.
+_THE_COMPANY = re.compile(r"^(?:本)?(?:公司|集团)$")
+
+
+def _company_rows_as_totals(rows: Sequence[CnSegmentRow]) -> list[CnSegmentRow]:
+    """The rows, a table's last row called `公司` marked as the total it is. Taken for a line, it
+    doubled 中煤能源's revenue in every year's split. Only a last row, and only one at least as
+    large as every other: `公司` beside `个人` is a kind of customer."""
+    last: dict[str, int] = {}
+    largest: dict[str, float] = {}
+    for n, row in enumerate(rows):
+        if row.parent is None and not row.kept:
+            last[row.axis] = n
+            largest[row.axis] = max(largest.get(row.axis, 0.0), row.revenue)
+    totals = {
+        n for axis, n in last.items()
+        if _THE_COMPANY.match(rows[n].name) and rows[n].revenue >= largest[axis]
+        and sum(r.axis == axis for r in rows) > 1
+    }  # fmt: skip
+    return [replace(r, stated_total=True) if n in totals else r for n, r in enumerate(rows)]
+
+
 def facts_from_rows(
     rows: Sequence[CnSegmentRow], period_ending: str, *, partial_lists: bool = False
 ) -> list[SegmentFact]:
@@ -2024,7 +2058,7 @@ def facts_from_rows(
     by its own sum (凤凰光学's positive `合并抵消` sums past its stated `合计`).
     """
     period_start = f"{int(period_ending[:4])}-01-01"
-    rows = _merged(rows)
+    rows = _company_rows_as_totals(_merged(rows))
     kept = [r for r in rows if r.kept]
     rows = [r for r in rows if not r.kept]
     by_axis: dict[str, list[CnSegmentRow]] = {}
@@ -2309,6 +2343,9 @@ def segment_facts_from_pdf(
     (GD165419) read its note (日用香精 167.1 m, FY2025) until its tables, stated in whole yuan, were
     read; their one industry line (香精) splits nothing, and its products (日用香精 156.3 m) are
     another measure. 国金证券's note restates its industry table to the yuan, so it stays unread.
+    And so is every report whose tables only their figures found (`_by_columns`): its note was read
+    before they were, and 顺丰控股's of FY2024 states its segments (速运及大件, 供应链及国际, 同城),
+    where its tables state an industry and its products.
 
     The revenue the report itself states comes with what was read (`stated_revenue`)."""
     import pypdfium2 as pdfium
@@ -2340,7 +2377,8 @@ def segment_facts_from_pdf(
             return read
         pages = range(min(_STATED_PAGES, len(document)))
         texts = (turned(document[i].get_textpage().get_text_range()) for i in pages)
-        return replace(read, revenue_stated=stated_revenue(texts))
+        stated, is_key = stated_revenue(texts)
+        return replace(read, revenue_stated=stated, revenue_is_key=is_key)
 
     turned: Callable[[str], str] = cn_script.simplified if traditional else str
     try:
@@ -2357,7 +2395,12 @@ def segment_facts_from_pdf(
         # beside both.
         broker = any(f.axis == _BROKER_AXIS for f in found.facts)
         if (
-            (found.facts and not broker and _splits_the_business(found.facts))
+            (
+                found.facts
+                and not broker
+                and found.form != "columns"
+                and _splits_the_business(found.facts)
+            )
             or note is None
             or found.period_ending is None
         ):

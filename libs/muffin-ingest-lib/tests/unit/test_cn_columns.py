@@ -7,6 +7,7 @@ as `cn_pdf.page_items` and `page_rules` give them. Re-capture: tests/fixtures/ca
 
 from __future__ import annotations
 
+import io
 import json
 import subprocess
 from collections.abc import Callable, Sequence
@@ -14,6 +15,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import cast
 
+import pypdfium2 as pdfium
 import pytest
 
 from muffin_ingest.facets import cn_columns, cn_pdf, cn_script
@@ -222,3 +224,36 @@ def test_the_year_reaches_the_reader_through_its_child() -> None:
             cn_child.read(b"")
     assert list(cast("list[str]", calls[0]))[-3:] == ["", "", "2026-03-27"]
     assert len(calls[0]) - len(calls[1]) == 4
+
+
+def test_the_note_is_read_beside_tables_only_their_figures_found(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """顺丰控股 FY2024: its note was read while no form knew its tables, and states its segments;
+    its tables state an industry and its products. Reading the one must not end the other."""
+    from muffin_ingest.facets import cn_note
+
+    from . import cninfo_note_rules as rules
+
+    def lines(axis: str, *names: str) -> list[cn_pdf.CnSegmentRow]:
+        return [cn_pdf.CnSegmentRow(axis, n, 5.0, 4.0) for n in names]
+
+    tables = cn_pdf.facts_from_rows(lines("cninfo:分行业", "物流", "其他"), "2024-12-31")
+    segments = cn_pdf.facts_from_rows(lines("cninfo:经营分部", "速运", "同城"), "2024-12-31")
+    found = cn_pdf.CnParseResult(tables, 40, "2024-12-31", form="columns")
+    monkeypatch.setattr(cn_pdf, "_tables", lambda *_: cn_pdf.CnParseResult([], None, "2024-12-31"))
+    monkeypatch.setattr(cn_pdf, "_by_columns", lambda *_: found)
+    monkeypatch.setattr(
+        cn_note, "read_document", lambda *_a, **_k: cn_note.NoteResult(facts=segments, pages=[220])
+    )
+    blank = pdfium.PdfDocument.new()
+    blank.new_page(595, 842)
+    body = io.BytesIO()
+    blank.save(body)
+    read = cn_pdf.segment_facts_from_pdf(body.getvalue(), note=rules.vocabulary())
+    assert {f.axis for f in read.facts} == {"cninfo:分行业", "cninfo:经营分部"}
+    assert (read.form, read.page) == ("note", 220)
+    # Tables a form did find split the business, and the note stays unread.
+    monkeypatch.setattr(cn_pdf, "_tables", lambda *_: replace(found, form=""))
+    read = cn_pdf.segment_facts_from_pdf(body.getvalue(), note=rules.vocabulary())
+    assert {f.axis for f in read.facts} == {"cninfo:分行业"}
