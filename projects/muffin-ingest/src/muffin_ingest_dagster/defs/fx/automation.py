@@ -32,7 +32,7 @@ def new_currencies_need_history(
     budget is an operator's call rather than a sensor's.
     """
     with postgres.connect() as conn:
-        currencies = fx.askable_currencies(conn, include_absent=True)
+        currencies = fx.askable_currencies(conn)
 
     existing = set(context.instance.get_dynamic_partitions(CURRENCY_PARTITION))
     new = [code for code in currencies if code not in existing]

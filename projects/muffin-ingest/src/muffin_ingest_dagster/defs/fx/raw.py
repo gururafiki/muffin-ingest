@@ -38,8 +38,6 @@ class FxRun(dg.Config):
     #: Wall-clock budget. A run that stops early leaves its partition unmaterialised, which is
     #: visible; one that runs for ever is not.
     budget_seconds: int = 900
-    #: Ask even for currencies marked absent. For a deliberate re-probe, not for a schedule.
-    include_absent: bool = False
 
 
 def _collect(
@@ -154,7 +152,7 @@ def raw_fx_spot(context: AssetExecutionContext, config: FxRun, postgres: Postgre
     re-parse. Stage 1 stores; stage 2 decides.
     """
     with postgres.connect() as conn:
-        currencies = fx.askable_currencies(conn, include_absent=config.include_absent)
+        currencies = fx.askable_currencies(conn)
     if config.limit is not None:
         currencies = currencies[: config.limit]
 
@@ -195,7 +193,7 @@ def raw_fx_spot(context: AssetExecutionContext, config: FxRun, postgres: Postgre
 def raw_fx_history(context: AssetExecutionContext, config: FxRun, postgres: Postgres) -> Any:
     wanted = set(context.partition_keys)
     with postgres.connect() as conn:
-        currencies = [c for c in fx.askable_currencies(conn, include_absent=True) if c in wanted]
+        currencies = [c for c in fx.askable_currencies(conn) if c in wanted]
 
     context.log.info("history for %s of %s requested currencies", len(currencies), len(wanted))
     rows, stats = _collect(

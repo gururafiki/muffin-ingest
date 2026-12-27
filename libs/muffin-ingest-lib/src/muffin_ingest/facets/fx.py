@@ -37,13 +37,6 @@ SUBUNITS: dict[str, tuple[str, float]] = {
     "GBX": ("GBP", 100.0),
 }
 
-#: How long a currency the provider has nothing for stays unasked. THIRTY DAYS, NOT NEVER — a pair
-#: not quoted today may be quoted next quarter, and Yahoo carries exactly ONE bar for `GELUSD=X`,
-#: so a history fetch for the lari SUCCEEDS, writes a single recent row, and leaves "has a rate
-#: older than 90 days" false for ever. It was re-fetched eight times a day with nothing to show and
-#: no count anywhere could report it.
-ABSENT_FOR_DAYS = 30
-
 
 @dataclass(frozen=True)
 class Rate:
@@ -89,7 +82,6 @@ select c.code
   from market.currency c
  where c.code <> 'USD'
    and c.code <> all(%s)
-   and (c.history_missing_at is null or c.history_missing_at < current_date - %s)
  order by c.code
 """
 
@@ -102,13 +94,10 @@ def known_currencies(conn: Any) -> frozenset[str]:
         return frozenset(str(row[0]) for row in cur.fetchall())
 
 
-def askable_currencies(conn: Any, *, include_absent: bool = False) -> list[str]:
-    """Which currencies are worth a request right now."""
+def askable_currencies(conn: Any) -> list[str]:
+    """Every currency a provider quotes."""
     with conn.cursor() as cur:
-        cur.execute(
-            ASKABLE_CURRENCIES,
-            (list(SUBUNITS), 0 if include_absent else ABSENT_FOR_DAYS),
-        )
+        cur.execute(ASKABLE_CURRENCIES, (list(SUBUNITS),))
         return [row[0] for row in cur.fetchall()]
 
 
