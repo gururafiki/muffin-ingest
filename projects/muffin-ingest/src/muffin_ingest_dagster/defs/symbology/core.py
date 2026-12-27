@@ -60,8 +60,9 @@ def _abroad(conn: Any) -> list[sym.AbroadVenue]:
     pool="sql",
     group_name="symbology",
     kinds={"postgres"},
-    # Something is due every day: a missing symbol is asked about again on its own day of a month.
-    freshness_policy=dg.FreshnessPolicy.time_window(fail_window=timedelta(days=3)),
+    # A missing symbol is asked about again on its own day of a month, 3 to 13 a day in December
+    # 2026, so a week without one means the ladder stopped.
+    freshness_policy=dg.FreshnessPolicy.time_window(fail_window=timedelta(days=7)),
     # EAGER, MINUS THE WAIT ON THE ONE RUNG NOTHING WILL EVER MATERIALISE.
     #
     # `eager()` will not fire while ANY upstream partition is missing, and `raw_yahoo_symbol`

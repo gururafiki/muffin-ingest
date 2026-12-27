@@ -1336,7 +1336,7 @@
       "deps": {},
       "execution_type": "MATERIALIZATION",
       "freshness_policy": {
-        "fail_window_seconds": 259200.0,
+        "fail_window_seconds": 604800.0,
         "kind": "time_window",
         "warn_window_seconds": null
       },
@@ -1366,7 +1366,7 @@
       "deps": {},
       "execution_type": "MATERIALIZATION",
       "freshness_policy": {
-        "fail_window_seconds": 259200.0,
+        "fail_window_seconds": 604800.0,
         "kind": "time_window",
         "warn_window_seconds": null
       },
@@ -3117,7 +3117,7 @@
       },
       "execution_type": "MATERIALIZATION",
       "freshness_policy": {
-        "fail_window_seconds": 259200.0,
+        "fail_window_seconds": 604800.0,
         "kind": "time_window",
         "warn_window_seconds": null
       },

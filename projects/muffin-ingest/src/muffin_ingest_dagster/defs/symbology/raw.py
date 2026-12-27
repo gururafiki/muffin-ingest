@@ -96,7 +96,7 @@ def _rung_metadata(
     group_name="symbology",
     kinds={"openfigi", "parquet"},
     automation_condition=SYMBOLOGY_AUTOMATION,
-    freshness_policy=dg.FreshnessPolicy.time_window(fail_window=timedelta(days=3)),
+    freshness_policy=dg.FreshnessPolicy.time_window(fail_window=timedelta(days=7)),
     description="OpenFIGI's US lookup for each security, response whole.",
 )
 def raw_figi_ticker(context: AssetExecutionContext, postgres: Postgres) -> Any:
@@ -127,7 +127,7 @@ def raw_figi_ticker(context: AssetExecutionContext, postgres: Postgres) -> Any:
     group_name="symbology",
     kinds={"openfigi", "parquet"},
     automation_condition=SYMBOLOGY_AUTOMATION,
-    freshness_policy=dg.FreshnessPolicy.time_window(fail_window=timedelta(days=3)),
+    freshness_policy=dg.FreshnessPolicy.time_window(fail_window=timedelta(days=7)),
     description="OpenFIGI's every-venue lookup for each security, response whole.",
 )
 def raw_figi_local_symbol(context: AssetExecutionContext, postgres: Postgres) -> Any:
