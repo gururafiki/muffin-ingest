@@ -93,8 +93,10 @@ PeriodType = Literal["annual", "quarter", "half"]
 #: EVERY CONCEPT THE READER READS: `market.xbrl_concept` (shared with the edge's readers) and
 #: `market.xbrl_fact_concept`, which only this reader reads (decision 14: xbrl_concept's key carries
 #: no taxonomy, so us-gaap `Assets` cannot sit beside ifrs-full `Assets` for one metric there).
+#: `fact_priority` is this reader's own rank for a tag both read, where they mean different lines.
 CONCEPTS_SQL = """
-select metric_code, taxonomy, concept, priority, unit from market.xbrl_concept
+select metric_code, taxonomy, concept, coalesce(fact_priority, priority), unit
+  from market.xbrl_concept
 union all
 select metric_code, taxonomy, concept, priority, unit from market.xbrl_fact_concept
 order by 1, 2, 3
@@ -105,6 +107,16 @@ order by 1, 2, 3
 #: metric code, so the derivation reads these rows back with the same table.
 LINES_SQL = """
 select metric_code, statement from market.metric_source_field where source_code = %s
+"""
+
+#: The splits that changed a company's share count, oldest first (`market.is_share_split` leaves
+#: out a spin-off's price adjustment, which Yahoo files under the same kind).
+SPLITS_SQL = """
+select a.security_id::text, a.ex_date, a.value
+from market.security_corporate_action a
+where a.security_id = any(%s::uuid[]) and a.kind = 'split' and a.ex_date <= current_date
+  and market.is_share_split(a.value)
+order by 1, 2
 """
 
 #: YAHOO'S REVENUE for the same companies, which settles what a filer means by its two names for
@@ -136,6 +148,58 @@ CONTRACT_REVENUE = (
 BANK_LINES = ("InterestIncomeExpenseNet", "NoninterestIncome")
 COMPUTED = "computed"
 BANK_REVENUE = "net interest income plus noninterest income"
+
+
+@dataclass(frozen=True)
+class Sum:
+    """A line this reader adds up from the parts one filing states, where it states no whole.
+
+    Each part is a list of ways to state it, best first; a way naming two concepts takes the ones
+    stated. The sum needs EVERY part: one part alone is that part, and ranks as its own tag does.
+    """
+
+    metric_code: str
+    name: str
+    taxonomy: str
+    parts: tuple[tuple[tuple[str, ...], ...], ...]
+    #: Between the names of the whole and of a part (`market.xbrl_fact_concept`).
+    priority: int
+
+
+#: MEASURED 2026-12-27 against Yahoo's figure for the same company and year. Depreciation with the
+#: amortisation of intangibles is right 329 times where depreciation alone is 19. Current debt as
+#: the sum of its parts is right 3,278 times of 4,193, for 1,581 read as the current part of
+#: long-term debt alone, which leaves out commercial paper and bank loans.
+SUMS = (
+    Sum(
+        "depreciation",
+        "depreciation plus amortization of intangibles",
+        "us-gaap",
+        ((("Depreciation",),), (("AmortizationOfIntangibleAssets",),)),
+        80,
+    ),
+    Sum(
+        "short_term_debt",
+        "current long-term debt plus short-term borrowings",
+        "us-gaap",
+        (
+            (("LongTermDebtCurrent",), ("LongTermDebtAndCapitalLeaseObligationsCurrent",)),
+            (("ShortTermBorrowings",), ("CommercialPaper", "OtherShortTermBorrowings")),
+        ),
+        105,
+    ),
+    Sum(
+        "short_term_debt",
+        "current part of borrowings plus short-term borrowings",
+        "ifrs-full",
+        ((("CurrentPortionOfNoncurrentBorrowings",),), (("ShorttermBorrowings",),)),
+        105,
+    ),
+    Sum("revenue", BANK_REVENUE, "us-gaap", tuple(((c,),) for c in BANK_LINES), 0),
+)
+
+#: What a concept is that only a sum reads: no line of its own.
+PART = "part of a sum"
 
 #: Two statements of one figure: equal but for rounding and a small reclassification.
 SAME_FIGURE = 0.01
@@ -224,6 +288,15 @@ def concepts(conn: Any) -> list[Concept]:
         found = [
             Concept(str(m), str(t), str(c), int(p), str(u)) for m, t, c, p, u in cur.fetchall()
         ]
+    held_already = {(c.taxonomy, c.concept) for c in found}
+    for line in SUMS:
+        # A bank's revenue is read as a sum only for a bank (`for_company`).
+        if line.name != BANK_REVENUE:
+            found.append(Concept(line.metric_code, COMPUTED, line.name, line.priority, "USD"))
+        for concept in dict.fromkeys(c for part in line.parts for way in part for c in way):
+            if (line.taxonomy, concept) not in held_already and line.name != BANK_REVENUE:
+                held_already.add((line.taxonomy, concept))
+                found.append(Concept(PART, line.taxonomy, concept, 0, "USD"))
     named: dict[tuple[str, str], str] = {}
     for spec in found:
         held = named.setdefault((spec.taxonomy, spec.concept), spec.metric_code)
@@ -397,6 +470,23 @@ def yahoo_revenue(
     return out
 
 
+def share_splits(conn: Any, security_ids: Sequence[str]) -> dict[str, list[tuple[date, float]]]:
+    """Each security's changes of share count, oldest first: the day, and shares after per one."""
+    out: dict[str, list[tuple[date, float]]] = {}
+    with conn.cursor() as cur:
+        cur.execute(SPLITS_SQL, (list(security_ids),))
+        for sid, day, ratio in cur.fetchall():
+            out.setdefault(str(sid), []).append((day, float(ratio)))
+    return out
+
+
+def _per_share(spec: Concept) -> int | None:
+    """How a figure moves with the share count: 1 a count of shares, -1 a figure per share."""
+    if spec.unit == "shares":
+        return 1
+    return -1 if spec.unit.endswith("/shares") else None
+
+
 def _same(a: float, b: float) -> bool:
     return abs(a - b) <= SAME_FIGURE * max(abs(a), abs(b))
 
@@ -467,27 +557,35 @@ def revenue_is_whole(facts: Iterable[Fact], yahoo: Mapping[tuple[str, date], flo
     return above * 2 <= differ
 
 
-def bank_revenue(facts: Iterable[Fact]) -> list[Fact]:
-    """The sum of the two bank lines, for every filing and period that states both.
+def summed(line: Sum, facts: Iterable[Fact]) -> list[Fact]:
+    """A line's parts added up, for every filing and period that states each of them.
 
     FROM ONE FILING, so a figure restated in a later one is never added to one that was not.
     """
-    held: dict[tuple[str | None, date, date, str], dict[str, Fact]] = {}
+    wanted = {c for part in line.parts for way in part for c in way}
+    held: dict[tuple[str | None, date | None, date, str], dict[str, Fact]] = {}
     for fact in facts:
-        if fact.taxonomy == "us-gaap" and fact.concept in BANK_LINES and fact.start is not None:
+        if fact.taxonomy == line.taxonomy and fact.concept in wanted:
             held.setdefault((fact.accession, fact.start, fact.end, fact.unit), {})[fact.concept] = (
                 fact
             )
-    return [
-        replace(
-            two[BANK_LINES[0]],
-            taxonomy=COMPUTED,
-            concept=BANK_REVENUE,
-            value=sum(f.value for f in two.values()),
-        )
-        for two in held.values()
-        if len(two) == len(BANK_LINES)
-    ]
+    out: list[Fact] = []
+    for stated in held.values():
+        values: list[float] = []
+        for part in line.parts:
+            way = next((w for w in part if any(c in stated for c in w)), None)
+            if way is None:
+                break
+            values.append(sum(stated[c].value for c in way if c in stated))
+        else:
+            any_part = next(iter(stated.values()))
+            out.append(replace(any_part, taxonomy=COMPUTED, concept=line.name, value=sum(values)))
+    return out
+
+
+def bank_revenue(facts: Iterable[Fact]) -> list[Fact]:
+    """The sum of the two bank lines, for every filing and period that states both."""
+    return summed(next(line for line in SUMS if line.name == BANK_REVENUE), facts)
 
 
 def _bank_reading(concepts: Sequence[Concept], facts: Sequence[Fact]) -> list[Concept] | None:
@@ -589,6 +687,7 @@ def statement_rows(
     security_ids: Sequence[str],
     known_currencies: Collection[str],
     as_of: str,
+    splits: Sequence[tuple[date, float]] = (),
 ) -> Normalised:
     """Statement rows for every security the CIK maps to.
 
@@ -596,12 +695,19 @@ def statement_rows(
     row's data holds `period_ending` and one key per metric code with a value; its currency is the
     most common one its lines are in (`mixed_currency` counted), withheld when `known_currencies`
     lacks it so a row can never carry a code the metrics cannot reference.
+
+    A ROW SAYS WHEN ITS PER-SHARE FIGURES WERE STATED (`share_basis`, the filing's date): a filing
+    counts every split up to its day and none after, and the derivation restates the figures for the
+    splits since (`market.share_split_factor`). Where a row's figures come from filings a split
+    apart, the older ones are restated here to the newest filing's day, by `splits`.
     """
     out = Normalised(rows=[])
     stats = out.stats
     rank = {(c.taxonomy, c.concept): c for c in concepts}
-    if (COMPUTED, BANK_REVENUE) in rank:
-        facts = [*facts, *bank_revenue(facts)]
+    facts = [
+        *facts,
+        *(f for line in SUMS if (COMPUTED, line.name) in rank for f in summed(line, facts)),
+    ]
     by_end: dict[date, list[Period]] = {}
     for period in calendar.periods:
         by_end.setdefault(period.period_end, []).append(period)
@@ -614,7 +720,7 @@ def statement_rows(
     cumulative: dict[tuple[str, str, str, date], list[Fact]] = {}
     for fact in facts:
         spec = rank.get((fact.taxonomy, fact.concept))
-        if spec is None:
+        if spec is None or spec.metric_code == PART:
             continue
         if spec.metric_code not in lines:
             stats["unmapped_metric"] += 1
@@ -643,21 +749,31 @@ def statement_rows(
                 best[key] = (score, fact)
 
     grouped: dict[tuple[str, PeriodType, date], dict[str, tuple[float, str | None]]] = {}
-    summed: dict[tuple[str, PeriodType, date], list[str]] = {}
+    added_up: dict[tuple[str, PeriodType, date], list[str]] = {}
+    basis: dict[tuple[str, PeriodType, date], date] = {}
     for (metric, period_type, end), (_, fact) in best.items():
-        grouped.setdefault((lines[metric], period_type, end), {})[metric] = (
-            fact.value,
-            fact.currency,
-        )
+        if _per_share(rank[(fact.taxonomy, fact.concept)]) is not None and fact.filed is not None:
+            at = (lines[metric], period_type, end)
+            basis[at] = max(basis.get(at, fact.filed), fact.filed)
+    for (metric, period_type, end), (_, fact) in best.items():
+        at = (lines[metric], period_type, end)
+        value = fact.value
+        power = _per_share(rank[(fact.taxonomy, fact.concept)])
+        if power is not None and fact.filed is not None:
+            for day, ratio in splits:
+                if fact.filed < day <= basis[at]:
+                    value *= ratio**power
+                    stats["restated_for_a_split"] += 1
+        grouped.setdefault(at, {})[metric] = (value, fact.currency)
         if fact.taxonomy == COMPUTED:
-            summed.setdefault((lines[metric], period_type, end), []).append(metric)
+            added_up.setdefault(at, []).append(metric)
     computed: dict[tuple[str, PeriodType, date], dict[str, tuple[float, str | None]]] = {}
     for (metric, end), (value, currency) in _computed_quarters(
         cumulative, year_starts, rank, best, stats
     ).items():
         computed.setdefault((lines[metric], "quarter", end), {})[metric] = (value, currency)
 
-    rows = _rows(grouped, SOURCE, known_currencies, as_of, stats, summed)
+    rows = _rows(grouped, SOURCE, known_currencies, as_of, stats, added_up, basis)
     rows += _rows(computed, SOURCE_YTD, known_currencies, as_of, stats)
     stats["statements"] = len(rows)
     out.rows = [{"security_id": sid, **row} for sid in security_ids for row in rows]
@@ -712,12 +828,13 @@ def _rows(
     known_currencies: Collection[str],
     as_of: str,
     stats: Counter[str],
-    summed: Mapping[tuple[str, PeriodType, date], Sequence[str]] = MappingProxyType({}),
+    added_up: Mapping[tuple[str, PeriodType, date], Sequence[str]] = MappingProxyType({}),
+    basis: Mapping[tuple[str, PeriodType, date], date] = MappingProxyType({}),
 ) -> list[dict[str, Any]]:
     """One row per statement and period, labelled with its lines' most common currency.
 
-    `summed` names the lines this reader added up from two the filer states, and the row says so
-    under `computed`; both parts are lines of the same row."""
+    `added_up` names the lines this reader added up from parts the filer states, and the row says
+    so under `computed`. `basis` is the day the row's per-share figures were stated."""
     rows: list[dict[str, Any]] = []
     for (statement, period_type, end), carried in sorted(grouped.items()):
         codes = Counter(code for _, code in carried.values() if code)
@@ -733,8 +850,9 @@ def _rows(
         data: dict[str, Any] = {"period_ending": end.isoformat()}
         for metric in sorted(carried):
             data[metric] = carried[metric][0]
-        if at := summed.get((statement, period_type, end)):
-            data[COMPUTED] = sorted(at)
+        if names := added_up.get((statement, period_type, end)):
+            data[COMPUTED] = sorted(names)
+        stated = basis.get((statement, period_type, end))
         rows.append(
             {
                 "statement": statement,
@@ -744,6 +862,7 @@ def _rows(
                 "data": json.dumps(data, sort_keys=True),
                 "source_code": source,
                 "as_of": as_of,
+                "share_basis": None if stated is None else stated.isoformat(),
             }
         )
     return rows
