@@ -537,7 +537,9 @@ def cninfo_segment(
                         )
                     else:
                         facts, rescaled = cn.rescale_misstated_units(
-                            result.facts, cn.revenue_or_stated(revenue, result)
+                            result.facts,
+                            cn.with_key_revenue(revenue, result),
+                            cn.said_revenue(result),
                         )
                         facts, impossible = cn.without_impossible_splits(
                             facts, cn.key_revenue(result)

@@ -663,18 +663,6 @@ def _revenue_for(revenue: Mapping[date, float], ending: str) -> float | None:
     return min(near)[1] if near else None
 
 
-def revenue_or_stated(
-    revenue: Mapping[date, float], report: cn_pdf.CnParseResult
-) -> Mapping[date, float]:
-    """The company's stored revenue, and for a year without one what the report itself states, in
-    its key figures or a sentence. Either is evidence enough about a factor of a thousand."""
-    if report.revenue_stated is None or report.period_ending is None:
-        return revenue
-    if _revenue_for(revenue, report.period_ending) is not None:
-        return revenue
-    return {**revenue, date.fromisoformat(report.period_ending): report.revenue_stated}
-
-
 def key_revenue(report: cn_pdf.CnParseResult) -> Mapping[date, float]:
     """The year's revenue by the report's own key figures, the only evidence about a factor of two:
     a sentence may speak of something else (平安银行's revenue, told in 中国平安's report, is an
@@ -682,6 +670,22 @@ def key_revenue(report: cn_pdf.CnParseResult) -> Mapping[date, float]:
     if report.revenue_stated is None or report.period_ending is None or not report.revenue_is_key:
         return {}
     return {date.fromisoformat(report.period_ending): report.revenue_stated}
+
+
+def said_revenue(report: cn_pdf.CnParseResult) -> Mapping[date, float]:
+    """The year's revenue where the report states one outside its key figures only."""
+    if report.revenue_stated is None or report.period_ending is None or report.revenue_is_key:
+        return {}
+    return {date.fromisoformat(report.period_ending): report.revenue_stated}
+
+
+def with_key_revenue(
+    revenue: Mapping[date, float], report: cn_pdf.CnParseResult
+) -> Mapping[date, float]:
+    """The company's stored revenue, and for a year without one its report's own key figure."""
+    if report.period_ending is not None and _revenue_for(revenue, report.period_ending) is not None:
+        return revenue
+    return {**revenue, **key_revenue(report)}
 
 
 #: What a list no line of the report totals may come to, as a share of its revenue. Less is a line
@@ -808,7 +812,9 @@ def without_impossible_splits(
 
 
 def rescale_misstated_units(
-    facts: Sequence[SegmentFact], revenue: Mapping[date, float]
+    facts: Sequence[SegmentFact],
+    revenue: Mapping[date, float],
+    said: Mapping[date, float] | None = None,
 ) -> tuple[list[SegmentFact], dict[tuple[str, str], float]]:
     """Facts with every table read in the wrong unit put right, and which (axis, period) were.
 
@@ -817,16 +823,22 @@ def rescale_misstated_units(
     新宙邦 FY2010). When its total times a factor lands in `UNIT_REVENUE_BAND` of that year's stated
     revenue, every fact of that axis and period, of every metric, is multiplied by the factor. A
     year with no stated revenue is left as read: no evidence, no change.
+
+    `said` is a sentence's revenue, for a year with no better. It may be a subsidiary's, and a
+    figure taken at random falls in the wide band of some factor one time in five, so the split has
+    to come close to it, as for a unit far away.
     """
     factor_of: dict[tuple[str, str], float] = {}
     low, high = UNIT_REVENUE_BAND
     for (axis, ending, _), total in _placed_revenue(facts).items():
-        stated = _revenue_for(revenue, ending)
+        known = _revenue_for(revenue, ending)
+        stated = known if known is not None else _revenue_for(said or {}, ending)
         if stated is None or total <= 0:
             continue
         near, far = FAR_UNIT_REVENUE_BAND
         for factor in (*UNIT_FACTORS, *FAR_UNIT_FACTORS):
-            least, most = (low, high) if factor in UNIT_FACTORS else (near, far)
+            wide = factor in UNIT_FACTORS and known is not None
+            least, most = (low, high) if wide else (near, far)
             if least <= total * factor / stated <= most:
                 factor_of[(axis, ending)] = factor
                 break

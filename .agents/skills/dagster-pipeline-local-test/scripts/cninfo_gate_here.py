@@ -88,8 +88,9 @@ def read(path: str) -> str:
         facts = x.facts
         if hasattr(cninfo, "without_impossible_splits"):
             out["raw"] = rows_of(facts)
-            facts, scaled = cninfo.rescale_misstated_units(facts, cninfo.revenue_or_stated({}, x))
-            facts, ruled_out = cninfo.without_impossible_splits(facts, cninfo.key_revenue(x))
+            key, said = cninfo.key_revenue(x), cninfo.said_revenue(x)
+            facts, scaled = cninfo.rescale_misstated_units(facts, key, said)
+            facts, ruled_out = cninfo.without_impossible_splits(facts, key)
             out |= {"revenue": x.revenue_stated, "is_key": x.revenue_is_key, "ruled_out": ruled_out}
             out["scaled"] = {" ".join(k): v for k, v in scaled.items()}
         out |= {"form": x.form, "period": x.period_ending, "page": x.page, "facts": rows_of(facts)}

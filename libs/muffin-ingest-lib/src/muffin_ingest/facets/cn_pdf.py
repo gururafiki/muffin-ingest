@@ -508,7 +508,8 @@ class CnParseResult:
 _REVENUE_STATED = re.compile(
     r"(?:营业总?收入|主营业务收入)\s*(?:[（(]([^（）()]{0,12})[)）])?\s*(?:为|达到?|约)?(?:人民币)?\s*"
     r"(百万元|万元|千元)?\s*"
-    r"(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d+)\s*(亿元|千万元|百万元|万元|千元|元)?"
+    # Never a figure cut by a line's end: 长源电力 sets `12,163,965,7` over `39.06`.
+    r"(\d{1,3}(?:,\d{3})+(?:\.\d+|(?![\d,.]))|\d+\.\d+)\s*(亿元|千万元|百万元|万元|千元|元)?"
 )
 #: What stands before a revenue that is not the company's own for the year: a hope for the next, the
 #: industry's, a subsidiary's (`大庆油田有限责任公司2016年营业收入`), or one business's
@@ -555,7 +556,10 @@ def stated_revenue(texts: Iterable[str]) -> tuple[float | None, bool]:
             above = flat[max(0, m.start() - _KEY_FIGURES_REACH) : m.start()]
             section = [k.start() for k in _KEY_FIGURES.finditer(above)]
             value = float(m.group(3).replace(",", ""))
-            to_the_fen = value >= 1e7 and re.search(r"\.\d\d$", m.group(3)) is not None
+            if not value:
+                continue
+            # `.00` is how some print thousands: 大唐发电's `77,598,143.00` under `单位:千元`.
+            to_the_fen = value >= 1e7 and re.search(r"\.(?!00)\d\d$", m.group(3)) is not None
             unit = m.group(2) or next(
                 (u for u in sorted(_SCALE, key=len, reverse=True) if u in (m.group(1) or "")), None
             )

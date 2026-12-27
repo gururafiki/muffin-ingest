@@ -142,6 +142,27 @@ def test_loans_by_region_are_no_revenue(monkeypatch: pytest.MonkeyPatch) -> None
     assert read("citic_loans_2024", 2024, monkeypatch) is None
 
 
+def test_customers_and_a_statement_of_fees_are_no_split_of_the_revenue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    [(name, year, splits)] = [p for p in PAGES if p[0] == "sinopec_2024"]
+
+    def renamed(names: dict[str, str]) -> Splits | None:
+        def changed(s: str) -> str:
+            return names.get(s.strip(), s)
+
+        return read(name, year, monkeypatch, changed)
+
+    # 钱江摩托 FY2011 heads its five largest customers `客户名称`; 兴业银行 lists what its fees
+    # brought in, what they cost and what is left. Each adds up to itself.
+    assert renamed({"分行业": "客户名称"}) is None
+    assert renamed({"分行业": "项目名称"}) == splits
+    assert renamed({"炼油": "手续费支出", "化工": "手续费净收入"}) is None
+    # A line of either alone is a line.
+    one = renamed({"炼油": "手续费支出"})
+    assert one is not None and one["分行业"]["手续费支出"] == splits["分行业"]["炼油"]
+
+
 def _cell(s: str, x: float, y: float, width: float = 60.0) -> cn_columns._Cell:
     return cn_columns._Cell(s, x, x + width, y)
 

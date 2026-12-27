@@ -497,21 +497,40 @@ def test_a_unit_far_away_is_believed_only_on_a_close_match(
 def test_the_report_s_own_revenue_is_used_only_where_none_is_stored() -> None:
     """No provider states a Chinese company's revenue before 2019; each report does."""
     report = cn_pdf.CnParseResult([], 9, "2009-12-31", revenue_stated=776_010_120.65)
-    assert cn.revenue_or_stated({}, report) == {date(2009, 12, 31): 776_010_120.65}
+    figures = replace(report, revenue_is_key=True)
+    assert cn.with_key_revenue({}, figures) == {date(2009, 12, 31): 776_010_120.65}
     near = {date(2009, 12, 28): 5.0}  # the same year, a few days off
-    assert cn.revenue_or_stated(near, report) == near
+    assert cn.with_key_revenue(near, figures) == near
     other = {date(2008, 12, 31): 5.0}
-    assert cn.revenue_or_stated(other, report) == {
+    assert cn.with_key_revenue(other, figures) == {
         date(2008, 12, 31): 5.0, date(2009, 12, 31): 776_010_120.65,
     }  # fmt: skip
     # A sentence may speak of something else (平安银行 in 中国平安's report): evidence about a
     # factor of a thousand, and none about a factor of two.
-    assert cn.key_revenue(report) == {}
-    assert cn.key_revenue(replace(report, revenue_is_key=True)) == {
-        date(2009, 12, 31): 776_010_120.65
-    }
+    said = {date(2009, 12, 31): 776_010_120.65}
+    assert (cn.key_revenue(report), cn.said_revenue(report)) == ({}, said)
+    assert (cn.key_revenue(figures), cn.said_revenue(figures)) == (said, {})
+    assert cn.with_key_revenue(other, report) == other
     silent = cn_pdf.CnParseResult([], 9, "2009-12-31")
-    assert cn.revenue_or_stated(other, silent) == other and cn.key_revenue(silent) == {}
+    assert cn.with_key_revenue(other, silent) == other
+    assert (cn.key_revenue(silent), cn.said_revenue(silent)) == ({}, {})
+
+
+def test_a_sentence_is_evidence_of_a_unit_only_where_the_split_comes_close_to_it() -> None:
+    """It may be a subsidiary's. Any figure falls near some factor of any other by chance, and in
+    the band a key figure is given one in five does."""
+    facts = [_fact("cninfo:分行业", "cninfo:甲", 12_021_195.0)]
+    year = date(2025, 12, 31)
+    for stated, by_key, by_word in (
+        (12_021_195_000.0, 1_000, 1_000),  # 重庆钢铁 FY2007, in thousands
+        (24_332_801_000.0, 1_000, None),  # half of it
+    ):
+        for given, factor in (({year: stated}, by_key), ({}, by_word)):
+            _, rescaled = cn.rescale_misstated_units(facts, given, {year: stated})
+            assert rescaled == ({("cninfo:分行业", "2025-12-31"): factor} if factor else {})
+    # What a key figure or a provider states is believed before it.
+    _, rescaled = cn.rescale_misstated_units(facts, {year: 12_021_195.0}, {year: 12_021_195_000.0})
+    assert rescaled == {}
 
 
 def test_the_hong_kong_list_maps_an_h_share_onto_its_a_share_s_org_id() -> None:

@@ -949,6 +949,16 @@ KEY = "二、主要会计数据和财务指标 "
         # A small company's, in yuan by the section's own word.
         (KEY + "单位:人民币元 主营业务收入 4,015,694.10 795,218.28", 4_015_694.10, True),
         (KEY + "营业收入 4,015,694.10 795,218.28", None, False),
+        # Some print thousands so: 大唐发电 FY2012. And with no unit it says nothing.
+        (KEY + "单位:千元 币种:人民币 营业收入 77,598,143.00 72,381,865.00",
+         77_598_143_000.0, True),
+        ("营业收入 77,598,143.00 72,381,865.00", None, False),
+        # Cut by the line's end: 长源电力 FY2021. The next page has it whole.
+        (KEY + "营业收入(元) 12,163,965,7 39.06 5,722,155,05 4.78", None, False),
+        (KEY + "营业收入(元) 12,163,965, 739.06 5,722,155, 054.78", None, False),
+        # 安信信托 FY2019 had none; its total is the figure.
+        (KEY + "营业收入 0.00 营业总收入 478,162,710.56", 478_162_710.56, True),
+        (KEY + "营业收入（元） 0.00 47,192,260.06", None, False),
         # To the fen under ten thousands: one of the two is wrong, so it says nothing.
         (KEY + "单位：万元 营业收入 776,010,120.65", None, False),
         # Outside the section it may be anyone's: a subsidiary's of 2001, to the fen, or a chart's.
@@ -984,10 +994,10 @@ def test_the_revenue_a_report_states_says_what_it_is_in(
 
 
 def test_the_first_page_that_states_it_is_believed() -> None:
-    pages = [KEY + "营业收入 20,000,000.00", KEY + "营业收入 30,000,000.00"]
-    assert cn_pdf.stated_revenue(pages) == (2e7, True)
+    pages = [KEY + "营业收入 20,000,000.10", KEY + "营业收入 30,000,000.10"]
+    assert cn_pdf.stated_revenue(pages) == (20_000_000.1, True)
     # And a sentence, or a chart, on an earlier page gives way to the key figures on a later one.
-    assert cn_pdf.stated_revenue(["实现营业收入 5.00 亿元", pages[1]]) == (3e7, True)
+    assert cn_pdf.stated_revenue(["实现营业收入 5.00 亿元", pages[1]]) == (30_000_000.1, True)
     said = ["实现营业收入 5.00 亿元", "实现营业收入 6.00 亿元"]
     assert cn_pdf.stated_revenue(said) == (5e8, False)
     # A trust's fees are in its total operating revenue alone, stated after its operating revenue,
@@ -998,7 +1008,8 @@ def test_the_first_page_that_states_it_is_believed() -> None:
     assert cn_pdf.stated_revenue([trust, whole]) == (475_305_400.02, True)
     assert cn_pdf.stated_revenue([trust, "", whole]) == (20_345_933.78, True)
     # The section reaches so far and no further.
-    assert cn_pdf.stated_revenue([KEY + "一" * 420 + "营业收入 30,000,000.00"]) == (3e7, False)
+    beyond = KEY + "一" * 420 + "营业收入 30,000,000.10"
+    assert cn_pdf.stated_revenue([beyond]) == (30_000_000.1, False)
 
 
 def test_what_was_read_comes_with_the_revenue_the_report_states(

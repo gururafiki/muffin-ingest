@@ -70,6 +70,11 @@ _SENTENCE = re.compile(r"如下|所示|情况[:：]?$")
 _OF_ANOTHER = re.compile(r"成本|费用|支出|贷款|存款|资产|负债|利润")
 _COLUMN_WORDS = re.compile(r"金额|成本|毛利|比重|增减|^营业收入$")
 _BY = re.compile(r"[分按](行业|产品|业务|板块|地区|区域)")
+#: Heads a list of who bought or sold, not of what: 钱江摩托's five largest customers were its
+#: products (FY2011), and add up to themselves.
+_WHO = re.compile(r"(?:客户|单位|供应商)名称|前[五5]名")
+#: A bank's fees, what they cost it and what is left, each a line: a statement, and no split.
+_STATEMENT = re.compile(r"支出.*净收入|净收入.*支出")
 _NAMES = re.compile(r"^(项目|分类标准|业务类别|类别|分类)$")
 
 _FIGURE = re.compile(
@@ -245,6 +250,8 @@ def _header_at(
         if _is_data(above) or above[0].y - top > _HEADER_HEIGHT or above[0].y - edge > _HEADER_GAP:
             break
         block.append(n)
+    if any(_WHO.search(_text(lines[n])) for n in block):
+        return None
     # Halfway between two columns' figures; and halfway from the first to the longest name.
     bounds = [(a[1] + b[0]) / 2 for a, b in pairwise(spans)]
     left = spans[0][0]
@@ -419,7 +426,13 @@ def _read_table(
 
     def close() -> None:
         nonlocal rows, names
-        if rows and header.unit_known and (kept or axis is None or axis not in read):
+        listed = " ".join(text for _, text in names)
+        if (
+            rows
+            and header.unit_known
+            and (kept or axis is None or axis not in read)
+            and (header.expenditure or not _STATEMENT.search(listed))
+        ):
             found = _named(rows, names, rules, header, kept)
             out.extend(found)
             if not kept:
