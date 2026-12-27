@@ -1150,32 +1150,6 @@ def test_one_debt_under_two_names_is_counted_once() -> None:
     assert parts_read((GOODS, 50.0), (CARE, 50.0))["cost_of_revenue"] == 100.0
 
 
-def test_a_total_no_larger_than_the_depreciation_leaves_the_amortisation_out() -> None:
-    total = Concept("depreciation", "us-gaap", "DepreciationDepletionAndAmortization", 95, "USD")
-    added = Concept(
-        "depreciation", "computed", "depreciation plus amortization of intangibles", 80, "USD"
-    )
-
-    def first(*years: tuple[float, float, float | None]) -> str:
-        facts = [
-            tagged(c, f"{2020 + i}-12-31", v)
-            for i, year in enumerate(years)
-            for c, v in zip((total, DEPRECIATION, AMORTISATION), year, strict=True)
-            if v is not None
-        ]
-        named = sec_facts.for_company([total, added, DEPRECIATION], facts, {}, Counter())
-        return max(named, key=lambda c: c.priority).concept
-
-    assert first((100.0, 100.0, 40.0), (90.0, 95.0, 40.0)) == added.concept
-    assert first((140.0, 100.0, 40.0), (150.0, 95.0, 40.0)) == total.concept
-    # Between the two it is the filer's own total, and one year of three decides nothing.
-    assert first((120.0, 100.0, 40.0)) == total.concept
-    assert first((100.0, 100.0, 40.0), (140.0, 100.0, 40.0), (141.0, 100.0, 40.0)) == total.concept
-    # With no amortisation beside it nothing is left out.
-    assert first((100.0, 100.0, None)) == total.concept
-    assert first((100.0, 100.0, 0.0)) == total.concept
-
-
 def test_current_debt_is_every_part_of_it_that_is_stated() -> None:
     """Commercial paper stands in for the short-term line only where that line is not stated."""
     assert parts_read((CURRENT_LONG, 10.0), (LOANS, 5.0), (PAPER, 4.0)) == {

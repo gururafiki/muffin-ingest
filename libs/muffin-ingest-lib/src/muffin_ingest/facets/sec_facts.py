@@ -819,23 +819,6 @@ def for_company(
                 last = min((c.priority for c in out if c.concept in names), default=0) - 1
                 out = [replace(c, priority=last) if c.concept == name else c for c in out]
                 stats["whole_is_a_part"] += 1
-    # A TOTAL OF DEPRECIATION AND AMORTISATION THAT IS NO MORE THAN THE DEPRECIATION leaves the
-    # amortisation stated beside it out. The two added up are Yahoo's figure 144 times there, the
-    # total 36 (2026-12-27); above the depreciation the total is right.
-    parts = next(line for line in SUMS if line.metric_code == "depreciation")
-    alone, amortisation = _names(parts)
-    for name in WHOLES["depreciation"]:
-        beside = [
-            (v[name], v[alone])
-            for v in _latest(
-                facts, {name, alone, amortisation}, lambda f: (f.start, f.end)
-            ).values()
-            if len(v) == 3 and v[amortisation]
-        ]
-        if 2 * sum(a <= b * (1 + SAME_FIGURE) for a, b in beside) > len(beside):
-            last = parts.priority - 1
-            out = [replace(c, priority=last) if c.concept == name else c for c in out]
-            stats["whole_leaves_out_amortisation"] += 1
     return out
 
 
