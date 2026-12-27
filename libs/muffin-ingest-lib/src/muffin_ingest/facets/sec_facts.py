@@ -276,6 +276,14 @@ class Normalised:
     stats: Counter[str] = field(default_factory=Counter)
 
 
+#: A PROXY STATEMENT IS NO REPORT. Its pay-versus-performance table repeats five years of net
+#: income beside the executives' pay, tagged by hand: Medtronic's 3,676 m as 3676, Kymera's loss of
+#: 311 m without its sign. Filed after the annual report, it was the newest statement of the figure
+#: and won, for about 90 filers (FedEx, Schwab, PG&E) by a thousand times or more. DEF 14A, PREC14A,
+#: DEFR14A and the rest all end this way, and over 280 filers they hold nothing else this reads.
+_PROXY = re.compile(r"14[AC](/A)?$")
+
+
 def concepts(conn: Any) -> list[Concept]:
     """Every concept read, refusing one that two metrics name.
 
@@ -376,6 +384,9 @@ def read(body: bytes, concepts: Iterable[Concept]) -> Read:
             continue
         out.stats["concepts"] += 1
         for point in node["units"][unit]:
+            if _PROXY.search(point.get("form") or ""):
+                out.stats["proxy"] += 1
+                continue
             value = point.get("val")
             if (
                 isinstance(value, bool)

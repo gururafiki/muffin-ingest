@@ -470,6 +470,27 @@ def test_a_body_that_is_not_company_facts_raises(raw: bytes) -> None:
         sec_facts.read(raw, SYNTHETIC)
 
 
+def test_a_proxy_statement_is_no_report() -> None:
+    # Medtronic, fiscal 2024: the annual report, and the pay table of a proxy filed two years after.
+    year = {"start": "2023-04-29", "end": "2024-04-26"}
+    forms = ("DEF 14A", "DEFR14A", "PRE 14A", "PREC14A", "DEF 14C", "DEF 14A/A")
+    points = [
+        year | {"val": 3_676_000_000, "form": "10-K", "filed": "2024-06-20"},
+        year | {"val": 3_676_000_000, "form": "10-K/A", "filed": "2024-07-01"},
+        *(year | {"val": 3676, "form": form, "filed": "2026-08-17"} for form in forms),
+        # A form that is not stated is not one of them.
+        year | {"val": 3_676_000_000, "filed": "2024-08-01"},
+    ]
+    body = json.dumps(
+        {"facts": {"us-gaap": {"NetIncomeLoss": {"units": {"USD": points}}}}}
+    ).encode()
+    read = sec_facts.read(
+        body, [sec_facts.Concept("net_income", "us-gaap", "NetIncomeLoss", 100, "USD")]
+    )
+    assert [f.form for f in read.facts] == ["10-K", "10-K/A", None]
+    assert read.stats["proxy"] == len(forms)
+
+
 def test_a_value_that_is_not_a_finite_number_is_skipped() -> None:
     raw = body({("us-gaap", REVENUE_HIGH.concept): {"USD": [
         fact("2024-12-31", True, start="2024-01-01"), fact("2024-12-31", "7", start="2024-01-01"),
