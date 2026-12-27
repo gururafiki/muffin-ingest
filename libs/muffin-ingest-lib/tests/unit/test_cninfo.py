@@ -357,7 +357,16 @@ def test_a_filer_s_reports_reach_every_holder_even_one_with_no_six_digit_listing
     text = " ".join(cn.FILERS.split())
     assert "join market.listing l on l.security_id = sf.security_id" not in text
     assert "array_agg(distinct sf.security_id::text) from market.security_filer sf where" in text
-    assert "where o.source_code = 'cninfo' and o.filer_id = sf.filer_id" in text
+    assert "where holder.source_code = 'cninfo' and holder.filer_id = sf.filer_id" in text
+
+
+def test_a_mainland_code_is_read_from_the_listing_or_from_the_symbol_it_is_priced_by() -> None:
+    """A listing row may hold no symbol, and the company be a Cayman one: the exchange decides."""
+    for query in (cn.SECURITIES, cn.FILERS):
+        text = " ".join(query.split())
+        assert "e.country_iso2 = 'CN' where l.security_id = holder.security_id" in text
+        assert r"substring(p.symbol from '^([0-9]{6})\.(?:SS|SZ)$')" in text
+        assert "s.country_iso2" not in text and "holder.country_iso2" not in text
 
 
 # --- a document CNINFO no longer serves (decided by the user 2026-12-04) --------------------------

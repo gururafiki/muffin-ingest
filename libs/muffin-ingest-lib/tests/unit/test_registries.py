@@ -95,3 +95,28 @@ def test_a_row_whose_isin_is_not_twelve_characters_is_dropped() -> None:
 def test_an_empty_nse_list_is_a_provider_event() -> None:
     with pytest.raises(registries.RegistryUnreadable, match="zero equities"):
         registries.nse_equities(f"{NSE_HEADER}\n".encode())
+
+
+def test_shares_held_under_an_older_isin_are_found_by_the_part_that_does_not_change() -> None:
+    """TD Power Systems and Kirloskar Pneumatic split their shares: NSE lists the new ISIN."""
+    listed = {
+        "INE419M01035": "TDPOWERSYS",
+        "INE811A01038": "KIRLPNU",
+        "INE002A01018": "RELIANCE",
+        "INE111B01017": "ONE",
+        "INE111B01025": "TWO",
+        "US0378331005": "NOT-INDIAN",
+    }
+    held = [
+        "INE419M01027",
+        "INE811A01020",
+        "INE002A01018",  # the list has it: the exact join's to answer
+        "INE111B01033",  # two symbols under one start are no answer
+        "INE419M08020",  # the same company's bond
+        "INE572A01036",  # not listed at all
+        "US0378331013",  # no Indian ISIN
+    ]
+    assert registries.renewed_isins(listed, held) == {
+        "INE419M01027": "TDPOWERSYS",
+        "INE811A01020": "KIRLPNU",
+    }

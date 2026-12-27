@@ -160,13 +160,28 @@ def hk_org_ids(bodies: Sequence[bytes]) -> dict[int, str]:
 
 # ── Queries ────────────────────────────────────────────────────────────────────────────────────
 
-#: The A-share equities the lane serves: as the edge's `pending_cn_filings` chose them.
-SECURITIES = """
-select s.security_id::text, min(l.symbol)
-  from market.security s
-  join market.listing l on l.security_id = s.security_id and l.symbol ~ '^[0-9]{6}$'
- where s.security_type_code = 'equity' and s.country_iso2 = 'CN'
- group by s.security_id
+#: The six-digit codes a security is known by: from a listing on a mainland exchange, or from the
+#: symbol it is priced by (`688795.SS`). 52 companies held a listing row with no symbol in it, so
+#: they had no filer: 摩尔线程, 华电新能, BOE's B-share (2026-12-27). The exchange decides, not the
+#: country: Korean codes have six digits too, and 华润微 is a Cayman company.
+_CODES = r"""
+        select l.symbol code
+          from market.listing l
+          join market.exchange e on e.exch_code = l.exch_code and e.country_iso2 = 'CN'
+         where l.security_id = holder.security_id and l.symbol ~ '^[0-9]{6}$'
+        union all
+        select substring(p.symbol from '^([0-9]{6})\.(?:SS|SZ)$')
+          from market.security_provider_symbol p
+         where p.security_id = holder.security_id
+"""
+
+#: The equities listed on the mainland: A-shares, and B-shares, whose org id is their A-share's.
+SECURITIES = f"""
+select holder.security_id::text, min(c.code)
+  from market.security holder
+  join lateral ({_CODES}) c on c.code is not null
+ where holder.security_type_code = 'equity'
+ group by holder.security_id
 """
 
 #: Equities with a Hong Kong line, and its code as a number: from a listing on `HK` or a `.HK`
@@ -186,15 +201,15 @@ select s.security_id::text, min(c.code::int)
 """
 
 #: The run's filers: org id -> the code the search is asked with, and EVERY security holding it.
-#: The code comes from any holder's six-digit listing, so a holder with none (an H-share line, a
-#: sibling) still receives the filer's reports: joining each holder to its own six-digit listing
-#: dropped it from the security list without a word.
-FILERS = """
+#: The code comes from any holder that has one, so a holder with none (an H-share line, a sibling)
+#: still receives the filer's reports: joining each holder to its own six-digit listing dropped it
+#: from the security list without a word. The lowest is the A-share's (`600845` before `900926`).
+FILERS = f"""
 select sf.filer_id,
-       (select min(l.symbol)
-          from market.security_filer o
-          join market.listing l on l.security_id = o.security_id and l.symbol ~ '^[0-9]{6}$'
-         where o.source_code = 'cninfo' and o.filer_id = sf.filer_id),
+       (select min(c.code)
+          from market.security_filer holder
+          join lateral ({_CODES}) c on c.code is not null
+         where holder.source_code = 'cninfo' and holder.filer_id = sf.filer_id),
        array_agg(distinct sf.security_id::text)
   from market.security_filer sf
  where sf.source_code = 'cninfo' and sf.filer_id = any(%s)
