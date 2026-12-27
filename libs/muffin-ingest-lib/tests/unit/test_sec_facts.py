@@ -11,7 +11,9 @@ exported 2026-10-27.
 from __future__ import annotations
 
 import json
-from datetime import UTC, date, datetime
+from collections import Counter
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -769,3 +771,123 @@ def test_one_quarter_under_two_dates_is_served_once() -> None:
     before = date(2019, 1, 1)
     assert sec_facts.with_earlier_rows(own, near, before=before, calendar=calendar).rows == own.rows
     assert len(sec_facts.with_earlier_rows(own, far, before=before, calendar=calendar).rows) == 2
+
+
+# --- one company, one revenue --------------------------------------------------------------------
+
+SAYS_WHOLE = Concept("revenue", "us-gaap", "Revenues", 80, "USD")
+SAYS_NET = Concept("revenue", "us-gaap", "RevenuesNetOfInterestExpense", 60, "USD")
+SAYS_CONTRACT = Concept(
+    "revenue", "us-gaap", "RevenueFromContractWithCustomerExcludingAssessedTax", 100, "USD"
+)
+SAYS_CASH = Concept("cash_and_equivalents", "us-gaap", "Cash", 60, "USD")
+SAYS_CASH_AND_EQUIVALENTS = Concept(
+    "cash_and_equivalents", "us-gaap", "CashAndCashEquivalentsAtCarryingValue", 100, "USD"
+)
+WORDS = [SAYS_CONTRACT, SAYS_WHOLE, SAYS_NET, SAYS_CASH, SAYS_CASH_AND_EQUIVALENTS]
+
+
+def tagged(concept: Concept, end: str, value: float, *, year: bool = True) -> sec_facts.Fact:
+    last = date.fromisoformat(end)
+    start = last - timedelta(days=364) if year else None
+    return sec_facts.Fact(
+        "us-gaap", concept.concept, "USD", start, last, value, "a", last.year, "FY", "10-K",
+        date(last.year + 1, 2, 1), None,
+    )  # fmt: skip
+
+
+def first_choice(
+    facts: list[sec_facts.Fact], yahoo: dict[tuple[str, date], float]
+) -> tuple[str, Counter[str]]:
+    stats: Counter[str] = Counter()
+    named = sec_facts.for_company(WORDS, facts, yahoo, stats)
+    used = {f.concept for f in facts}
+    top = max(
+        (c for c in named if c.metric_code == "revenue" and c.concept in used),
+        key=lambda c: c.priority,
+    )
+    return top.concept, stats
+
+
+def test_a_landlord_s_rent_is_revenue_though_no_contract_states_it() -> None:
+    """Its contract revenue is the services around the lease, a tenth of what it earns."""
+    facts = [tagged(SAYS_CONTRACT, "2023-12-31", 40.0), tagged(SAYS_WHOLE, "2023-12-31", 400.0)]
+    top, stats = first_choice(facts, {})
+    assert top == "Revenues"
+    assert stats["revenue_is_whole"] == 1
+
+
+def test_a_lender_s_word_for_the_whole_is_net_of_interest() -> None:
+    """American Express: fees of 24,780m in 2017 beside 33,471m of revenues net of interest."""
+    facts = [
+        tagged(SAYS_CONTRACT, "2017-12-31", 24_780.0),
+        tagged(SAYS_NET, "2017-12-31", 33_471.0),
+    ]
+    assert first_choice(facts, {})[0] == "RevenuesNetOfInterestExpense"
+
+
+def test_a_whole_smaller_than_its_part_is_another_line() -> None:
+    """General Mills states 1,957m under `Revenues` and 20,094m of sales to customers."""
+    facts = [
+        tagged(SAYS_CONTRACT, "2023-05-28", 20_094.0),
+        tagged(SAYS_WHOLE, "2023-05-28", 1_957.0),
+    ]
+    top, stats = first_choice(facts, {})
+    assert top == SAYS_CONTRACT.concept
+    assert stats["revenue_is_contract"] == 1
+
+
+def test_yahoo_s_figure_settles_it_for_the_years_yahoo_does_not_cover() -> None:
+    """Hasbro's `Revenues` counts sales between its segments. One covered year out of three says so,
+    and the answer holds for the other two."""
+    facts = [
+        tagged(c, f"{y}-12-25", v)
+        for y in (2018, 2019, 2022)
+        for c, v in ((SAYS_CONTRACT, 5_857.0), (SAYS_WHOLE, 6_666.0))
+    ]
+    assert first_choice(facts, {})[0] == "Revenues"
+    covered = {("annual", date(2022, 12, 31)): 5_857.0}
+    assert first_choice(facts, covered)[0] == SAYS_CONTRACT.concept
+    # A quarter's figure at the same end says nothing about the year.
+    assert first_choice(facts, {("quarter", date(2022, 12, 31)): 5_857.0})[0] == "Revenues"
+
+
+def test_two_words_for_one_number_leave_the_order_alone() -> None:
+    facts = [tagged(SAYS_CONTRACT, "2023-12-31", 400.0), tagged(SAYS_WHOLE, "2023-12-31", 401.0)]
+    top, stats = first_choice(facts, {})
+    assert top == SAYS_CONTRACT.concept
+    assert not stats
+
+
+def test_the_latest_filing_of_each_figure_is_the_one_compared() -> None:
+    """A year first filed as one number under both names, whose contract revenue a later filing
+    states at a tenth of it. In whichever order SEC lists the two."""
+    first = tagged(SAYS_CONTRACT, "2023-12-31", 400.0)
+    later = replace(first, value=40.0, accession="b", filed=date(2025, 2, 1))
+    whole = tagged(SAYS_WHOLE, "2023-12-31", 400.0)
+    for facts in ([first, later, whole], [later, first, whole]):
+        assert first_choice(facts, {})[0] == "Revenues"
+
+
+def test_cash_is_not_read_where_it_is_something_else_for_the_filer() -> None:
+    """Its cash alone, beside cash and equivalents: a hole filled with it would show a fall that
+    never happened. Where the two agree it is the same line, and fills the hole."""
+
+    def reads_cash(cash: float) -> bool:
+        facts = [
+            tagged(c, "2023-12-31", v, year=False)
+            for c, v in ((SAYS_CASH, cash), (SAYS_CASH_AND_EQUIVALENTS, 900.0))
+        ]
+        named = sec_facts.for_company(WORDS, facts, {}, Counter())
+        return any(c.concept == "Cash" for c in named)
+
+    assert not reads_cash(12.0)
+    assert reads_cash(900.0)
+    assert any(c.concept == "Cash" for c in sec_facts.for_company(WORDS, [], {}, Counter()))
+
+
+def test_yahoo_s_revenue_is_read_per_security() -> None:
+    conn = _Conn([("s", "annual", date(2022, 12, 31), "5857000000")])
+    found = sec_facts.yahoo_revenue(conn, ["s"])
+    assert found == {"s": {("annual", date(2022, 12, 31)): 5_857_000_000.0}}
+    assert conn.sql[0][1] == (["s"],)
