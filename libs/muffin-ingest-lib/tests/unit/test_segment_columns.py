@@ -213,6 +213,76 @@ def test_products_of_the_only_reportable_segment_are_the_company_s_products() ->
     assert not [f for f in out if f.parent_member == ALL_SEGMENTS]
 
 
+#: Nu Holdings FY2025 (0001292814-26-002166), in thousands: its one IFRS table of segments.
+NU = {
+    "nu:CountryOfBrazilMember": 11_038_313,
+    "nu:CountryOfMexicoMember": 808_113,
+    "nu:OtherCountriesMember": 237_340,
+}
+
+
+def nu(
+    revenue: float = 15_774_741, segments: float | None = 12_083_766, **plain: float
+) -> list[SegmentFact]:
+    facts = [year(REV, revenue)]
+    if segments is not None:
+        facts.append(year(REV, segments, {BIZ: ALL_SEGMENTS}))
+    facts += [year(REV, v, {GEO: m, BIZ: ALL_SEGMENTS}) for m, v in NU.items()]
+    facts += [year(REV, v, {GEO: f"nu:{m}Member"}) for m, v in plain.items()]
+    return segment_facts_from(
+        instance(facts), WITH_GEO, CONCEPTS, [MemberRole(ALL_SEGMENTS, "subtotal")]
+    )
+
+
+def test_the_countries_of_the_segments_are_a_split_of_the_segments_own_total() -> None:
+    """Its revenue counts 3,691 m that no segment is given, so the countries add up to the total the
+    filing states for all its segments, and to that exactly. They were kept in no split."""
+    out = nu()
+    assert split(out, GEO) == NU
+    assert {f.reconciled_to for f in out if f.axis == GEO} == {12_083_766}
+    assert not [f for f in out if f.parent_member]
+    # The total itself is kept as it was, in no split.
+    assert unplaced(out, BIZ) == {(ALL_SEGMENTS, "", 12_083_766)}
+
+
+def test_lines_that_only_come_near_the_segments_total_or_to_a_small_one_are_no_split() -> None:
+    for out in (
+        nu(segments=12_100_000),  # 0.13% more than the lines come to
+        nu(segments=None),  # never stated
+        nu(revenue=24_500_000),  # less than half of the company
+    ):
+        assert split(out, GEO) == {}
+        # Kept as the cells they are: "all segments" inside each country.
+        assert {f.parent_member: f.value for f in out if f.parent_member} == NU
+
+
+def test_lines_the_filing_states_plainly_are_not_replaced_by_the_segments_own() -> None:
+    out = nu(Brazil=9_000_000, Abroad=1_000_000)
+    assert split(out, GEO) == {}
+    assert {f.parent_member: f.value for f in out if f.parent_member} == NU
+    assert unplaced(out, GEO) == {
+        ("nu:BrazilMember", "", 9_000_000),
+        ("nu:AbroadMember", "", 1_000_000),
+    }
+
+
+def test_of_two_such_totals_the_fuller_is_split_and_one_country_alone_is_no_split() -> None:
+    def of(rows: dict[str, tuple[float, float]]) -> dict[str, float]:
+        totals = [sum(r[k] for r in rows.values()) for k in (0, 1)]
+        facts = [year(REV, 15_000)]
+        for concept, k in ((REV, 0), ("Revenues", 1)):
+            facts.append(year(concept, totals[k], {BIZ: ALL_SEGMENTS}))
+            facts += [year(concept, r[k], {GEO: m, BIZ: ALL_SEGMENTS}) for m, r in rows.items()]
+        roles = [MemberRole(ALL_SEGMENTS, "subtotal")]
+        return split(segment_facts_from(instance(facts), WITH_GEO, TWO_CONCEPTS, roles), GEO)
+
+    # Revenue from contracts first, then all of it, and the other way round.
+    fuller = {"country:BR": 11_000, "country:MX": 800}
+    assert of({"country:BR": (9_000, 11_000), "country:MX": (700, 800)}) == fuller
+    assert of({"country:BR": (11_000, 9_000), "country:MX": (800, 700)}) == fuller
+    assert of({"country:BR": (9_000, 11_000), "country:MX": (0, 0)}) == {}
+
+
 def test_products_of_the_reportable_segments_stay_cells_when_other_segments_hold_revenue() -> None:
     out = segment_facts_from(
         instance(

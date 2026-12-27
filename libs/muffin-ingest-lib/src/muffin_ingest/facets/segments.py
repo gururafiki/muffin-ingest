@@ -678,6 +678,8 @@ def segment_facts_from(
     # Cells of "all reportable segments", read as members of their other axis, each with the kept
     # row it would replace (`_company_columns`).
     through_subtotal: list[tuple[_Candidate, SegmentFact]] = []
+    # What the filing states for such a total by itself, by concept, period and its dimensions.
+    of_subtotal: dict[tuple[str, str, str], float] = {}
 
     def order_segments(segs: list[tuple[str, str]]) -> list[tuple[str, str]]:
         """Finest axis first (higher `segment_axis.priority`), then by name."""
@@ -747,6 +749,9 @@ def segment_facts_from(
         if any(m in subtotals for _, m in segs):
             keep(f, dims, segs, period_type, start, end, currency)
             named = [(a, m) for a, m in segs if m not in subtotals]
+            if len(segs) == 1 and not unknown and not wrong_member:
+                stated_for = f.concept, _key(f.metric_code, period_type, start, end)
+                of_subtotal.setdefault((*stated_for, qualifiers_of(dims)), f.value)
             if len(segs) == 2 and len(named) == 1 and not unknown and not wrong_member:
                 axis, member = named[0]
                 through_subtotal.append(
@@ -951,7 +956,7 @@ def segment_facts_from(
     # The columns that state the company where the first one does not, and the total each states.
     company: dict[tuple[str, str], tuple[float, dict[str, int]]] = {}
     for column, total, column_placement, replaced in _company_columns(
-        candidates, through_subtotal, undimensioned, whole, yields, reconciles_to
+        candidates, through_subtotal, undimensioned, whole, yields, reconciles_to, of_subtotal
     ):
         first = column[0]
         bucket = _key(first.metric_code, first.period_type, first.period_start, first.period_ending)
@@ -1524,6 +1529,7 @@ def _company_columns(
     whole: dict[str, float],
     yields: Callable[[str], bool],
     reconciles_to: Callable[[Sequence[_Candidate]], float | None],
+    of_subtotal: Mapping[tuple[str, str, str], float],
 ) -> list[tuple[list[_Candidate], float, dict[str, int], list[SegmentFact]]]:
     """For each revenue bucket whose first figures do not state the company, the column that does:
     `(its figures, the total it states, their placement, the kept rows it replaces)`.
@@ -1540,6 +1546,10 @@ def _company_columns(
 
     A CELL OF "ALL REPORTABLE SEGMENTS" IS A COLUMN TOO: ACADIA states its two products only inside
     that subtotal, which names no segment.
+
+    AND WHERE NOTHING ELSE TAKES PART, THAT SUBTOTAL'S OWN FIGURE IS A TOTAL: Nu Holdings splits its
+    segments' 12,084 m of FY2025 by country (Brazil 11,038, Mexico 808, others 237), and its
+    revenue, 15,775 m, also counts what no segment is given. The lines have to come to it exactly.
 
     Only against the figure the filing states with NO dimension, so a filing that qualifies
     everything (a Korean one) is never touched.
@@ -1585,6 +1595,19 @@ def _company_columns(
             ):
                 continue
             best = (figures, total, placement)
+        for (concept, rest), column in columns.items() if best is None and not today else ():
+            total = of_subtotal.get((concept, key, rest))
+            figures = list(column.values())
+            if (
+                total is None
+                or not total > floor
+                or abs(_add_up(c.value for c in figures) - total)
+                > _tolerance(total, ONE_KIND_EXACT)
+                or sum(1 for c in figures if c.value) < 2
+                or (best is not None and total <= best[1])
+            ):
+                continue
+            best = (figures, total, {c.member_code: 1 for c in figures})
         if best is not None:
             out.append((*best, [row_of[id(c)] for c in best[0] if id(c) in row_of]))
     return out
