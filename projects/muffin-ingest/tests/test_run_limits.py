@@ -90,6 +90,9 @@ def test_the_two_sweeps_get_room_for_their_work_and_the_rest_are_short() -> None
 
     Wikidata's industries are the fourteenth: a minute's questions, and five minutes before each of
     two retries of a service that times out now and then.
+
+    The served tables are the fifteenth: seconds in a quiet hour, and minutes after a regulator is
+    read again or when the whole table is computed.
     """
     limits = _limits()
     assert limits[SWEEP_SCHEDULE] == runtime.PRICE_RUN[MAX_RUNTIME_SECONDS_TAG]
@@ -104,6 +107,8 @@ def test_the_two_sweeps_get_room_for_their_work_and_the_rest_are_short() -> None
         INDEX_SCHEDULE,
         DATASET_SCHEDULE,
         "wikidata_industries",
+        "serving_tables_hourly",
+        "segment_spine_rebuild_daily",
         "cninfo_filers_floor",
         "cninfo_retention",
         "dart_corp_codes",

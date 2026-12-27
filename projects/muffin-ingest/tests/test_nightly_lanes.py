@@ -427,6 +427,12 @@ def test_the_short_daily_lanes_are_first_in_line_for_the_sql_pool() -> None:
     )
 
 
+def test_the_served_tables_go_before_queued_background_work() -> None:
+    repository = loaded_defs().get_repository_def()
+    rank = int(repository.get_job("serving_tables").run_tags.get(PRIORITY_TAG, "0"))
+    assert rank > 0, "an hourly refresh behind a day of re-reads (0 and below) is not hourly"
+
+
 def test_the_company_lane_goes_before_the_symbology_reask() -> None:
     """At 03:30 the company lane is queued behind 170-205 one-subject re-ask runs, each needing the
     `sql` pool. Those are automation runs with no tag (0), so the lane must rank above 0 — and below

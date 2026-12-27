@@ -465,14 +465,15 @@ def test_the_finviz_asset_does_not_sit_on_the_yfinance_pool() -> None:
 
 
 def test_every_scheduled_asset_has_a_freshness_policy_and_no_backfill_lane_does() -> None:
-    """FRESHNESS IS HOW "THIS STOPPED RUNNING" BECOMES VISIBLE WITHOUT A GRAFANA RULE — and until
-    2026-09-12 exactly one asset of thirteen had a policy.
+    """FRESHNESS IS HOW "THIS STOPPED RUNNING" BECOMES VISIBLE. Dagster records an asset whose
+    deadline passed, and Grafana's `muffin-dagster-lane-late` reads that record (muffin-deployment,
+    2026-12-27). A schedule that stops fails no run, because none starts.
 
     But the split matters more than the coverage, in both directions:
 
-    * A SCHEDULED asset with no policy goes quiet and nothing notices. That is the failure
-      `resource_health` and `muffin-resource-stalled` exist to catch in the old system, rebuilt in
-      the orchestrator that already knows when each asset last materialised.
+    * A SCHEDULED asset with no policy goes quiet and nothing notices. The nightly price lane was
+      one for eleven weeks: it began as a one-off history load, was listed below as one, and stayed
+      listed after `nightly_prices` made it the lane that collects every price.
 
     * A BACKFILL-ONLY asset with a policy goes red the day after its load and stays red for ever,
       against a lane behaving exactly as designed. This codebase has twice paid for a gate left
@@ -486,17 +487,10 @@ def test_every_scheduled_asset_has_a_freshness_policy_and_no_backfill_lane_does(
 
     #: Idles at zero by design: the load is one backfill, then nothing until a new subject appears.
     backfill_only = {
-        "raw_price_chart",
-        "price_bar_history",
         "raw_fx_history",
         "fx_rate_history",
-        # The symbology lane idles after the initial resolution: a security asked once and answered
-        # never needs re-asking, so a staleness window would go red against the lane behaving as
-        # designed (its re-ask is the 30-day stale-miss sensor, not a clock).
-        "raw_figi_ticker",
-        "raw_figi_local_symbol",
+        # The search an operator starts for the companies OpenFIGI cannot name.
         "raw_yahoo_symbol",
-        "security_symbology",
         # Yahoo's per-ticker earnings history is frozen in mid-2025 and loaded once (umbrella
         # docs/specs/2026-12-22-us-earnings-after-nasdaq.md): nothing ever re-asks it.
         "raw_yahoo_earnings_history",
@@ -518,7 +512,7 @@ def test_every_scheduled_asset_has_a_freshness_policy_and_no_backfill_lane_does(
     missing = sorted(n for n, p in policies.items() if p is None and n not in backfill_only)
     assert not missing, (
         f"scheduled asset(s) with no freshness policy: {missing}. A lane that stops running is "
-        f"invisible without one — that is the whole failure mode `resource_health` was built for."
+        f"invisible without one."
     )
 
     wrongly_watched = sorted(n for n in backfill_only if policies.get(n) is not None)

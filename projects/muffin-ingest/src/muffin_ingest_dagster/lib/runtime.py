@@ -104,6 +104,10 @@ HKEX_RUN: dict[str, str] = _limit(1800)
 #: budget and be asked for four times, five minutes each at worst.
 CVM_RUN: dict[str, str] = _limit(2700)
 
+#: THE SERVED TABLES: seconds in a quiet hour, up to ten minutes of updates after a regulator is
+#: read again, and one rebuild a day of up to 458 s (2026-12-20..27). Thirty minutes holds each.
+SERVING_RUN: dict[str, str] = _limit(1800)
+
 #: ONE BUCKET OF WIKIDATA'S INDUSTRIES: about a dozen questions of 1-5 s, two seconds apart, so
 #: under a minute (2026-12-27). A refused one is asked again after five minutes, twice, and a slow
 #: one may take the service's own 60 seconds. Thirty minutes holds one slow try and both waits.
