@@ -152,6 +152,7 @@ def test_a_market_cap_is_in_the_major_unit_of_the_quote(
     got = facts(symbol).fundamentals
     assert got["market_cap"] == pytest.approx(cap)
     assert got["market_cap_currency"] == currency
+    assert got["market_cap_as_of"] == got["as_of"]
 
 
 def test_a_cap_whose_currency_is_unknown_is_withheld_with_it() -> None:
@@ -160,6 +161,8 @@ def test_a_cap_whose_currency_is_unknown_is_withheld_with_it() -> None:
     got = out.facts[0].fundamentals
     assert got is not None
     assert got["market_cap"] is None and got["market_cap_currency"] is None
+    # No date either: the three are kept or replaced together.
+    assert got["market_cap_as_of"] is None
     assert out.stats["cap_withheld"] == 1
 
 

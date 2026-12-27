@@ -515,6 +515,11 @@ def test_stage_2_writes_each_table_from_the_newest_summary_in_one_transaction(
     fundamentals = {r["security_id"]: r for r in OFFERED["market.security_fundamentals"]}
     # VODAFONE QUOTES IN PENCE: its cap is labelled in pounds, its targets in pence.
     assert fundamentals[VOD[0]]["market_cap_currency"] == "GBP"
+    # AN ANSWER WITHOUT A CAP KEEPS THE ONE HELD, with its currency and its date.
+    (written,) = [t for t, _ in CALLS if t.startswith("insert into market.security_fundamentals")]
+    for kept in ("market_cap", "market_cap_currency", "market_cap_as_of"):
+        assert f"{kept} = coalesce(excluded.{kept}, stored_row.{kept})" in written
+    assert "beta = excluded.beta" in written
     estimates = {r["security_id"]: r for r in OFFERED["market.security_estimate"]}
     assert estimates[VOD[0]]["currency_code"] == "GBX"
     assert {r["security_id"] for r in OFFERED["market.security_profile"]} == {AAPL[0], VOD[0]}

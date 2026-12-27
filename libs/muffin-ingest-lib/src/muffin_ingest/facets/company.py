@@ -379,6 +379,7 @@ def _facts(
             "enterprise_value": _num(v(key_stats, "enterpriseValue")),
             "market_cap": cap,
             "market_cap_currency": cap_currency if cap is not None else None,
+            "market_cap_as_of": fetched if cap is not None else None,
             "raw": json.dumps(
                 {
                     "summaryDetail": unwrap(detail),
