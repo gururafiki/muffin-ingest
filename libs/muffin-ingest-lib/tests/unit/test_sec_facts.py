@@ -390,6 +390,7 @@ def test_rows_fan_out_to_every_security_and_carry_their_metric_codes() -> None:
         },
         "source_code": "sec-xbrl",
         "as_of": "2026-10-26T12:00:00+00:00",
+        "share_basis": "2025-02-01",
     }
 
 
@@ -523,8 +524,12 @@ def test_concepts_read_both_tables_and_refuse_a_concept_two_metrics_name() -> No
     """`statement_rows` ranks facts by concept, so a concept two metrics named would be read for
     whichever came last. The loader fails rather than choose."""
     conn = _Conn([("total_assets", "us-gaap", "Assets", 100, "USD")])
-    [spec] = sec_facts.concepts(conn)
+    spec, *added = sec_facts.concepts(conn)
     assert spec == Concept("total_assets", "us-gaap", "Assets", 100, "USD")
+    # Then what the sums read and what they are called. A bank's is added for a bank alone.
+    assert {c.metric_code for c in added} == {"depreciation", "short_term_debt", sec_facts.PART}
+    assert sec_facts.BANK_REVENUE not in {c.concept for c in added}
+    assert "coalesce(fact_priority, priority)" in conn.sql[0][0]
     assert "xbrl_fact_concept" in conn.sql[0][0] and "xbrl_concept" in conn.sql[0][0]
     clash = _Conn(
         [
@@ -994,3 +999,121 @@ def test_two_filings_figures_are_never_added_together() -> None:
     restated = replace(facts[0], value=70.0, accession="b", filed=date(2025, 2, 1))
     for given in ([*facts, restated], [restated, *facts]):
         assert bank_rows(given)["2023"]["revenue"] == 150.0
+
+
+# --- a line added up from its parts --------------------------------------------------------------
+
+DEPRECIATION = Concept("depreciation", "us-gaap", "Depreciation", 60, "USD")
+FULL_DEPRECIATION = Concept(
+    "depreciation", "us-gaap", "DepreciationDepletionAndAmortization", 95, "USD"
+)
+CURRENT_LONG = Concept("short_term_debt", "us-gaap", "LongTermDebtCurrent", 100, "USD")
+LOANS = Concept("short_term_debt", "us-gaap", "ShortTermBorrowings", 90, "USD")
+PAPER = Concept("short_term_debt", "us-gaap", "CommercialPaper", 80, "USD")
+OTHER_LOANS = Concept("short_term_debt", "us-gaap", "OtherShortTermBorrowings", 75, "USD")
+ALL_CURRENT = Concept("short_term_debt", "us-gaap", "DebtCurrent", 110, "USD")
+AMORTISATION = Concept("", "us-gaap", "AmortizationOfIntangibleAssets", 0, "USD")
+
+
+def parts_read(*stated: tuple[Concept, float]) -> dict[str, Any]:
+    """One year's lines for a filer that states these figures, the sums read as in production."""
+    known = [DEPRECIATION, FULL_DEPRECIATION, CURRENT_LONG, LOANS, PAPER, OTHER_LOANS, ALL_CURRENT]
+    conn = _Conn([(c.metric_code, c.taxonomy, c.concept, c.priority, c.unit) for c in known])
+    out = sec_facts.statement_rows(
+        [
+            tagged(c, "2023-12-31", v, year=c.concept.startswith(("Dep", "Amort")))
+            for c, v in stated
+        ],
+        yearly(2023), sec_facts.concepts(conn),
+        {"depreciation": "cash", "short_term_debt": "balance"},
+        security_ids=["s"], known_currencies=KNOWN, as_of="2026-12-27T12:00:00+00:00",
+    )  # fmt: skip
+    # A tag only a sum reads is not one nobody mapped.
+    assert out.stats["unmapped_metric"] == 0
+    # A balance at a year end is the fourth quarter's too; the year's rows are the ones read here.
+    return {
+        k: v
+        for r in out.rows
+        if r["period_type"] == "annual"
+        for k, v in json.loads(r["data"]).items()
+        if k != "period_ending"
+    }
+
+
+def test_depreciation_alone_is_completed_with_the_amortisation_beside_it() -> None:
+    assert parts_read((DEPRECIATION, 100.0), (AMORTISATION, 40.0)) == {
+        "depreciation": 140.0,
+        "computed": ["depreciation"],
+    }
+    # The filer's own full figure is not the sum of two of its parts.
+    full = parts_read((DEPRECIATION, 100.0), (AMORTISATION, 40.0), (FULL_DEPRECIATION, 155.0))
+    assert full == {"depreciation": 155.0}
+    # Amortisation by itself is no depreciation figure, and depreciation by itself is what it is.
+    assert parts_read((AMORTISATION, 40.0)) == {}
+    assert parts_read((DEPRECIATION, 100.0)) == {"depreciation": 100.0}
+
+
+def test_current_debt_is_every_part_of_it_that_is_stated() -> None:
+    """Commercial paper stands in for the short-term line only where that line is not stated."""
+    assert parts_read((CURRENT_LONG, 10.0), (LOANS, 5.0), (PAPER, 4.0)) == {
+        "short_term_debt": 15.0,
+        "computed": ["short_term_debt"],
+    }
+    assert parts_read((CURRENT_LONG, 10.0), (PAPER, 4.0), (OTHER_LOANS, 1.0)) == {
+        "short_term_debt": 15.0,
+        "computed": ["short_term_debt"],
+    }
+    assert parts_read((CURRENT_LONG, 10.0), (LOANS, 5.0), (ALL_CURRENT, 17.0)) == {
+        "short_term_debt": 17.0
+    }
+    assert parts_read((LOANS, 5.0)) == {"short_term_debt": 5.0}
+
+
+# --- the shares a figure stands on ----------------------------------------------------------------
+
+
+def per_share(filed: str, value: float, concept: Concept = EPS) -> sec_facts.Fact:
+    unit = concept.unit
+    return replace(
+        tagged(concept, "2019-12-31", value), unit=unit, filed=date.fromisoformat(filed)
+    )  # fmt: skip
+
+
+def basis_of(*facts: sec_facts.Fact, splits: list[tuple[date, float]]) -> dict[str, Any]:
+    out = sec_facts.statement_rows(
+        list(facts), yearly(2019), [EPS, SHARES, REVENUE_HIGH], SYNTHETIC_LINES,
+        security_ids=["s"], known_currencies=KNOWN, as_of="2026-12-27T12:00:00+00:00",
+        splits=splits,
+    )  # fmt: skip
+    [r] = out.rows
+    data = json.loads(r["data"])
+    return {k: v for k, v in data.items() if k != "period_ending"} | {"on": r["share_basis"]}
+
+
+def test_a_row_says_when_its_figures_per_share_were_stated() -> None:
+    """The figure stays as filed: the derivation restates it for the splits since that day."""
+    split = [(date(2021, 7, 20), 4.0)]
+    assert basis_of(per_share("2021-02-26", 6.63), splits=split) == {
+        "eps_diluted": 6.63,
+        "on": "2021-02-26",
+    }
+    revenue = replace(tagged(REVENUE_HIGH, "2019-12-31", 100.0), filed=date(2022, 2, 1))
+    # Revenue's later filing says nothing about the shares.
+    assert basis_of(per_share("2021-02-26", 6.63), revenue, splits=split)["on"] == "2021-02-26"
+    assert basis_of(revenue, splits=split) == {"revenue": 100.0, "on": None}
+
+
+def test_figures_from_filings_a_split_apart_stand_on_the_later_one() -> None:
+    """Shares restated after a split of four, earnings per share last stated before it."""
+    split = [(date(2020, 1, 2), 2.0), (date(2021, 7, 20), 4.0), (date(2024, 6, 10), 10.0)]
+    got = basis_of(
+        per_share("2021-02-26", 6.0), per_share("2022-02-25", 2_500.0, SHARES), splits=split
+    )
+    assert got == {"eps_diluted": 1.5, "shares_diluted": 2_500.0, "on": "2022-02-25"}
+
+
+def test_splits_are_read_per_security() -> None:
+    conn = _Conn([("s", date(2021, 7, 20), "4"), ("s", date(2024, 6, 10), "10")])
+    assert sec_facts.share_splits(conn, ["s"]) == {
+        "s": [(date(2021, 7, 20), 4.0), (date(2024, 6, 10), 10.0)]
+    }

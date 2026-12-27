@@ -336,6 +336,7 @@ def sec_filer_facts(
             cur.execute(FILER_PROFILE, (mapped,))
             profiled = {str(r[0]) for r in cur.fetchall()}
         yahoo_revenue = sec_facts.yahoo_revenue(conn, mapped)
+        splits = sec_facts.share_splits(conn, mapped)
     kept = {code for code, form in forms.items() if form.kept}
     chain_of: dict[int, list[sec_succession.Link]] = {}
     for link in links:
@@ -371,7 +372,7 @@ def sec_filer_facts(
             _parse_filer(
                 conn, cik_key(head), sids, raw_store, stats,
                 kept=kept, forms=forms, concepts=concepts, lines=lines, known=known,
-                yahoo_revenue=yahoo_revenue, log=context.log,
+                yahoo_revenue=yahoo_revenue, splits=splits, log=context.log,
                 filing_sids=holders.get(head, sids), chain=chain,
             )  # fmt: skip
             conn.commit()
@@ -517,6 +518,7 @@ def _parse_filer(
     lines: Mapping[str, str],
     known: frozenset[str],
     yahoo_revenue: Mapping[str, Mapping[tuple[str, date], float]],
+    splits: Mapping[str, Sequence[tuple[date, float]]],
     log: Any,
     filing_sids: Sequence[str] | None = None,
     chain: Sequence[sec_succession.Link] = (),
@@ -724,6 +726,7 @@ def _parse_filer(
                 return sec_facts.statement_rows(
                     read, on, named, lines,
                     security_ids=sids, known_currencies=known, as_of=as_of,
+                    splits=next((splits[sid] for sid in sids if sid in splits), ()),
                 )  # fmt: skip
 
             if chained is None:
@@ -744,7 +747,8 @@ def _parse_filer(
                 stats,
                 upsert(
                     cur, "market.security_statement", out.rows, conflict=STATEMENT_KEY,
-                    update=["currency", "data", "as_of"], compare=["currency", "data"],
+                    update=["currency", "data", "as_of", "share_basis"],
+                    compare=["currency", "data", "share_basis"],
                 ),
                 "statement",
             )  # fmt: skip

@@ -585,9 +585,15 @@ def test_a_filer_fans_out_to_every_equity_holding_its_cik(tmp_path: Path, sec: S
 
     [(statements_sql, _)] = _inserts("market.security_statement")
     assert statements_sql.endswith(
-        "where (stored_row.currency, stored_row.data) is distinct from "
-        "(excluded.currency, excluded.data)"
+        "where (stored_row.currency, stored_row.data, stored_row.share_basis) is distinct from "
+        "(excluded.currency, excluded.data, excluded.share_basis)"
     ), statements_sql
+    # The day the per-share figures were stated, on the statement that has them; and the splits a
+    # row's figures may stand apart by are read for these securities.
+    dated = {r["statement"] for r in _statement_rows() if r["share_basis"] is not None}
+    assert dated == {"income"}
+    [asked] = [p for q, p in CALLS if "from market.security_corporate_action a" in q]
+    assert asked == [["s-a1", "s-a2"]]
     retractions = [
         p for sql, p in CALLS if sql.startswith("delete from market.security_statement as")
     ]
