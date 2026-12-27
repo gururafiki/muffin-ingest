@@ -386,6 +386,106 @@ def test_a_split_its_year_s_revenue_rules_out_is_kept_and_is_no_split() -> None:
     assert count == 1 and [f.partition_id for f in kept] == [1, 0]
 
 
+YILI = {date(2025, 12, 31): 12_175_264_123.61}  # 伊利股份 FY2005, in millions below
+YILI_INDUSTRIES = [("液体乳及乳制品制造业", 11_765.117), ("方便食品制造业", 73.880),
+                   ("混合饲料制造业产品", 336.267)]  # fmt: skip
+YILI_PRODUCTS = [("液体乳", 8_949.724), ("冷饮产品系列", 1_478.293), ("奶粉及奶制品", 1_337.100),
+                 ("方便食品", 73.880), ("混合饲料", 336.267)]  # fmt: skip
+
+
+def _one_list(
+    lines: list[tuple[str, float]], axis: str = "cninfo:分行业", **kw: Any
+) -> list[SegmentFact]:
+    """The lines as the reader gives them: one split, held against its own sum, with their costs."""
+    total = round(sum(v for _, v in lines) * 1e6, 2)
+    return [
+        replace(_fact(axis, f"cninfo:{name}", v * 1e6 * share, metric=metric, **kw),
+                reconciled_to=kw.get("total", total))
+        for name, v in lines
+        for metric, share in (("revenue", 1.0), ("cost_of_revenue", 0.5))
+    ]  # fmt: skip
+
+
+def _splits(facts: list[SegmentFact]) -> dict[tuple[str, int], list[str]]:
+    out: dict[tuple[str, int], list[str]] = {}
+    for f in facts:
+        if f.metric_code == "revenue":
+            out.setdefault((f.axis[7:], f.partition_id), []).append(f.member_code[7:])
+    return out
+
+
+def test_two_lists_printed_as_one_are_two_splits() -> None:
+    """伊利股份 FY2005: three industries, then five products, stored as a list of twice its revenue.
+    Its regions, held against that, were in no split."""
+    industries = _one_list([*YILI_INDUSTRIES, *YILI_PRODUCTS])
+    regions = [
+        replace(f, partition_id=0, reconciled_to=industries[0].reconciled_to)
+        for f in _one_list([("华北区", 3_223.9), ("华南区", 8_951.364)], "cninfo:分地区")
+    ]
+    out, count = cn.without_impossible_splits([*industries, *regions], YILI)
+    assert count == 1
+    assert _splits(out) == {
+        ("分行业", 1): [n for n, _ in YILI_INDUSTRIES],
+        ("分行业", 2): [n for n, _ in YILI_PRODUCTS],
+        ("分地区", 1): ["华北区", "华南区"],
+    }
+    # Each is held against its own sum, its costs with it, and no figure has changed.
+    assert {f.reconciled_to for f in out} == {12_175_264_000.0}
+    assert [f.value for f in out] == [f.value for f in (*industries, *regions)]
+
+
+def test_the_lines_after_the_first_list_are_kept_outside_any_split() -> None:
+    """利尔化学 FY2008: one industry, which is the revenue, and three products that are not."""
+    facts = _one_list([("化学农药", 12_175.264), ("毕克草", 3_831.0), ("毒莠定", 5_440.0)])
+    out, _ = cn.without_impossible_splits(facts, YILI)
+    assert _splits(out) == {("分行业", 1): ["化学农药"], ("分行业", 0): ["毕克草", "毒莠定"]}
+    # A last line that is the others' total is no part of them, and the nearest sum is believed:
+    # without its smallest line this list comes within a thousandth of the revenue too.
+    facts = _one_list([("房地产销售", 10_840.0), ("物业出租", 1_325.264), ("代理服务", 10.0),
+                       ("合计（3）公司", 12_175.264)])  # fmt: skip
+    out, _ = cn.without_impossible_splits(facts, YILI)
+    assert _splits(out) == {
+        ("分行业", 1): ["房地产销售", "物业出租", "代理服务"], ("分行业", 0): ["合计（3）公司"],
+    }  # fmt: skip
+
+
+def test_what_a_line_is_made_of_stays_with_it_and_an_unrelated_list_is_left() -> None:
+    parts = [
+        replace(
+            f, parent_member="cninfo:液体乳", parent_axis="cninfo:分行业", reconciled_to=8_949.724e6
+        )
+        for f in _one_list([("常温", 8_000.0), ("低温", 949.724)])
+    ]
+    lines = _one_list([*YILI_INDUSTRIES, ("液体乳", 8_949.724)])
+    # Held against another total than the one ruled out: nothing here says it is a split.
+    other = [replace(f, partition_id=0, reconciled_to=9e9)
+             for f in _one_list([("上海", 12_175.264)], "cninfo:分地区")]  # fmt: skip
+    # And one that does not come to the revenue is none.
+    short = [replace(f, partition_id=0, reconciled_to=lines[0].reconciled_to)
+             for f in _one_list([("甲", 12_100.0)], "cninfo:分产品")]  # fmt: skip
+    out, _ = cn.without_impossible_splits([*lines, *parts, *other, *short], YILI)
+    assert [f for f in out if f.parent_member] == parts
+    assert [f for f in out if f.axis != "cninfo:分行业"] == [*other, *short]
+
+
+@pytest.mark.parametrize(
+    ("figure", "stated", "factor"),
+    [
+        (21_575.9, 21_575_900_000.0, 1_000_000),  # 中兴通讯 FY2005, in millions, no unit stated
+        (1.104519111641e18, 11_045_191_116.41, 0.00000001),  # 国电电力 FY2005
+        (839.56, 1_573_291_634.28, None),  # 杭萧钢构 FY2004: half its revenue, were it millions
+        (2.0 * 21_575.9, 21_575_900_000.0, None),
+    ],
+)
+def test_a_unit_far_away_is_believed_only_on_a_close_match(
+    figure: float, stated: float, factor: float | None
+) -> None:
+    facts = [_fact("cninfo:分行业", "cninfo:甲", figure)]
+    out, rescaled = cn.rescale_misstated_units(facts, {date(2025, 12, 31): stated})
+    assert rescaled == ({("cninfo:分行业", "2025-12-31"): factor} if factor else {})
+    assert out[0].value == pytest.approx(stated if factor else figure)
+
+
 def test_the_report_s_own_revenue_is_used_only_where_none_is_stored() -> None:
     """No provider states a Chinese company's revenue before 2019; each report does."""
     report = cn_pdf.CnParseResult([], 9, "2009-12-31", revenue_stated=776_010_120.65)
@@ -398,11 +498,12 @@ def test_the_report_s_own_revenue_is_used_only_where_none_is_stored() -> None:
     }  # fmt: skip
     # A sentence may speak of something else (平安银行 in 中国平安's report): evidence about a
     # factor of a thousand, and none about a factor of two.
-    assert cn.revenue_or_stated({}, report, key=True) == {}
-    sure = replace(report, revenue_is_key=True)
-    assert cn.revenue_or_stated({}, sure, key=True) == {date(2009, 12, 31): 776_010_120.65}
+    assert cn.key_revenue(report) == {}
+    assert cn.key_revenue(replace(report, revenue_is_key=True)) == {
+        date(2009, 12, 31): 776_010_120.65
+    }
     silent = cn_pdf.CnParseResult([], 9, "2009-12-31")
-    assert cn.revenue_or_stated(other, silent) == other
+    assert cn.revenue_or_stated(other, silent) == other and cn.key_revenue(silent) == {}
 
 
 def test_the_hong_kong_list_maps_an_h_share_onto_its_a_share_s_org_id() -> None:

@@ -540,7 +540,7 @@ def cninfo_segment(
                             result.facts, cn.revenue_or_stated(revenue, result)
                         )
                         facts, impossible = cn.without_impossible_splits(
-                            facts, cn.revenue_or_stated(revenue, result, key=True)
+                            facts, cn.key_revenue(result)
                         )
                         stats["splits_impossible"] += impossible
                         facts, computed_dropped = cn.keep_computed_revenue(facts, revenue)
