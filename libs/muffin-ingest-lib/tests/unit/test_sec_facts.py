@@ -548,7 +548,9 @@ def test_concepts_read_both_tables_and_refuse_a_concept_two_metrics_name() -> No
     spec, *added = sec_facts.concepts(conn)
     assert spec == Concept("total_assets", "us-gaap", "Assets", 100, "USD")
     # Then what the sums read and what they are called. A bank's is added for a bank alone.
-    lines = {"depreciation", "short_term_debt", "long_term_debt", "cost_of_revenue"}
+    lines = {
+        "depreciation", "short_term_debt", "long_term_debt", "cost_of_revenue", "net_income",
+    }  # fmt: skip
     assert {c.metric_code for c in added} == lines | {sec_facts.PART}
     assert sec_facts.BANK_REVENUE not in {c.concept for c in added}
     assert "coalesce(fact_priority, priority)" in conn.sql[0][0]
@@ -1068,16 +1070,19 @@ CREDIT_LINE = Concept("", "us-gaap", "LongTermLineOfCredit", 0, "USD")
 BORROWINGS = Concept("long_term_debt", "ifrs-full", "LongtermBorrowings", 80, "USD")
 BONDS = Concept("", "ifrs-full", "NoncurrentPortionOfNoncurrentBondsIssued", 0, "USD")
 BANK_LOANS = Concept("", "ifrs-full", "NoncurrentPortionOfNoncurrentLoansReceived", 0, "USD")
+OWN_PROFIT = Concept("net_income", "us-gaap", "NetIncomeLoss", 100, "USD")
+SHARED_PROFIT = Concept("net_income", "us-gaap", "ProfitLoss", 70, "USD")
+MINORITY = Concept("", "us-gaap", "NetIncomeLossAttributableToNoncontrollingInterest", 0, "USD")
 
 
 def parts_read(*stated: tuple[Concept, float]) -> dict[str, Any]:
     """One year's lines for a filer that states these figures, the sums read as in production."""
     known = [
         DEPRECIATION, FULL_DEPRECIATION, CURRENT_LONG, LOANS, PAPER, OTHER_LOANS, ALL_CURRENT,
-        GOODS, ALL_COST, LONG_TERM, BORROWINGS,
+        GOODS, ALL_COST, LONG_TERM, BORROWINGS, OWN_PROFIT, SHARED_PROFIT,
     ]  # fmt: skip
     conn = _Conn([(c.metric_code, c.taxonomy, c.concept, c.priority, c.unit) for c in known])
-    over_a_year = ("Dep", "Amort", "Cost", "Pol")
+    over_a_year = ("Dep", "Amort", "Cost", "Pol", "NetIncome", "ProfitLoss")
     out = sec_facts.statement_rows(
         [
             replace(
@@ -1089,7 +1094,7 @@ def parts_read(*stated: tuple[Concept, float]) -> dict[str, Any]:
         yearly(2023), sec_facts.concepts(conn),
         {
             "depreciation": "cash", "short_term_debt": "balance", "long_term_debt": "balance",
-            "cost_of_revenue": "income",
+            "cost_of_revenue": "income", "net_income": "income",
         },
         security_ids=["s"], known_currencies=KNOWN, as_of="2026-12-27T12:00:00+00:00",
     )  # fmt: skip
@@ -1116,6 +1121,33 @@ def test_depreciation_alone_is_completed_with_the_amortisation_beside_it() -> No
     # Amortisation by itself is no depreciation figure, and depreciation by itself is what it is.
     assert parts_read((AMORTISATION, 40.0)) == {}
     assert parts_read((DEPRECIATION, 100.0)) == {"depreciation": 100.0}
+
+
+def test_profit_is_the_company_s_own_after_its_minority_owners_share() -> None:
+    """Texas Roadhouse files 414.3m of shared profit and 8.8m of it for others, and no line of its
+    own outside its pay table."""
+    assert parts_read((SHARED_PROFIT, 414.0), (MINORITY, 9.0)) == {
+        "net_income": 405.0,
+        "computed": ["net_income"],
+    }
+    # The others' share of a loss is taken away too: Stratus made 2.0m where all of it lost 1.9m.
+    assert parts_read((SHARED_PROFIT, -2.0), (MINORITY, -4.0))["net_income"] == 2.0
+    # Its own word for it comes first, and without the others' share the shared profit is all.
+    assert parts_read((SHARED_PROFIT, 414.0), (MINORITY, 9.0), (OWN_PROFIT, 404.0)) == {
+        "net_income": 404.0
+    }
+    assert parts_read((SHARED_PROFIT, 414.0)) == {"net_income": 414.0}
+
+
+def test_one_debt_under_two_names_is_counted_once() -> None:
+    """T-Mobile, Devon, AMD: the current part of long-term debt is also filed as borrowings."""
+    assert parts_read((CURRENT_LONG, 5_164.0), (LOANS, 5_164.0))["short_term_debt"] == 5_164.0
+    notes = parts_read((CONVERTIBLE, 151.0), (CREDIT_LINE, 151.0))
+    assert notes["long_term_debt"] == 151.0
+    # Two different debts are both owed, however close.
+    assert parts_read((CURRENT_LONG, 126.0), (PAPER, 125.0))["short_term_debt"] == 251.0
+    # A cost of goods and a cost of care of one size are two costs.
+    assert parts_read((GOODS, 50.0), (CARE, 50.0))["cost_of_revenue"] == 100.0
 
 
 def test_current_debt_is_every_part_of_it_that_is_stated() -> None:
