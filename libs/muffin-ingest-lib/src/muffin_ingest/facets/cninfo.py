@@ -691,6 +691,7 @@ def _placed_revenue(facts: Sequence[SegmentFact]) -> dict[tuple[str, str, int], 
     return totals
 
 
+_INDUSTRY, _PRODUCT = cn_pdf.CN_TABLES[0][1], "cninfo:分产品"
 #: How near the first lines of a list must come to the revenue to be a list of their own.
 LIST_ROUNDING = 0.001
 
@@ -718,10 +719,10 @@ def without_impossible_splits(
 
     TWO LISTS PRINTED AS ONE ARE TOLD APART WHERE THE FIRST COMES TO THE REVENUE: 伊利股份 FY2005
     lists three industries, 12,175 m, and then five products, 12,175 m again, as many Shanghai
-    reports of 2004 to 2006 do. The first is the split; the second is one beside it when it comes to
-    the revenue too, and otherwise lines kept outside any. Its regions, held against twice the
-    revenue and so in no split, are one after all: they come to the revenue."""
-    moved: dict[tuple[str, str, int, str], int] = {}
+    reports of 2004 to 2006 do. The first is the split; the second is one of its own when it comes
+    to the revenue too, by product where the first is by industry, and else lines kept outside any.
+    Its regions, held against twice the revenue and so in no split, are one after all."""
+    moved: dict[tuple[str, str, int, str], tuple[str, int]] = {}
     wrong: dict[str, set[float]] = {}  # the totals the other lists were held against, by year
     sums: dict[tuple[str, str, int], float] = {}
     ruled_out = 0
@@ -746,23 +747,27 @@ def without_impossible_splits(
         named = [(f.member_code, f.value) for f in lines]
         first = _lines_that_are_the_revenue(named, stated) or 0
         rest = named[first:]
-        beside = 0
+        to = (axis, 0)
         if len(rest) > 1 and abs(sum(v for _, v in rest) - stated) <= LIST_ROUNDING * stated:
-            beside = 1 + max(f.partition_id for f in facts if f.axis == axis)
+            to = (axis, 1 + max(f.partition_id for f in facts if f.axis == axis))
+            if axis == _INDUSTRY and not any(
+                f.axis == _PRODUCT and f.period_ending == ending for f in facts
+            ):
+                to = (_PRODUCT, 1)
         for member, _ in rest:
-            moved[(axis, ending, partition, member)] = beside
+            moved[(axis, ending, partition, member)] = to
         sums[(axis, ending, partition)] = round(sum(v for _, v in named[:first]), 2)
-        if beside:
-            sums[(axis, ending, beside)] = round(sum(v for _, v in rest), 2)
+        if to[1]:
+            sums[(to[0], ending, to[1])] = round(sum(v for _, v in rest), 2)
 
     def placed(f: SegmentFact) -> SegmentFact:
         if f.parent_member is not None or not f.partition_id:
             return f  # what a line is made of is held against that line
-        partition = moved.get(
-            (f.axis, f.period_ending, f.partition_id, f.member_code), f.partition_id
+        axis, partition = moved.get(
+            (f.axis, f.period_ending, f.partition_id, f.member_code), (f.axis, f.partition_id)
         )
-        total = sums.get((f.axis, f.period_ending, partition), f.reconciled_to)
-        return replace(f, partition_id=partition, reconciled_to=total)
+        total = sums.get((axis, f.period_ending, partition), f.reconciled_to)
+        return replace(f, axis=axis, partition_id=partition, reconciled_to=total)
 
     out = [placed(f) for f in facts]
     for ending, totals in wrong.items():

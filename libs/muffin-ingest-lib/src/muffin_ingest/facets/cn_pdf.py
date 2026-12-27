@@ -518,16 +518,21 @@ _NOT_ITS_OWN = re.compile(
     r"|业务|板块|分部|(?:责任|股份|发展|(?<!本)集团|有限|科技|银行)(?:公司)?\s*(?:\d{4}\s*年)?\s*(?:度)?\s*(?:实现)?\s*$"
 )
 #: Heads the figures of the year's quarters, whose first is not the year's.
-_QUARTERS = re.compile(r"第一季度|分季度")
+_QUARTERS = re.compile(r"季度")
+#: The section of the key figures (`主要会计数据和财务指标`), and how far after its name they stand.
+_KEY_FIGURES = re.compile(r"会计数据|财务指标|财务数据|会计资料")
+_KEY_FIGURES_REACH = 400
 #: How far in the key figures and the year's review stand: by page 30 in the 428 reports whose
 #: stored split was in the wrong unit (2026-12-26).
 _STATED_PAGES = 40
 
 
 def stated_revenue(texts: Iterable[str]) -> tuple[float | None, bool]:
-    """The first revenue the pages state that says what it is in, and whether it stands in the key
-    figures: to the fen, which no report prints of ten thousands, or under a label naming its unit.
-    A sentence's, `实现营业收入 18.64 亿元`, is taken only where no page has the other.
+    """The first revenue the pages state that says what it is in, and whether it is the report's key
+    figure: named within its section, under the unit that section states (中国国航's in thousands),
+    or to the fen, which no report prints of ten thousands. Any other is a sentence's, a chart's or
+    a subsidiary's, taken only where no page has the first: 云铝股份 draws `营业收入（亿元）` with
+    last year's beside this year's, and a report of 2001 states each subsidiary's to the fen.
 
     WHY: 346 company-years were stored a thousand or ten thousand times off, the table's unit
     missing, wrong, misspelt, or cut by a line's end (`（单位：人民币万` / `元）`), and before 2019
@@ -538,18 +543,26 @@ def stated_revenue(texts: Iterable[str]) -> tuple[float | None, bool]:
         for m in _REVENUE_STATED.finditer(flat):
             if _NOT_ITS_OWN.search(flat[max(0, m.start() - 20) : m.start()]):
                 continue
-            if _QUARTERS.search(flat[max(0, m.start() - 80) : m.start()]):
+            if _QUARTERS.search(flat[max(0, m.start() - 60) : m.start()]):
                 continue
+            above = flat[max(0, m.start() - _KEY_FIGURES_REACH) : m.start()]
+            section = [k.start() for k in _KEY_FIGURES.finditer(above)]
             value = float(m.group(3).replace(",", ""))
-            label = m.group(2) or next(
+            to_the_fen = value >= 1e7 and re.search(r"\.\d\d$", m.group(3)) is not None
+            unit = m.group(2) or next(
                 (u for u in sorted(_SCALE, key=len, reverse=True) if u in (m.group(1) or "")), None
             )
-            if label is not None:
-                return value * _SCALE[label], True
-            if m.group(4) not in (None, "元"):
-                said = said if said is not None else value * _SCALE[m.group(4)]
-            elif value >= 1e7 and re.search(r"\.\d\d$", m.group(3)):
-                return value, True
+            if section and unit is None:
+                stated = [u.group(1) for u in _UNIT.finditer(above)]
+                unit = stated[-1] if stated else None
+                if to_the_fen and unit not in (None, "元"):
+                    continue  # ten million of ten thousands, to the fen: one of the two is wrong
+            unit = unit or m.group(4) or ("元" if to_the_fen else None)
+            if unit is None:
+                continue
+            if section:
+                return value * _SCALE[unit], True
+            said = said if said is not None else value * _SCALE[unit]
     return said, False
 
 

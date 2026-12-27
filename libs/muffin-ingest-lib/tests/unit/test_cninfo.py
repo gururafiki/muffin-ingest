@@ -424,14 +424,22 @@ def test_two_lists_printed_as_one_are_two_splits() -> None:
     ]
     out, count = cn.without_impossible_splits([*industries, *regions], YILI)
     assert count == 1
+    names = [n for n, _ in YILI_INDUSTRIES], [n for n, _ in YILI_PRODUCTS]
     assert _splits(out) == {
-        ("分行业", 1): [n for n, _ in YILI_INDUSTRIES],
-        ("分行业", 2): [n for n, _ in YILI_PRODUCTS],
-        ("分地区", 1): ["华北区", "华南区"],
-    }
+        ("分行业", 1): names[0], ("分产品", 1): names[1], ("分地区", 1): ["华北区", "华南区"],
+    }  # fmt: skip
     # Each is held against its own sum, its costs with it, and no figure has changed.
     assert {f.reconciled_to for f in out} == {12_175_264_000.0}
     assert [f.value for f in out] == [f.value for f in (*industries, *regions)]
+    # Beside products the report lists apart, the second stays a second split of the first's axis.
+    apart = [
+        replace(f, partition_id=0, reconciled_to=9e9)
+        for f in _one_list([("奶", 5.0)], "cninfo:分产品")
+    ]
+    out, _ = cn.without_impossible_splits([*industries, *apart], YILI)
+    assert _splits(out) == {
+        ("分行业", 1): names[0], ("分行业", 2): names[1], ("分产品", 0): ["奶"],
+    }  # fmt: skip
 
 
 def test_the_lines_after_the_first_list_are_kept_outside_any_split() -> None:

@@ -931,22 +931,34 @@ def test_an_older_table_headed_composition_with_a_split_label_reads_every_axis()
     ]
 
 
+#: The heading of the section the key figures stand in.
+KEY = "二、主要会计数据和财务指标 "
+
+
 @pytest.mark.parametrize(
     ("said", "yuan", "key"),
     [
-        # The key figures, to the fen: 鲁阳股份 FY2009. Its table below says `单元：万元`.
-        ("营业收入 776,010,120.65 809,874,197.66 -4.18%", 776_010_120.65, True),
-        ("营业总收入（元） 1,254,570,131.23", 1_254_570_131.23, True),
-        ("营业收入（千元） 12,021,195 9,621,510", 12_021_195_000.0, True),
-        # 中国神华 states the unit between the two.
-        ("营业收入 百万元 177,069 248,360", 177_069_000_000.0, True),
+        # To the fen: 鲁阳股份 FY2009. Its table of businesses says `单元：万元`.
+        (KEY + "营业收入 776,010,120.65 809,874,197.66 -4.18%", 776_010_120.65, True),
+        (KEY + "营业总收入（元） 1,254,570,131.23", 1_254_570_131.23, True),
+        (KEY + "营业收入（千元） 12,021,195 9,621,510", 12_021_195_000.0, True),
+        # 中国国航 states the unit over the table, 中国神华 between the name and the figure.
+        (KEY + "单位:千元 币种:人民币 2023年 2022年 增减(%) 营业收入 141,100,234 52,897,584",
+         141_100_234_000.0, True),
+        (KEY + "营业收入 百万元 177,069 248,360", 177_069_000_000.0, True),
+        # A small company's, in yuan by the section's own word.
+        (KEY + "单位:人民币元 主营业务收入 4,015,694.10 795,218.28", 4_015_694.10, True),
+        (KEY + "营业收入 4,015,694.10 795,218.28", None, False),
+        # To the fen under ten thousands: one of the two is wrong, so it says nothing.
+        (KEY + "单位：万元 营业收入 776,010,120.65", None, False),
+        # Outside the section it may be anyone's: a subsidiary's of 2001, to the fen, or a chart's.
+        ("实现主营业务收入 28,742,336.22 净利润 18,032,319.87", 28_742_336.22, False),
+        ("营业收入(亿元) 55.44 59.72 2023年 2024年", 5_544_000_000.0, False),
         # A sentence with its unit: 重庆钢铁 FY2008, 招商轮船 FY2009.
         ("本公司实现主营业务收入人民币 16,482,183 千元，比上年增加", 16_482_183_000.0, False),
         ("报告期内公司实现营业收入 18.64 亿元，比上年同期减少 41.94%", 1_864_000_000.0, False),
         ("本公司 2015 年营业收入为 13,386 百万元", 13_386_000_000.0, False),
         ("本集团 2015 年营业收入为 13,386 百万元", 13_386_000_000.0, False),
-        # The key figures are believed before any sentence, wherever they stand.
-        ("实现营业收入 7.60 亿元。营业收入 776,010,120.65 809,874,197.66", 776_010_120.65, True),
         # Ten thousands without saying so: no evidence.
         ("营业收入 125,457.01 115,184.33", None, False),
         ("营业收入 12,545,701 11,518,433", None, False),
@@ -959,14 +971,11 @@ def test_an_older_table_headed_composition_with_a_split_label_reads_every_axis()
         ("注:(1)大庆油田有限责任公司2016年营业收入人民币788.74亿元", None, False),
         ("2. 朔黄铁路发展公司 2015 年营业收入为 13,386 百万元", None, False),
         ("报告期内,经纪及财富管理业务实现营业收入 49.78 亿元", None, False),
-        # The first quarter's.
-        (
-            "分季度主要财务指标 第一季度 第二季度 营业收入 283,472,465.38 443,821,658.52",
-            None,
-            False,
-        ),
+        # The first quarter's, in the same section.
+        (KEY + "第一季度 (1-3 月份) 第四季度 (10-12 月份) 营业收入 25,067,711.10 34,545,482.20",
+         None, False),
     ],
-)
+)  # fmt: skip
 def test_the_revenue_a_report_states_says_what_it_is_in(
     said: str, yuan: float | None, key: bool
 ) -> None:
@@ -975,12 +984,14 @@ def test_the_revenue_a_report_states_says_what_it_is_in(
 
 
 def test_the_first_page_that_states_it_is_believed() -> None:
-    pages = ["营业收入 20,000,000.00", "营业收入 30,000,000.00"]
+    pages = [KEY + "营业收入 20,000,000.00", KEY + "营业收入 30,000,000.00"]
     assert cn_pdf.stated_revenue(pages) == (2e7, True)
-    # And a sentence on an earlier page gives way to the key figures on a later one.
+    # And a sentence, or a chart, on an earlier page gives way to the key figures on a later one.
     assert cn_pdf.stated_revenue(["实现营业收入 5.00 亿元", pages[1]]) == (3e7, True)
     said = ["实现营业收入 5.00 亿元", "实现营业收入 6.00 亿元"]
     assert cn_pdf.stated_revenue(said) == (5e8, False)
+    # The section reaches so far and no further.
+    assert cn_pdf.stated_revenue([KEY + "一" * 420 + "营业收入 30,000,000.00"]) == (3e7, False)
 
 
 def test_what_was_read_comes_with_the_revenue_the_report_states(
