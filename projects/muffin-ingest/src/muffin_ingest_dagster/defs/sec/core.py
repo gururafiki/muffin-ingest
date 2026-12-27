@@ -335,7 +335,7 @@ def sec_filer_facts(
         with conn.cursor() as cur:
             cur.execute(FILER_PROFILE, (mapped,))
             profiled = {str(r[0]) for r in cur.fetchall()}
-        yahoo_revenue = sec_facts.yahoo_revenue(conn, mapped)
+        yahoo = sec_facts.yahoo_figures(conn, mapped)
         splits = sec_facts.share_splits(conn, mapped)
     kept = {code for code, form in forms.items() if form.kept}
     chain_of: dict[int, list[sec_succession.Link]] = {}
@@ -372,7 +372,7 @@ def sec_filer_facts(
             _parse_filer(
                 conn, cik_key(head), sids, raw_store, stats,
                 kept=kept, forms=forms, concepts=concepts, lines=lines, known=known,
-                yahoo_revenue=yahoo_revenue, splits=splits, log=context.log,
+                yahoo=yahoo, splits=splits, log=context.log,
                 filing_sids=holders.get(head, sids), chain=chain,
             )  # fmt: skip
             conn.commit()
@@ -517,7 +517,7 @@ def _parse_filer(
     concepts: Sequence[sec_facts.Concept],
     lines: Mapping[str, str],
     known: frozenset[str],
-    yahoo_revenue: Mapping[str, Mapping[tuple[str, date], float]],
+    yahoo: Mapping[str, sec_facts.Yahoo],
     splits: Mapping[str, Sequence[tuple[date, float]]],
     log: Any,
     filing_sids: Sequence[str] | None = None,
@@ -717,16 +717,15 @@ def _parse_filer(
             stats["facts_read"] += len(own)
             as_of = str(facts["fetched_at"]) if facts is not None else str(prior.as_of)
             # ONE READING FOR THE COMPANY, its predecessor's years included.
-            named = sec_facts.for_company(
-                concepts, [*own, *prior.facts],
-                next((yahoo_revenue[sid] for sid in sids if sid in yahoo_revenue), {}), stats,
-            )  # fmt: skip
+            theirs: sec_facts.Yahoo = next((yahoo[sid] for sid in sids if sid in yahoo), {})
+            named = sec_facts.for_company(concepts, [*own, *prior.facts], theirs, stats)
 
             def rows_on(read: list[sec_facts.Fact], on: fiscal.Calendar) -> sec_facts.Normalised:
                 return sec_facts.statement_rows(
                     read, on, named, lines,
                     security_ids=sids, known_currencies=known, as_of=as_of,
                     splits=next((splits[sid] for sid in sids if sid in splits), ()),
+                    yahoo=theirs,
                 )  # fmt: skip
 
             if chained is None:

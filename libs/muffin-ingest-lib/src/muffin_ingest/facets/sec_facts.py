@@ -119,16 +119,21 @@ where a.security_id = any(%s::uuid[]) and a.kind = 'split' and a.ex_date <= curr
 order by 1, 2
 """
 
-#: YAHOO'S REVENUE for the same companies, which settles what a filer means by its two names for
-#: revenue (`for_company`). Text, because a jsonb number is cast by the caller, not by a filter
-#: Postgres may evaluate second.
-YAHOO_REVENUE_SQL = """
-select st.security_id::text, st.period_type, st.period_ending, st.data ->> f.field
+#: YAHOO'S FIGURES for the same companies, which settle what a filer means by its two names for
+#: revenue, and whether a line this reader puts together is the line (`for_company`). Text, because
+#: a jsonb number is cast by the caller, not by a filter Postgres may evaluate second.
+YAHOO_SQL = """
+select st.security_id::text, f.metric_code, st.period_type, st.period_ending,
+       st.data ->> f.field, f.sign
 from market.security_statement st
 join market.metric_source_field f on f.source_code = st.source_code and f.statement = st.statement
-where st.security_id = any(%s::uuid[]) and st.source_code = 'yfinance' and f.metric_code = 'revenue'
+where st.security_id = any(%s::uuid[]) and st.source_code = 'yfinance' and f.metric_code = any(%s)
   and st.period_type in ('annual', 'quarter') and jsonb_typeof(st.data -> f.field) = 'number'
 """
+
+#: One line's figures as Yahoo states them, by period type and period end; and every line's.
+Stated = Mapping[tuple[str, date], float]
+Yahoo = Mapping[str, Stated]
 
 #: A FILER'S WORDS FOR ITS WHOLE REVENUE, and for the part that comes from contracts with customers.
 #: Rent, interest and leases are no contract revenue, so a landlord's or a lender's contract figure
@@ -172,6 +177,41 @@ class Sum:
     first_larger: bool = False
     #: A figure the filing states apart that is taken away; without it there is no sum.
     less: str | None = None
+    #: Where adding up is not enough: the line, from the figures one filing states under `parts`.
+    how: Callable[[Mapping[str, float]], float | None] | None = None
+    #: WHAT YAHOO'S FIGURES FOR THE COMPANY SAY ABOUT IT (`_judged`). A line put together well for
+    #: nearly every filer is read unless they refute it, and one that is right for four filers in
+    #: five only where they confirm it.
+    judged: Literal["unless_refuted", "if_confirmed"] | None = None
+
+
+def _total_liabilities(stated: Mapping[str, float]) -> float | None:
+    """What a company owes: its assets less what belongs to its owners.
+
+    SHARES IT MAY HAVE TO BUY BACK STAND BETWEEN THE TWO, and are neither. A filing names them once
+    for all owners, or the parent's and the others' apart, and may file one figure under two names.
+    """
+    assets = stated.get("Assets", stated.get("LiabilitiesAndStockholdersEquity"))
+    equity = stated.get("StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest")
+    if equity is None and "StockholdersEquity" in stated:
+        equity = stated["StockholdersEquity"] + stated.get("MinorityInterest", 0.0)
+    if assets is None or equity is None:
+        return None
+    everyone, *parents, others = _REDEEMABLE
+    between = (
+        {stated[everyone]}
+        if everyone in stated
+        else {stated[n] for n in (*[p for p in parents if p in stated][:1], others) if n in stated}
+    )
+    return assets - equity - sum(between)
+
+
+_REDEEMABLE = (
+    "TemporaryEquityCarryingAmountIncludingPortionAttributableToNoncontrollingInterests",
+    "TemporaryEquityCarryingAmountAttributableToParent",
+    "TemporaryEquityCarryingAmount",
+    "RedeemableNoncontrollingInterestEquityCarryingAmount",
+)
 
 
 _NONCURRENT_BONDS = (
@@ -279,7 +319,100 @@ SUMS = (
         first_larger=True,
     ),
     Sum("revenue", BANK_REVENUE, "us-gaap", tuple(((c,),) for c in BANK_LINES), 0),
+    # TWO THOUSAND FILERS NAME NO SELLING, GENERAL AND ADMINISTRATIVE EXPENSE; most of them name its
+    # two parts. The parts added up are Yahoo's figure 1,832 times of 1,970, and 1,811 of 1,826
+    # where the company's other years say so. All measured 2026-12-27 over 3,241 filers.
+    Sum(
+        "sga_expense",
+        "general and administrative plus selling and marketing",
+        "us-gaap",
+        (
+            (("GeneralAndAdministrativeExpense",),),
+            (("SellingAndMarketingExpense",), ("SellingExpense",)),
+        ),
+        60,
+        judged="unless_refuted",
+    ),
+    Sum(
+        "sga_expense",
+        "general and administrative plus marketing",
+        "us-gaap",
+        (
+            (("GeneralAndAdministrativeExpense",),),
+            (("MarketingExpense",), ("MarketingAndAdvertisingExpense",)),
+        ),
+        55,
+        judged="if_confirmed",
+    ),
+    # A COMPANY THAT SELLS NOTHING HAS ONE LINE: a biotech's, a landlord's. For an asset manager or
+    # a bank it is a fraction. Right 1,925 times of 2,389, and 1,918 of 1,955 where confirmed.
+    Sum(
+        "sga_expense",
+        "general and administrative alone",
+        "us-gaap",
+        ((("GeneralAndAdministrativeExpense",),),),
+        50,
+        judged="if_confirmed",
+    ),
+    # A QUARTER OF ALL BALANCE SHEETS STATE NO TOTAL OF LIABILITIES. The difference is Yahoo's
+    # figure 1,715 times of 1,746.
+    Sum(
+        "total_liabilities",
+        "assets less equity",
+        "us-gaap",
+        tuple(
+            ((c,),)
+            for c in (
+                "Assets",
+                "LiabilitiesAndStockholdersEquity",
+                "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
+                "StockholdersEquity",
+                "MinorityInterest",
+                *_REDEEMABLE,
+            )
+        ),
+        60,
+        how=_total_liabilities,
+        judged="unless_refuted",
+    ),
+    # Share-based pay of the income statement's note, for a filer whose cash flow names none:
+    # 373 of 470, and 352 of 361 where confirmed.
+    Sum(
+        "stock_based_comp",
+        "share-based compensation allocated",
+        "us-gaap",
+        ((("AllocatedShareBasedCompensationExpense",),),),
+        50,
+        judged="if_confirmed",
+    ),
+    # NAMES THE TAXONOMY RETIRED IN 2018, before Yahoo's figures begin. A filer that states no other
+    # revenue under them states its revenue: the next year, under a name read, is a median 1.05
+    # times it and within 0.7 to 1.5 for 84%, where two ordinary years are 1.07 and 86%. The cost
+    # the same: 1.02 and 87%, for 1.07 and 88%.
+    Sum(
+        "revenue",
+        "sales of goods plus sales of services",
+        "us-gaap",
+        ((("SalesRevenueGoodsNet",),), (("SalesRevenueServicesNet",),)),
+        40,
+        every=False,
+    ),
+    Sum(
+        "cost_of_revenue",
+        "cost of goods sold plus cost of services",
+        "us-gaap",
+        ((("CostOfGoodsSold",),), (("CostOfServices",),)),
+        70,
+        every=False,
+    ),
 )
+
+#: A gross profit no filing states is its revenue less its cost, as this reader reads the two
+#: (`statement_rows`): right 1,234 times of 1,266 for a company whose other years confirm it.
+GROSS = "gross_profit"
+
+#: The lines Yahoo's figures are read for.
+JUDGED = tuple(sorted({"revenue", GROSS, *(line.metric_code for line in SUMS if line.judged)}))
 
 #: What a concept is that only a sum reads: no line of its own.
 PART = "part of a sum"
@@ -574,16 +707,47 @@ def _targets(
     return [], "off_calendar"
 
 
-def yahoo_revenue(
+def yahoo_figures(
     conn: Any, security_ids: Sequence[str]
-) -> dict[str, dict[tuple[str, date], float]]:
-    """Yahoo's stated revenue per security, by (period type, period end)."""
-    out: dict[str, dict[tuple[str, date], float]] = {}
+) -> dict[str, dict[str, dict[tuple[str, date], float]]]:
+    """Yahoo's stated figures for the lines `JUDGED` names, per security and line."""
+    out: dict[str, dict[str, dict[tuple[str, date], float]]] = {}
     with conn.cursor() as cur:
-        cur.execute(YAHOO_REVENUE_SQL, (list(security_ids),))
-        for sid, period_type, end, value in cur.fetchall():
-            out.setdefault(str(sid), {})[(str(period_type), end)] = float(value)
+        cur.execute(YAHOO_SQL, (list(security_ids), list(JUDGED)))
+        for sid, metric, period_type, end, value, sign in cur.fetchall():
+            of_line = out.setdefault(str(sid), {}).setdefault(str(metric), {})
+            of_line[(str(period_type), end)] = float(value) * float(sign)
     return out
+
+
+def _nearest(yahoo: Stated, period_type: str, end: date) -> float | None:
+    """Yahoo dates a 52/53-week period by its month end, so the nearest within a week."""
+    near = min(
+        (d for (n, d) in yahoo if n == period_type and abs((d - end).days) <= 7),
+        key=lambda d: abs((d - end).days),
+        default=None,
+    )
+    return None if near is None else yahoo[(period_type, near)]
+
+
+def _judged(line: Sum, facts: Sequence[Fact], yahoo: Stated) -> bool | None:
+    """Whether Yahoo's figures say this company's line is what `line` adds up to: None where the two
+    never meet, or meet as often as they miss."""
+    latest: dict[tuple[str, date], Fact] = {}
+    for fact in summed(line, facts):
+        # A balance at a day is a year's end or a quarter's.
+        for period_type in ("annual", "quarter") if fact.start is None else (_length(fact),):
+            if period_type is not None:
+                key = (period_type, fact.end)
+                if key not in latest or _vintage(fact) >= _vintage(latest[key]):
+                    latest[key] = fact
+    votes = [
+        _same(fact.value, theirs)
+        for (period_type, end), fact in latest.items()
+        if (theirs := _nearest(yahoo, period_type, end)) is not None
+    ]
+    agree = sum(votes)
+    return None if 2 * agree == len(votes) else 2 * agree > len(votes)
 
 
 def share_splits(conn: Any, security_ids: Sequence[str]) -> dict[str, list[tuple[date, float]]]:
@@ -632,7 +796,7 @@ def _latest(
     return {p: {c: f.value for c, f in at.items()} for p, at in held.items()}
 
 
-def revenue_is_whole(facts: Iterable[Fact], yahoo: Mapping[tuple[str, date], float]) -> bool | None:
+def revenue_is_whole(facts: Iterable[Fact], yahoo: Stated) -> bool | None:
     """Whether this filer's revenue is its word for the whole, where its two words disagree.
 
     ONE ANSWER PER COMPANY. Of 307 filers whose two figures differ and whom Yahoo covers, 249 agree
@@ -657,15 +821,10 @@ def revenue_is_whole(facts: Iterable[Fact], yahoo: Mapping[tuple[str, date], flo
         differ += 1
         above += abs(part) > abs(whole)
         length, end = cast("tuple[str, date]", period)
-        # Yahoo dates a 52/53-week period by its month end.
-        near = min(
-            (d for (n, d) in yahoo if n == length and abs((d - end).days) <= 7),
-            key=lambda d: abs((d - end).days),
-            default=None,
-        )
-        if near is not None:
-            whole_right += _same(whole, yahoo[(length, near)])
-            part_right += _same(part, yahoo[(length, near)])
+        theirs = _nearest(yahoo, length, end)
+        if theirs is not None:
+            whole_right += _same(whole, theirs)
+            part_right += _same(part, theirs)
     if not differ:
         return None
     if whole_right != part_right:
@@ -691,6 +850,14 @@ def summed(line: Sum, facts: Iterable[Fact]) -> list[Fact]:
             )
     out: list[Fact] = []
     for stated in held.values():
+        if line.how is not None:
+            put_together = line.how({c: fact.value for c, fact in stated.items()})
+            if put_together is not None:
+                any_part = next(iter(stated.values()))
+                out.append(
+                    replace(any_part, taxonomy=COMPUTED, concept=line.name, value=put_together)
+                )
+            continue
         values: list[float] = []
         for part in line.parts:
             way = next((w for w in part if any(c in stated for c in w)), None)
@@ -771,7 +938,7 @@ def _bank_reading(concepts: Sequence[Concept], facts: Sequence[Fact]) -> list[Co
 def for_company(
     concepts: Iterable[Concept],
     facts: Sequence[Fact],
-    yahoo: Mapping[tuple[str, date], float],
+    yahoo: Yahoo,
     stats: Counter[str],
 ) -> list[Concept]:
     """The concepts as this filer uses them, so one line of one company is one thing throughout.
@@ -779,11 +946,12 @@ def for_company(
     The list ranks contract revenue first, which is right for a company that sells things. For one
     whose word for the whole is larger, the whole goes first (`revenue_is_whole`): 2,111 yearly and
     5,490 quarterly figures of about 450 filers were a part of revenue served as all of it. And a
-    stand-in that is something else for this filer is not read (`STAND_INS`).
+    stand-in that is something else for this filer is not read (`STAND_INS`), nor a line put
+    together that Yahoo's figures for the company refute (`Sum.judged`).
     """
     out = list(concepts)
     bank = _bank_reading(out, facts)
-    whole = None if bank else revenue_is_whole(facts, yahoo)
+    whole = None if bank else revenue_is_whole(facts, yahoo.get("revenue", {}))
     if bank:
         stats["revenue_is_bank"] += 1
         out = bank
@@ -807,6 +975,14 @@ def for_company(
         if both and sum(_same(v[name], v[own]) for v in both) < SELDOM * len(both):
             out = [c for c in out if (c.taxonomy, c.concept) != ("us-gaap", name)]
             stats["stand_in_not_read"] += 1
+    for line in SUMS:
+        if line.judged is None:
+            continue
+        verdict = _judged(line, facts, yahoo.get(line.metric_code, {}))
+        if verdict is False or (verdict is None and line.judged == "if_confirmed"):
+            out = [c for c in out if (c.taxonomy, c.concept) != (COMPUTED, line.name)]
+            if verdict is False:
+                stats["put_together_refuted"] += 1
     for names in WHOLES.values():
         stated = _latest(facts, names, lambda f: (f.start, f.end)).values()
         for i, name in enumerate(names[:-1]):
@@ -832,6 +1008,7 @@ def statement_rows(
     known_currencies: Collection[str],
     as_of: str,
     splits: Sequence[tuple[date, float]] = (),
+    yahoo: Yahoo = MappingProxyType({}),
 ) -> Normalised:
     """Statement rows for every security the CIK maps to.
 
@@ -892,6 +1069,9 @@ def statement_rows(
             ):
                 best[key] = (score, fact)
 
+    worked_out = _computed_quarters(cumulative, year_starts, rank, best, stats)
+    for metric, end in worked_out:
+        best.pop((metric, "quarter", end), None)
     grouped: dict[tuple[str, PeriodType, date], dict[str, tuple[float, str | None]]] = {}
     added_up: dict[tuple[str, PeriodType, date], list[str]] = {}
     basis: dict[tuple[str, PeriodType, date], date] = {}
@@ -911,10 +1091,9 @@ def statement_rows(
         grouped.setdefault(at, {})[metric] = (value, fact.currency)
         if fact.taxonomy == COMPUTED:
             added_up.setdefault(at, []).append(metric)
+    _add_gross_profit(grouped, added_up, lines, yahoo.get(GROSS, {}), stats)
     computed: dict[tuple[str, PeriodType, date], dict[str, tuple[float, str | None]]] = {}
-    for (metric, end), (value, currency) in _computed_quarters(
-        cumulative, year_starts, rank, best, stats
-    ).items():
+    for (metric, end), (value, currency) in worked_out.items():
         computed.setdefault((lines[metric], "quarter", end), {})[metric] = (value, currency)
 
     rows = _rows(grouped, SOURCE, known_currencies, as_of, stats, added_up, basis)
@@ -922,6 +1101,36 @@ def statement_rows(
     stats["statements"] = len(rows)
     out.rows = [{"security_id": sid, **row} for sid in security_ids for row in rows]
     return out
+
+
+def _add_gross_profit(
+    grouped: Mapping[tuple[str, PeriodType, date], dict[str, tuple[float, str | None]]],
+    added_up: dict[tuple[str, PeriodType, date], list[str]],
+    lines: Mapping[str, str],
+    yahoo: Stated,
+    stats: Counter[str],
+) -> None:
+    """Revenue less its cost, for the periods that state no gross profit, where Yahoo's figures for
+    the company say that is what it is: a cost that leaves depreciation out, or a lender's, is not.
+    """
+    found: dict[tuple[str, PeriodType, date], tuple[float, str | None]] = {}
+    votes: list[bool] = []
+    for at, held in grouped.items():
+        if at[0] != lines.get(GROSS) or not {"revenue", "cost_of_revenue"} <= held.keys():
+            continue
+        (revenue, currency), (cost, other) = held["revenue"], held["cost_of_revenue"]
+        if currency != other:
+            continue
+        theirs = _nearest(yahoo, at[1], at[2])
+        if theirs is not None:
+            votes.append(_same(revenue - cost, theirs))
+        if GROSS not in held:
+            found[at] = (revenue - cost, currency)
+    if 2 * sum(votes) > len(votes):
+        for at, figure in found.items():
+            grouped[at][GROSS] = figure
+            added_up.setdefault(at, []).append(GROSS)
+            stats["gross_profit_put_together"] += 1
 
 
 #: Two rows of one statement and period type this close are one period: a successor's own quarter
@@ -1076,6 +1285,9 @@ def _computed_quarters(
 ) -> dict[tuple[str, date], tuple[float, str | None]]:
     """Q2 = H1 - Q1 and Q3 = 9M - H1, where the filer states no three-month figure for the line.
 
+    A LINE THIS READER PUT TOGETHER IS NOT STATED. The filer's own line comes first, worked out
+    from its year to date: the note on share-based pay gives the quarter rounded, or 72.2m for 2.6m.
+
     The minuend and the subtrahend come from one concept: the highest-priority concept holding
     both, then the later filing of the minuend, then the concept name.
 
@@ -1113,7 +1325,7 @@ def _computed_quarters(
         tied = [c for c in candidates if c[0][:2] == top[0][:2]]
         _, value, currency = min(tied, key=lambda c: c[0][2])
         stated = best.get((metric, "quarter", end))
-        if stated is not None:
+        if stated is not None and (stated[1].taxonomy != COMPUTED or stated[0][0] >= top[0][0]):
             reported = stated[1].value
             unit = _rounding_unit(reported, value)
             if abs(value - reported) <= max(unit, abs(reported) * YTD_TOLERANCE):

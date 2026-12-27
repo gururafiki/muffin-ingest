@@ -16,7 +16,7 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from functools import cache
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -550,6 +550,7 @@ def test_concepts_read_both_tables_and_refuse_a_concept_two_metrics_name() -> No
     # Then what the sums read and what they are called. A bank's is added for a bank alone.
     lines = {
         "depreciation", "short_term_debt", "long_term_debt", "cost_of_revenue", "net_income",
+        "sga_expense", "total_liabilities", "stock_based_comp", "revenue",
     }  # fmt: skip
     assert {c.metric_code for c in added} == lines | {sec_facts.PART}
     assert sec_facts.BANK_REVENUE not in {c.concept for c in added}
@@ -643,6 +644,37 @@ def test_q2_is_the_half_year_less_q1_and_q3_the_nine_months_less_the_half_year()
     assert (ytd_row["statement"], ytd_row["period_type"], ytd_row["currency"]) == (
         "cash", "quarter", "USD",
     )  # fmt: skip
+
+
+def test_the_filer_s_own_line_worked_out_comes_before_one_put_together() -> None:
+    """The cash flow states share-based pay year to date, 100 and 250; the note states the second
+    quarter's as 149, rounded. The quarter is 150."""
+    own = Concept("stock_based_comp", "us-gaap", "ShareBasedCompensation", 100, "USD")
+    note = "AllocatedShareBasedCompensationExpense"
+    known = [
+        own,
+        Concept(sec_facts.PART, "us-gaap", note, 0, "USD"),
+        Concept("stock_based_comp", "computed", "share-based compensation allocated", 50, "USD"),
+    ]
+    quarter = fact("2024-06-30", 149, start="2024-04-01", form="10-Q")
+
+    def read(*of_the_year: dict[str, Any]) -> tuple[Any, Any]:
+        spec = {("us-gaap", note): {"USD": [quarter]}}
+        if of_the_year:
+            spec[("us-gaap", own.concept)] = {"USD": list(of_the_year)}
+        out = run(body(spec), QUARTERLY, concepts=known, lines={"stock_based_comp": "cash"})
+        rows = {r["source_code"]: json.loads(r["data"]) for r in out.rows
+                if (r["period_type"], r["period_ending"]) == ("quarter", "2024-06-30")}  # fmt: skip
+        return tuple(
+            rows.get(s, {}).get("stock_based_comp")
+            for s in (sec_facts.SOURCE, sec_facts.SOURCE_YTD)
+        )
+
+    assert read(ytd("2024-03-31", 100), ytd("2024-06-30", 250)) == (None, 150)
+    # With nothing to work it out from, the note's figure is the quarter's; its own is first.
+    assert read() == (149, None) == read(ytd("2024-06-30", 250))
+    said = fact("2024-06-30", 151, start="2024-04-01", form="10-Q")
+    assert read(ytd("2024-03-31", 100), ytd("2024-06-30", 250), said) == (151, None)
 
 
 def test_both_terms_come_from_one_concept() -> None:
@@ -829,7 +861,7 @@ def first_choice(
     facts: list[sec_facts.Fact], yahoo: dict[tuple[str, date], float]
 ) -> tuple[str, Counter[str]]:
     stats: Counter[str] = Counter()
-    named = sec_facts.for_company(WORDS, facts, yahoo, stats)
+    named = sec_facts.for_company(WORDS, facts, {"revenue": yahoo}, stats)
     used = {f.concept for f in facts}
     top = max(
         (c for c in named if c.metric_code == "revenue" and c.concept in used),
@@ -939,11 +971,21 @@ def test_a_whole_that_states_less_than_another_name_is_read_last() -> None:
     assert order((120.0, None), (None, 100.0)) == usual
 
 
-def test_yahoo_s_revenue_is_read_per_security() -> None:
-    conn = _Conn([("s", "annual", date(2022, 12, 31), "5857000000")])
-    found = sec_facts.yahoo_revenue(conn, ["s"])
-    assert found == {"s": {("annual", date(2022, 12, 31)): 5_857_000_000.0}}
-    assert conn.sql[0][1] == (["s"],)
+def test_yahoo_s_figures_are_read_per_security_and_line() -> None:
+    end = date(2022, 12, 31)
+    conn = _Conn(
+        [
+            ("s", "revenue", "annual", end, "5857000000", 1),
+            ("s", "sga_expense", "annual", end, "-7", -1),
+        ]
+    )
+    assert sec_facts.yahoo_figures(conn, ["s"]) == {
+        "s": {"revenue": {("annual", end): 5_857_000_000.0}, "sga_expense": {("annual", end): 7.0}}
+    }
+    assert conn.sql[0][1] == (["s"], list(sec_facts.JUDGED))
+    assert set(sec_facts.JUDGED) == {
+        "revenue", "gross_profit", "sga_expense", "total_liabilities", "stock_based_comp",
+    }  # fmt: skip
 
 
 # --- a bank's revenue ----------------------------------------------------------------------------
@@ -1148,6 +1190,181 @@ def test_one_debt_under_two_names_is_counted_once() -> None:
     assert parts_read((CURRENT_LONG, 126.0), (PAPER, 125.0))["short_term_debt"] == 251.0
     # A cost of goods and a cost of care of one size are two costs.
     assert parts_read((GOODS, 50.0), (CARE, 50.0))["cost_of_revenue"] == 100.0
+
+
+# --- a line put together, as Yahoo's figures for the company judge it ----------------------------
+
+OWN_SGA = Concept("sga_expense", "us-gaap", "SellingGeneralAndAdministrativeExpense", 100, "USD")
+ADMIN = Concept("", "us-gaap", "GeneralAndAdministrativeExpense", 0, "USD")
+SELLING = Concept("", "us-gaap", "SellingAndMarketingExpense", 0, "USD")
+MARKETING = Concept("", "us-gaap", "MarketingExpense", 0, "USD")
+OWN_LIABILITIES = Concept("total_liabilities", "us-gaap", "Liabilities", 100, "USD")
+ASSETS = Concept("total_assets", "us-gaap", "Assets", 100, "USD")
+EQUITY = Concept("total_equity", "us-gaap", "StockholdersEquity", 100, "USD")
+MINORITY_EQUITY = Concept("", "us-gaap", "MinorityInterest", 0, "USD")
+ALL_EQUITY = Concept(
+    "total_equity", "us-gaap",
+    "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest", 90, "USD",
+)  # fmt: skip
+REDEEMABLE = Concept(
+    "", "us-gaap",
+    "TemporaryEquityCarryingAmountIncludingPortionAttributableToNoncontrollingInterests", 0, "USD",
+)  # fmt: skip
+PARENT_REDEEMABLE = Concept(
+    "", "us-gaap", "TemporaryEquityCarryingAmountAttributableToParent", 0, "USD"
+)
+OTHERS_REDEEMABLE = Concept(
+    "", "us-gaap", "RedeemableNoncontrollingInterestEquityCarryingAmount", 0, "USD"
+)
+OWN_GROSS = Concept("gross_profit", "us-gaap", "GrossProfit", 100, "USD")
+SALES = Concept("revenue", "us-gaap", "SalesRevenueNet", 70, "USD")
+GOODS_SOLD = Concept("", "us-gaap", "SalesRevenueGoodsNet", 0, "USD")
+SERVICES_SOLD = Concept("", "us-gaap", "SalesRevenueServicesNet", 0, "USD")
+OLD_COST = Concept("", "us-gaap", "CostOfGoodsSold", 0, "USD")
+OLD_SERVICE_COST = Concept("", "us-gaap", "CostOfServices", 0, "USD")
+NOTE_PAY = Concept("", "us-gaap", "AllocatedShareBasedCompensationExpense", 0, "USD")
+JUDGED_LINES = {
+    "sga_expense": "income", "gross_profit": "income", "revenue": "income",
+    "cost_of_revenue": "income", "total_liabilities": "balance", "total_assets": "balance",
+    "total_equity": "balance", "stock_based_comp": "cash",
+}  # fmt: skip
+
+
+def years_read(
+    years: dict[int, list[tuple[Concept, float]]],
+    yahoo: dict[str, dict[int, float]] | None = None,
+    stats: Counter[str] | None = None,
+) -> dict[int, dict[str, Any]]:
+    """Each year's lines for a filer that states these figures, beside Yahoo's for the company."""
+    known = [
+        OWN_SGA, OWN_LIABILITIES, ASSETS, EQUITY, ALL_EQUITY, OWN_GROSS, SALES, GOODS, ALL_COST,
+    ]  # fmt: skip
+    concepts = sec_facts.concepts(
+        _Conn([(c.metric_code, c.taxonomy, c.concept, c.priority, c.unit) for c in known])
+    )
+    balance = {
+        c.concept
+        for c in (
+            OWN_LIABILITIES, ASSETS, EQUITY, ALL_EQUITY, MINORITY_EQUITY, REDEEMABLE,
+            PARENT_REDEEMABLE, OTHERS_REDEEMABLE,
+        )
+    }  # fmt: skip
+    facts = [
+        tagged(c, f"{y}-12-31", v, year=c.concept not in balance)
+        for y, stated in years.items()
+        for c, v in stated
+    ]
+    theirs = {
+        line: {("annual", date(y, 12, 31)): v for y, v in of_line.items()}
+        for line, of_line in (yahoo or {}).items()
+    }
+    counted: Counter[str] = Counter() if stats is None else stats
+    named = sec_facts.for_company(concepts, facts, theirs, counted)
+    out = sec_facts.statement_rows(
+        facts, yearly(*years), named, JUDGED_LINES, security_ids=["s"], known_currencies=KNOWN,
+        as_of="2026-12-27T12:00:00+00:00", yahoo=theirs,
+    )  # fmt: skip
+    counted.update(out.stats)
+    read: dict[int, dict[str, Any]] = {y: {} for y in years}
+    for r in out.rows:
+        if r["period_type"] == "annual":
+            read[int(r["period_ending"][:4])].update(json.loads(r["data"]))
+    return read
+
+
+def test_selling_and_administrative_cost_is_its_two_parts() -> None:
+    """Read for the years nobody else covers too, unless Yahoo's figures refute it."""
+    parts = {y: [(ADMIN, 60.0), (SELLING, 40.0)] for y in (2012, 2022, 2023)}
+    assert years_read(parts)[2012]["sga_expense"] == 100.0
+    agreed = years_read(parts, {"sga_expense": {2022: 100.0, 2023: 101.0}})
+    assert agreed[2012]["sga_expense"] == 100.0 and "sga_expense" in agreed[2012]["computed"]
+    refuted = years_read(parts, {"sga_expense": {2022: 160.0, 2023: 170.0}})
+    assert not any("sga_expense" in year for year in refuted.values())
+    # One year each way settles nothing, and the parts stand.
+    split = years_read(parts, {"sga_expense": {2022: 160.0, 2023: 100.0}})
+    assert split[2012]["sga_expense"] == 100.0
+    # The filer's own total comes first.
+    own = years_read({2023: [(ADMIN, 60.0), (SELLING, 40.0), (OWN_SGA, 103.0)]})
+    assert own[2023]["sga_expense"] == 103.0
+
+
+def test_a_part_alone_is_the_line_only_where_yahoo_says_so() -> None:
+    """A biotech's administrative cost is all it has. An asset manager's is a fraction, and with
+    nobody to say which it is, it is not read."""
+    alone = {y: [(ADMIN, 60.0)] for y in (2012, 2023)}
+    assert "sga_expense" not in years_read(alone)[2012]
+    assert years_read(alone, {"sga_expense": {2023: 60.0}})[2012]["sga_expense"] == 60.0
+    assert "sga_expense" not in years_read(alone, {"sga_expense": {2023: 400.0}})[2012]
+    three = {y: [(ADMIN, 60.0)] for y in (2012, 2021, 2022, 2023)}
+    mostly_not = {"sga_expense": {2021: 60.0, 2022: 300.0, 2023: 400.0}}
+    assert "sga_expense" not in years_read(three, mostly_not)[2012]
+    with_ads = {y: [(ADMIN, 60.0), (MARKETING, 5.0)] for y in (2012, 2023)}
+    assert "sga_expense" not in years_read(with_ads)[2012]
+    assert years_read(with_ads, {"sga_expense": {2023: 65.0}})[2012]["sga_expense"] == 65.0
+    assert years_read(with_ads, {"sga_expense": {2023: 60.0}})[2012]["sga_expense"] == 60.0
+    pay = {y: [(NOTE_PAY, 9.0)] for y in (2012, 2023)}
+    assert "stock_based_comp" not in years_read(pay)[2012]
+    assert years_read(pay, {"stock_based_comp": {2023: 9.0}})[2012]["stock_based_comp"] == 9.0
+
+
+def test_liabilities_are_the_assets_the_owners_do_not_own() -> None:
+    def owed(*stated: tuple[Concept, float]) -> float | None:
+        lines = years_read({2023: [(ASSETS, 1_000.0), *stated]})[2023]
+        return cast("float | None", lines.get("total_liabilities"))
+
+    assert owed((EQUITY, 300.0)) == 700.0
+    # The others' share of a subsidiary is no debt, whichever way it is stated.
+    assert owed((EQUITY, 300.0), (MINORITY_EQUITY, 50.0)) == 650.0
+    assert owed((EQUITY, 300.0), (MINORITY_EQUITY, 50.0), (ALL_EQUITY, 350.0)) == 650.0
+    # Shares a company may have to buy back are neither, once for all or in two parts.
+    assert owed((ALL_EQUITY, 350.0), (REDEEMABLE, 20.0)) == 630.0
+    assert owed((ALL_EQUITY, 350.0), (REDEEMABLE, 20.0), (OTHERS_REDEEMABLE, 12.0)) == 630.0
+    assert owed((EQUITY, 300.0), (PARENT_REDEEMABLE, 20.0), (OTHERS_REDEEMABLE, 12.0)) == 668.0
+    # One figure under two names is one.
+    assert owed((EQUITY, 300.0), (PARENT_REDEEMABLE, 20.0), (OTHERS_REDEEMABLE, 20.0)) == 680.0
+    assert owed((EQUITY, 300.0), (OWN_LIABILITIES, 690.0)) == 690.0
+    assert owed() is None
+    # A balance is judged by the year's figure too.
+    years = {y: [(ASSETS, 1_000.0), (EQUITY, 300.0)] for y in (2012, 2023)}
+    refuted = years_read(years, {"total_liabilities": {2023: 900.0}})
+    assert "total_liabilities" not in refuted[2012]
+
+
+def test_a_gross_profit_no_filing_states_is_revenue_less_cost_where_yahoo_agrees() -> None:
+    years = {y: [(SALES, 100.0), (GOODS, 70.0)] for y in (2012, 2022, 2023)}
+    assert "gross_profit" not in years_read(years)[2012]
+    stats: Counter[str] = Counter()
+    agreed = years_read(years, {"gross_profit": {2022: 30.0, 2023: 30.0}}, stats)
+    assert agreed[2012]["gross_profit"] == 30.0 and agreed[2012]["computed"] == ["gross_profit"]
+    assert stats["gross_profit_put_together"] == 3
+    # A cost that leaves depreciation out is not all of it.
+    assert "gross_profit" not in years_read(years, {"gross_profit": {2023: 22.0}})[2012]
+    # What the filer states stays, and its years count in the vote.
+    years[2023].append((OWN_GROSS, 29.0))
+    kept = years_read(years, {"gross_profit": {2022: 22.0, 2023: 30.0}})
+    assert kept[2023]["gross_profit"] == 29.0 and "gross_profit" not in kept[2012]
+    agreed = years_read(years, {"gross_profit": {2022: 30.0, 2023: 30.0}})
+    assert agreed[2023]["gross_profit"] == 29.0 and agreed[2012]["gross_profit"] == 30.0
+    years[2012].append((OWN_GROSS, 25.0))
+    years[2021] = [(SALES, 100.0), (GOODS, 70.0)]
+    stated_years_refute = {"gross_profit": {2012: 25.0, 2022: 30.0, 2023: 29.0}}
+    assert "gross_profit" not in years_read(years, stated_years_refute)[2021]
+
+
+def test_names_retired_in_2018_are_read_where_no_other_is_stated() -> None:
+    old = years_read({2014: [(GOODS_SOLD, 80.0), (OLD_COST, 50.0)]})[2014]
+    assert (old["revenue"], old["cost_of_revenue"]) == (80.0, 50.0)
+    both = years_read(
+        {
+            2014: [
+                (GOODS_SOLD, 80.0), (SERVICES_SOLD, 15.0), (OLD_COST, 50.0), (OLD_SERVICE_COST, 9.0)
+            ]
+        }
+    )[2014]  # fmt: skip
+    assert (both["revenue"], both["cost_of_revenue"]) == (95.0, 59.0)
+    # A total under another name is the total: the goods are a part of it.
+    total = years_read({2014: [(GOODS_SOLD, 80.0), (SALES, 95.0), (OLD_COST, 50.0), (GOODS, 59.0)]})
+    assert (total[2014]["revenue"], total[2014]["cost_of_revenue"]) == (95.0, 59.0)
 
 
 def test_current_debt_is_every_part_of_it_that_is_stated() -> None:
