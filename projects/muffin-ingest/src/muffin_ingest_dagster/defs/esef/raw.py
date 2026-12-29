@@ -27,6 +27,12 @@ ESEF_FILINGS = dg.AssetKey("raw_esef_filings")
 ESEF_FILER = dg.AssetKey("security_esef_filer")
 
 
+#: Requests in a row the index leaves unanswered before a run gives up. One is ordinary while the
+#: site is overloaded; three are an outage, and each waits up to two minutes.
+GIVE_UP_AFTER = 3
+NO_ANSWER = f"filings.xbrl.org left {GIVE_UP_AFTER} requests in a row unanswered"
+
+
 class EsefRun(dg.Config):
     """What bounds an ESEF run, and what an operator may ask beyond the queue."""
 
@@ -97,7 +103,8 @@ def raw_esef_filings(
 
     THE OUTCOMES PARTITION WHAT THEY COUNT (`LIST_OUTCOMES` sums to `requested`,
     `REPORT_OUTCOMES` to `reports_named`). A 429 or any other refusal stops the run and leaves
-    the rest `unasked`: never an absence.
+    the rest `unasked`: never an absence. A request the index does not answer (`transport`) stops
+    it only at the third in a row.
     """
     keys = list(context.partition_keys)
     run_id = context.run.run_id
@@ -116,6 +123,8 @@ def raw_esef_filings(
     placed: dict[int, str] = {}
     deadline = time.monotonic() + config.budget_seconds
     stopped: str | None = None
+    #: Requests in a row the index did not answer.
+    unanswered = 0
 
     listed: dict[str, list[esef.Listed]] = {}
     for key in keys:
@@ -142,9 +151,13 @@ def raw_esef_filings(
             continue
         except xbrl_org.XbrlOrgTransport:
             stats["list_transport"] += 1
+            unanswered += 1
+            if unanswered >= GIVE_UP_AFTER:
+                stopped = NO_ANSWER
             continue
         finally:
             time.sleep(config.pace_seconds)
+        unanswered = 0
         row = esef.list_row(answer, run_id=run_id)
         rows.append(row)
         placed[id(row)] = key
@@ -201,9 +214,13 @@ def raw_esef_filings(
             continue
         except xbrl_org.XbrlOrgTransport:
             stats["report_transport"] += 1
+            unanswered += 1
+            if unanswered >= GIVE_UP_AFTER:
+                stopped = NO_ANSWER
             continue
         finally:
             time.sleep(config.pace_seconds)
+        unanswered = 0
         row = esef.report_row(report, fxo_id=fxo, run_id=run_id)
         rows.append(row)
         placed[id(row)] = key

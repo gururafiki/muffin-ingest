@@ -860,6 +860,19 @@ def test_a_429_is_a_refusal_and_a_404_an_absence(monkeypatch: pytest.MonkeyPatch
     assert refused.value.status == 429
 
 
+@respx.mock
+@pytest.mark.parametrize("status", [502, 503, 504])
+def test_a_gateway_s_answer_is_no_answer_from_the_index(
+    monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    """Our cache answers 502 or 504 when the index does not finish connecting. It says nothing about
+    us, so it must not end a run as a 429 does."""
+    monkeypatch.setenv("MUFFIN_USER_AGENT", "muffin-test/1.0 (ops@example.com)")
+    respx.get(url__regex=r".*/slow\.json").mock(return_value=httpx.Response(status))
+    with pytest.raises(xbrl_org.XbrlOrgTransport):
+        xbrl_org.report("/slow.json")
+
+
 def test_the_cache_location_proxies_to_the_index() -> None:
     assert xbrl_org._base().endswith(("filings.xbrl.org", "/xbrl-org"))
 
