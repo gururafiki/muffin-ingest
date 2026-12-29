@@ -239,6 +239,30 @@ def test_a_table_repeating_a_column_of_the_first_is_not_its_second_half() -> Non
     assert splits[("segments", "2025", "revenue")] == {"PM": 100, "RAC": 50}
 
 
+def test_the_labels_own_heading_is_no_column_both_halves_share() -> None:
+    """Mapfre sets `CONCEPTO` over labels three cells wide, in each half."""
+
+    def half(names: tuple[str, ...], *rows: tuple[str, ...]) -> str:
+        labels = "<td>CONCEPT</td>" * 3 + "".join(f"<td>{n}</td>" for n in names)
+        body = "".join(
+            f"<tr><td>{row[0]}</td><td></td><td></td>"
+            + "".join(f"<td>{c}</td>" for c in row[1:])
+            + "</tr>"
+            for row in rows
+        )
+        return f"<table><tr>{labels}</tr>{body}</table>"
+
+    note = (
+        "<p>Operating segments 2025 (EUR million)</p>"
+        + half(("Iberia", "Brasil"), ("Revenue", "60", "40"), ("Assets", "50", "30"))
+        + half(("Reinsurance", "Total"), ("Revenue", "50", "150"), ("Assets", "40", "120"))
+    )
+    splits = _splits(esef.read_report(_report({2025: 150}, note), VOCABULARY))
+    assert splits[("segments", "2025", "revenue")] == {
+        "Iberia": 60, "Brasil": 40, "Reinsurance": 50,
+    }  # fmt: skip
+
+
 # ── What the revenue note adds ────────────────────────────────────────────────────────────────
 
 SEGMENTS = "<p>Operating segments (EUR million)</p>" + _table(
@@ -343,6 +367,19 @@ def test_a_name_set_over_two_header_lines_is_joined_whatever_its_width() -> None
     )
     splits = _splits(esef.read_report(_report({2025: 150}, grouped), VOCABULARY))
     assert splits[("segments", "2025", "revenue")] == {"network": 100, "operation": 50}
+
+
+def test_a_caption_over_the_labels_is_no_line_of_the_first_column_s_name() -> None:
+    """Pharming sets `Amounts in US$ '000` over its labels and its first product: joined to that
+    name in one year's columns and not in the other's, it lost a year."""
+    note = (
+        "<p>Operating segments 2025</p><table>"
+        "<tr><td colspan='2'>Amounts in US$ '000</td><td></td><td></td></tr>"
+        "<tr><td></td><td>Coffee</td><td>Machines</td><td>Total</td></tr>"
+        "<tr><td>Revenue</td><td>100,000</td><td>50,000</td><td>150,000</td></tr></table>"
+    )
+    splits = _splits(esef.read_report(_report({2025: 150}, note), VOCABULARY))
+    assert splits == {("segments", "2025", "revenue"): {"Coffee": 100, "Machines": 50}}
 
 
 def test_prose_beside_a_table_is_no_line_of_a_column_s_name() -> None:
