@@ -48,7 +48,13 @@ class XbrlOrgRefused(RuntimeError):
 
 
 class XbrlOrgTransport(RuntimeError):
-    """The request never got a status. Never an absence."""
+    """The request never got an answer from the index. Never an absence."""
+
+
+#: What our own cache answers when the index does not finish connecting, and what an overloaded site
+#: answers itself. Not a refusal of us: the next request may well be answered. Measured 2026-12-29:
+#: connecting took 18-28 s, and one such answer ended each of the 78 runs of two days.
+BUSY = frozenset({502, 503, 504})
 
 
 @dataclass(frozen=True)
@@ -99,6 +105,8 @@ def _get(
             raise XbrlOrgTransport(f"{path}: {type(exc).__name__}: {exc}") from exc
         if response.status_code == 404:
             outcome["outcome"] = "absent"
+        elif response.status_code in BUSY:
+            raise XbrlOrgTransport(f"{path}: HTTP {response.status_code}")
         elif response.status_code != 200:
             outcome["outcome"] = "throttled" if response.status_code == 429 else "refused"
             refused = XbrlOrgRefused(response.status_code, full_url)

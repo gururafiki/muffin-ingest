@@ -378,6 +378,70 @@ def test_a_429_stops_the_run_and_marks_nothing_unasked(tmp_path: Path, index: In
     assert marked() == set()
 
 
+IN23 = f"{INDITEX}-2024-01-31-ESEF-ES-0"
+
+
+@pytest.mark.parametrize(
+    ("silent", "reports"),
+    [
+        # Its list, an answer, then two of three reports.
+        ([f"list {LOREAL}", IN25, IN24_AGAIN], [IN25, IN24_AGAIN, IN23]),
+        # A report, an answer, then two more.
+        ([LO25, LO24, IN24_AGAIN], [LO25, IN25, LO24, IN24_AGAIN, IN23]),
+    ],
+)
+def test_an_answer_starts_the_count_of_unanswered_requests_again(
+    tmp_path: Path, index: Index, silent: list[str], reports: list[str]
+) -> None:
+    """Three failures in all, never three in a row: the last report is still asked for."""
+    index.lists[INDITEX] = (
+        200,
+        listing(
+            (IN25, "2026-01-31", "2026-03-20 09:00:00"),
+            (IN24_AGAIN, "2025-01-31", "2025-04-02 09:00:00"),
+            (IN23, "2024-01-31", "2024-04-02 09:00:00"),
+        ),
+    )
+    index.reports[f"/{IN23}.json"] = (200, REPORT, False)
+    for asked in silent:
+        failed = xbrl_org.XbrlOrgTransport("HTTP 504")
+        if asked.startswith("list "):
+            index.lists[asked.removeprefix("list ")] = failed
+        else:
+            index.reports[f"/{asked}.json"] = failed
+    result = run(tmp_path, instance_with(LOREAL, INDITEX), [LOREAL, INDITEX])
+    assert result.success
+    assert index.calls == [f"list {LOREAL}", f"list {INDITEX}", *reports]
+    fetched = meta(result, "raw_esef_filings")
+    assert fetched["list_transport"] + fetched["report_transport"] == 3
+    assert fetched["list_unasked"] + fetched["report_unasked"] == 0
+    assert marked() == set(reports) - set(silent)
+
+
+def test_the_third_unanswered_request_in_a_row_ends_the_run(tmp_path: Path, index: Index) -> None:
+    for fxo in (LO25, IN25, LO24):
+        index.reports[f"/{fxo}.json"] = xbrl_org.XbrlOrgTransport("report: HTTP 504")
+    result = run(tmp_path, instance_with(LOREAL, INDITEX), [LOREAL, INDITEX])
+    assert result.success
+    assert index.calls[-3:] == [LO25, IN25, LO24]
+    fetched = meta(result, "raw_esef_filings")
+    assert (fetched["report_transport"], fetched["report_unasked"], fetched["report_outcomes"]) == (
+        3, 1, 4,
+    )  # fmt: skip
+    assert marked() == set()
+
+
+def test_three_unanswered_lists_in_a_row_end_the_run(tmp_path: Path, index: Index) -> None:
+    keys = [f"5299000000000000{n}{n}{n}{n}" for n in range(4)]
+    FILERS.update({key: [f"s-{key[-1]}"] for key in keys})
+    index.lists.update({key: xbrl_org.XbrlOrgTransport("HTTP 504") for key in keys})
+    result = run(tmp_path, instance_with(*keys), keys)
+    assert result.success
+    assert index.calls == [f"list {key}" for key in keys[:3]]
+    fetched = meta(result, "raw_esef_filings")
+    assert (fetched["list_transport"], fetched["list_unasked"]) == (3, 1)
+
+
 def test_a_body_that_is_not_json_is_asked_again(tmp_path: Path, index: Index) -> None:
     index.reports[f"/{LO24}.json"] = (200, b"<html>gateway</html>", False)
     instance = instance_with(LOREAL)
