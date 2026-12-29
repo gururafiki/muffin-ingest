@@ -986,7 +986,7 @@ def test_yahoo_s_figures_are_read_per_security_and_line() -> None:
     assert conn.sql[0][1] == (["s"], list(sec_facts.JUDGED))
     assert set(sec_facts.JUDGED) == {
         "revenue", "gross_profit", "sga_expense", "total_liabilities", "stock_based_comp",
-        "pretax_income", *sec_facts.STAND_BYS,
+        "pretax_income", "net_income", "total_equity", *sec_facts.STAND_BYS, *sec_facts.SETTLED,
     }  # fmt: skip
     # An outflow comes in the filing's own sign, so the two can be held against each other.
     assert "f.sign * coalesce(own.sign, 1)" in conn.sql[0][0]
@@ -1121,7 +1121,9 @@ SHARED_PROFIT = Concept("net_income", "us-gaap", "ProfitLoss", 70, "USD")
 MINORITY = Concept("", "us-gaap", "NetIncomeLossAttributableToNoncontrollingInterest", 0, "USD")
 
 
-def parts_read(*stated: tuple[Concept, float]) -> dict[str, Any]:
+def parts_read(
+    *stated: tuple[Concept, float], yahoo: dict[str, dict[tuple[str, date], float]] | None = None
+) -> dict[str, Any]:
     """One year's lines for a filer that states these figures, the sums read as in production."""
     known = [
         DEPRECIATION, FULL_DEPRECIATION, CURRENT_LONG, LOANS, PAPER, OTHER_LOANS, ALL_CURRENT,
@@ -1137,7 +1139,7 @@ def parts_read(*stated: tuple[Concept, float]) -> dict[str, Any]:
         for c, v in stated
     ]
     # As the lane reads them: a line only Yahoo's figures can confirm is not read without them.
-    named = sec_facts.for_company(sec_facts.concepts(conn), facts, {}, Counter())
+    named = sec_facts.for_company(sec_facts.concepts(conn), facts, yahoo or {}, Counter())
     out = sec_facts.statement_rows(
         facts,
         yearly(2023), named,
@@ -1146,6 +1148,7 @@ def parts_read(*stated: tuple[Concept, float]) -> dict[str, Any]:
             "cost_of_revenue": "income", "net_income": "income", "pretax_income": "income",
         },
         security_ids=["s"], known_currencies=KNOWN, as_of="2026-12-27T12:00:00+00:00",
+        yahoo=yahoo or {},
     )  # fmt: skip
     # A tag only a sum reads is not one nobody mapped.
     assert out.stats["unmapped_metric"] == 0
@@ -1244,7 +1247,7 @@ JUDGED_LINES = {
     "cost_of_revenue": "income", "total_liabilities": "balance", "total_assets": "balance",
     "total_equity": "balance", "stock_based_comp": "cash", "cash_and_equivalents": "balance",
     "pretax_income": "income", "net_income": "income", "income_tax": "income",
-    "eps_diluted": "income", "eps_basic": "income",
+    "eps_diluted": "income", "eps_basic": "income", "short_term_debt": "balance",
 }  # fmt: skip
 
 
@@ -1256,7 +1259,7 @@ def years_read(
     """Each year's lines for a filer that states these figures, beside Yahoo's for the company."""
     known = [
         OWN_SGA, OWN_LIABILITIES, ASSETS, EQUITY, ALL_EQUITY, OWN_GROSS, SALES, GOODS, ALL_COST,
-        OWN_CASH, OWN_PROFIT, SHARED_PROFIT, TAX, BASIC,
+        OWN_CASH, OWN_PROFIT, SHARED_PROFIT, TAX, BASIC, CURRENT_LONG, LOANS,
     ]  # fmt: skip
     concepts = sec_facts.concepts(
         _Conn([(c.metric_code, c.taxonomy, c.concept, c.priority, c.unit) for c in known])
@@ -1265,7 +1268,8 @@ def years_read(
         c.concept
         for c in (
             OWN_LIABILITIES, ASSETS, EQUITY, ALL_EQUITY, MINORITY_EQUITY, REDEEMABLE,
-            PARENT_REDEEMABLE, OTHERS_REDEEMABLE, OWN_CASH, ALL_CASH, BANK_CASH,
+            PARENT_REDEEMABLE, OTHERS_REDEEMABLE, OWN_CASH, ALL_CASH, BANK_CASH, CURRENT_LONG,
+            LOANS,
         )
     }  # fmt: skip
     facts = [
@@ -1324,6 +1328,186 @@ def test_a_part_alone_is_the_line_only_where_yahoo_says_so() -> None:
     pay = {y: [(NOTE_PAY, 9.0)] for y in (2012, 2023)}
     assert "stock_based_comp" not in years_read(pay)[2012]
     assert years_read(pay, {"stock_based_comp": {2023: 9.0}})[2012]["stock_based_comp"] == 9.0
+
+
+def test_the_name_the_company_s_own_years_confirm_goes_first() -> None:
+    """GE HealthCare states the debt due within a year twice, 1,002m as borrowings and 1,006m as the
+    current part of its long-term debt, and the two added up were served as 2,008m."""
+    stats: Counter[str] = Counter()
+    twice = {
+        2012: [(CURRENT_LONG, 710.0), (LOANS, 700.0)],
+        2022: [(CURRENT_LONG, 1_006.0), (LOANS, 1_002.0)],
+        2023: [(CURRENT_LONG, 1_530.0), (LOANS, 1_502.0)],
+    }
+    theirs = {"short_term_debt": {2022: 1_006.0, 2023: 1_530.0}}
+    # The two names were a percent or more apart in 2012, where nobody else has a figure.
+    read = years_read(twice, theirs, stats)
+    assert [read[y]["short_term_debt"] for y in twice] == [710.0, 1_006.0, 1_530.0]
+    assert stats["name_refuted"] == 1
+    # Two different debts are added up, as for most filers, and where nobody says anything.
+    both = {y: [(CURRENT_LONG, 40.0), (LOANS, 30.0)] for y in (2012, 2023)}
+    assert years_read(both, {"short_term_debt": {2023: 70.0}})[2012]["short_term_debt"] == 70.0
+    assert years_read(both)[2012]["short_term_debt"] == 70.0
+    # Refuted, and no other name confirmed: the ranking stands.
+    assert years_read(both, {"short_term_debt": {2023: 95.0}})[2012]["short_term_debt"] == 70.0
+
+
+def test_a_refuted_name_still_states_the_years_the_other_leaves_out() -> None:
+    """A part of the line is better than none, and no figure a filing states is dropped."""
+    years = {
+        2012: [(CURRENT_LONG, 30.0)],
+        2022: [(CURRENT_LONG, 30.0), (LOANS, 40.0)],
+        2023: [(CURRENT_LONG, 30.0), (LOANS, 45.0)],
+    }
+    read = years_read(years, {"short_term_debt": {2022: 40.0, 2023: 45.0}})
+    assert [read[y]["short_term_debt"] for y in years] == [30.0, 40.0, 45.0]
+
+
+def test_the_figure_yahoo_states_for_the_very_year_is_the_one_read() -> None:
+    """The company's years go both ways, so the vote says nothing and the ranking stands. Where one
+    of the figures it states for a year is Yahoo's for that year, that one is the line."""
+    years = {
+        2012: [(CURRENT_LONG, 40.0), (LOANS, 30.0)],
+        2022: [(CURRENT_LONG, 41.0), (LOANS, 30.0)],
+        2023: [(CURRENT_LONG, 45.0), (LOANS, 40.0)],
+    }
+    read = years_read(years, {"short_term_debt": {2022: 71.0, 2023: 45.0}})
+    assert [read[y]["short_term_debt"] for y in years] == [70.0, 71.0, 45.0]
+
+
+def test_a_figure_since_restated_does_not_come_back() -> None:
+    """Yahoo still has the 60m of the first report. The later one is the company's word."""
+    end = "2023-12-31"
+    first = tagged(OWN_LIABILITIES, end, 60.0, year=False)
+    later = replace(first, value=75.0, filed=date(2025, 2, 1), accession="b")
+    assert slips_read([first, later], "total_liabilities", 60.0) == ({"total_liabilities": 75.0}, 0)
+
+
+def slips_read(
+    facts: list[sec_facts.Fact], metric: str, theirs: float
+) -> tuple[dict[str, float], int]:
+    """2023's lines beside one figure of Yahoo's, and how many facts were not read as slips."""
+    known = [OWN_PROFIT, SHARED_PROFIT, OWN_LIABILITIES, EQUITY, TAX]
+    concepts = sec_facts.concepts(
+        _Conn([(c.metric_code, c.taxonomy, c.concept, c.priority, c.unit) for c in known])
+    )
+    yahoo = {metric: {("annual", date(2023, 12, 31)): theirs}}
+    out = sec_facts.statement_rows(
+        facts, yearly(2023), sec_facts.for_company(concepts, facts, yahoo, Counter()), JUDGED_LINES,
+        security_ids=["s"], known_currencies=KNOWN, as_of="2026-12-27T12:00:00+00:00", yahoo=yahoo,
+    )  # fmt: skip
+    read: dict[str, float] = {}
+    for r in out.rows:
+        if r["period_type"] == "annual":
+            data = json.loads(r["data"])
+            read.update({k: v for k, v in data.items() if isinstance(v, float)})
+    return read, out.stats["slip_not_read"]
+
+
+def test_a_loss_filed_without_its_sign_is_a_slip() -> None:
+    """DBV's amended report states 72.7m for a loss of 72.7m."""
+    end = "2023-12-31"
+    loss = tagged(OWN_PROFIT, end, -72.7)
+    unsigned = replace(loss, value=72.7, filed=date(2025, 4, 28), accession="b")
+    assert slips_read([loss, unsigned], "net_income", -72.7) == ({"net_income": -72.7}, 1)
+    # Alone, it is not read at all, and Yahoo's own figure stands.
+    assert slips_read([unsigned], "net_income", -72.7) == ({}, 1)
+    # A liability is no gain or loss: with the other sign it is another figure.
+    owed = tagged(OWN_LIABILITIES, end, 72.7, year=False)
+    assert slips_read([owed], "total_liabilities", -72.7) == ({"total_liabilities": 72.7}, 0)
+
+
+def test_a_figure_far_from_the_company_s_own_and_yahoo_s_is_a_slip() -> None:
+    """Nutanix's 2026 report gives 1,507m for the year it lost 255m."""
+    end = "2023-12-31"
+    first = tagged(OWN_PROFIT, end, -254.6)
+    typed = replace(first, value=1_506.8, filed=date(2026, 9, 18), accession="b")
+    assert slips_read([first, typed], "net_income", -254.6) == ({"net_income": -254.6}, 1)
+    # A restatement is no slip, however Yahoo has it.
+    restated = replace(typed, value=-301.0)
+    assert slips_read([first, restated], "net_income", -254.6) == ({"net_income": -301.0}, 0)
+    # Nor is a figure nobody else contradicts but Yahoo.
+    assert slips_read([typed], "net_income", -254.6) == ({"net_income": 1_506.8}, 0)
+
+
+def test_revenue_restated_after_a_sale_is_the_later_filing_s() -> None:
+    """The Joint sold its clinics. Its 2023 was 118m in the first report, under its word for the
+    whole, and is 47m in the next, under the other."""
+    end = "2023-12-31"
+    whole = tagged(SAYS_WHOLE, end, 117.7)
+    since = replace(tagged(SAYS_CONTRACT, end, 47.0), filed=date(2025, 8, 12), accession="b")
+
+    def read(*facts: sec_facts.Fact, theirs: float) -> float:
+        yahoo = {"revenue": {("annual", date(2023, 12, 31)): theirs}}
+        # The company's word for its revenue is the whole, by its other years.
+        out = sec_facts.statement_rows(
+            facts, yearly(2023), [replace(SAYS_WHOLE, priority=200), SAYS_CONTRACT],
+            {"revenue": "income"}, security_ids=["s"], known_currencies=KNOWN,
+            as_of="2026-12-27T12:00:00+00:00", yahoo=yahoo,
+        )  # fmt: skip
+        (annual,) = [r for r in out.rows if r["period_type"] == "annual"]
+        return float(json.loads(annual["data"])["revenue"])
+
+    assert read(whole, since, theirs=47.0) == 47.0
+    # From one filing, the whole stays the whole, whatever Yahoo has for the year.
+    assert read(whole, replace(since, filed=whole.filed), theirs=47.0) == 117.7
+    assert read(whole, since, theirs=300.0) == 117.7
+
+
+def test_a_company_s_own_loss_is_not_the_one_it_shares() -> None:
+    """NextDecade states 277m under both names, and 339m of it its partners'."""
+    end = "2023-12-31"
+    facts = [
+        tagged(OWN_PROFIT, end, 277.4), tagged(SHARED_PROFIT, end, 277.4),
+        tagged(MINORITY, end, 339.2),
+    ]  # fmt: skip
+    read, _ = slips_read(facts, "net_income", -61.8)
+    assert read["net_income"] == pytest.approx(-61.8)
+    assert slips_read(facts, "net_income", 277.4)[0]["net_income"] == 277.4
+
+
+def test_depreciation_that_is_already_the_whole_gets_nothing_added() -> None:
+    """Carter's states 57.9m as its depreciation, 54.2m under the name for the whole and 3.7m of
+    amortisation, which is the difference. The three made 61.6m."""
+    whole = (FULL_DEPRECIATION, 54.2)
+    parts = [(DEPRECIATION, 57.9), (AMORTISATION, 3.7)]
+    assert parts_read(whole, *parts)["depreciation"] == 57.9
+    assert parts_read(*parts)["depreciation"] == pytest.approx(61.6)
+    # Intel's depreciation is more than the other name's too, and nothing adds up to it.
+    intel = [(DEPRECIATION, 11_128.0), (AMORTISATION, 1_907.0)]
+    yahoo = {"depreciation": {("annual", date(2023, 12, 31)): 13_035.0}}
+    smaller = (FULL_DEPRECIATION, 6_000.0)
+    assert parts_read(smaller, *intel, yahoo=yahoo)["depreciation"] == 13_035.0
+
+
+def test_the_owners_share_of_a_profit_is_not_a_slip() -> None:
+    """Kinetik earned 526m with its partners and 178m for itself, and Yahoo states the first."""
+    end = "2023-12-31"
+    facts = [tagged(OWN_PROFIT, end, 178.0), tagged(SHARED_PROFIT, end, 526.0)]
+    assert slips_read(facts, "net_income", 526.0) == ({"net_income": 178.0}, 0)
+
+
+def test_depreciation_is_never_the_smaller_of_two_names() -> None:
+    """DTE's cash flow states 1,468m of depreciation and amortisation, and Yahoo the 1,164m of
+    depreciation alone. The line is all of it. Marsh's smaller name does give way to its larger."""
+    whole = Concept("depreciation", "us-gaap", "DepreciationDepletionAndAmortization", 100, "USD")
+    other = Concept("depreciation", "us-gaap", "DepreciationAndAmortization", 90, "USD")
+
+    def read(first: float, second: float, theirs: float) -> float:
+        ends = ("2012-12-31", "2022-12-31", "2023-12-31")
+        facts = [tagged(c, e, v) for e in ends for c, v in ((whole, first), (other, second))]
+        yahoo = {"depreciation": {("annual", date(y, 12, 31)): theirs for y in (2022, 2023)}}
+        named = sec_facts.for_company([whole, other], facts, yahoo, Counter())
+        out = sec_facts.statement_rows(
+            facts, yearly(2012, 2022, 2023), named, {"depreciation": "cash"}, security_ids=["s"],
+            known_currencies=KNOWN, as_of="2026-12-27T12:00:00+00:00", yahoo=yahoo,
+        )  # fmt: skip
+        years = {r["period_ending"]: json.loads(r["data"])["depreciation"] for r in out.rows}
+        assert len(set(years.values())) == 1
+        return float(years["2012-12-31"])
+
+    assert read(1_468.0, 1_164.0, 1_164.0) == 1_468.0
+    assert read(381.0, 719.0, 719.0) == 719.0
 
 
 def test_a_name_that_is_the_line_for_some_is_read_only_for_them() -> None:

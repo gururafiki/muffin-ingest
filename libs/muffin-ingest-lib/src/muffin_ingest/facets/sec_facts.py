@@ -293,6 +293,10 @@ _NONCURRENT_LOANS = (
     ),
 )
 
+#: Not read for a filer whose `Depreciation` has the amortisation in it already
+#: (`_holds_amortization`): Carter's 57.9m, which became 61.6m.
+WITH_AMORTIZATION = "depreciation plus amortization of intangibles"
+
 #: MEASURED 2026-12-27 against Yahoo's figure for the same company and year. Depreciation with the
 #: amortisation of intangibles is right 329 times where depreciation alone is 19. Current debt as
 #: the sum of its parts is right 3,278 times of 4,193, for 1,581 read as the current part of
@@ -311,7 +315,7 @@ SUMS = (
     ),
     Sum(
         "depreciation",
-        "depreciation plus amortization of intangibles",
+        WITH_AMORTIZATION,
         "us-gaap",
         ((("Depreciation",),), (("AmortizationOfIntangibleAssets",),)),
         80,
@@ -500,8 +504,56 @@ SUMS = (
 #: (`statement_rows`): right 1,234 times of 1,266 for a company whose other years confirm it.
 GROSS = "gross_profit"
 
+#: LINES A FILER MAY NAME IN MORE THAN ONE WAY, where the ranking that is right for most is wrong
+#: for some, and the company's own years say which (`_settled`, `_confirmed`). Left out:
+#: - revenue, which has a rule of its own;
+#: - operating income, which Yahoo states after items of its own choosing;
+#: - figures per share, which Yahoo restates for every split;
+#: - net income and equity, whose names are two things, the owners' share and all of it: Yahoo gives
+#:   Kinetik the 526m it shares with its partners, where 178m is its own.
+SETTLED = (
+    "buyback",
+    "capital_expenditure",
+    "cash_and_equivalents",
+    "cost_of_revenue",
+    "depreciation",
+    "dividends_paid",
+    "goodwill",
+    "income_tax",
+    "long_term_debt",
+    "operating_cash_flow",
+    "pretax_income",
+    "rd_expense",
+    "sga_expense",
+    "short_term_debt",
+    "stock_based_comp",
+    "total_assets",
+    "total_liabilities",
+)
+
+#: THE LINE IS ALL OF IT, so a name that states less never goes before one that states more,
+#: whatever Yahoo says: DTE's 1,468m of depreciation and amortisation is its own cash flow's line,
+#: and Yahoo gives the 1,164m of depreciation alone.
+ALL_OF_IT = "depreciation"
+
+#: Lines whose slips Yahoo's figures give away (`_without_slips`), beside those of `SETTLED`.
+OWN_NAMES = ("net_income", "total_equity")
+
+#: The lines that are a gain or a loss, so that a figure with the other sign is another figure.
+GAIN_OR_LOSS = ("net_income", "operating_cash_flow", "pretax_income")
+
 #: The lines Yahoo's figures are read for.
-JUDGED = tuple(sorted({"revenue", GROSS, *(line.metric_code for line in SUMS if line.judged)}))
+JUDGED = tuple(
+    sorted(
+        {
+            "revenue",
+            GROSS,
+            *SETTLED,
+            *OWN_NAMES,
+            *(line.metric_code for line in SUMS if line.judged),
+        }
+    )
+)
 
 #: What a concept is that only a sum reads: no line of its own.
 PART = "part of a sum"
@@ -819,11 +871,11 @@ def _nearest(yahoo: Stated, period_type: str, end: date) -> float | None:
     return None if near is None else yahoo[(period_type, near)]
 
 
-def _judged(line: Sum, facts: Sequence[Fact], yahoo: Stated) -> bool | None:
-    """Whether Yahoo's figures say this company's line is what `line` adds up to: None where the two
-    never meet, or meet as often as they miss."""
+def _judged(facts: Iterable[Fact], yahoo: Stated) -> bool | None:
+    """Whether Yahoo's figures say these facts are this company's line: None where the two never
+    meet, or meet as often as they miss."""
     latest: dict[tuple[str, date], Fact] = {}
-    for fact in summed(line, facts):
+    for fact in facts:
         # A balance at a day is a year's end or a quarter's.
         for period_type in ("annual", "quarter") if fact.start is None else (_length(fact),):
             if period_type is not None:
@@ -837,6 +889,161 @@ def _judged(line: Sum, facts: Sequence[Fact], yahoo: Stated) -> bool | None:
     ]
     agree = sum(votes)
     return None if 2 * agree == len(votes) else 2 * agree > len(votes)
+
+
+def _period(fact: Fact) -> tuple[str, date] | None:
+    """The period as Yahoo keys it. A balance at a day is a year's end or a quarter's, and Yahoo
+    states the same figure for both."""
+    if fact.start is None:
+        return ("annual", fact.end)
+    length = _length(fact)
+    return None if length is None else (length, fact.end)
+
+
+def _theirs(fact: Fact, yahoo: Stated) -> float | None:
+    """Yahoo's figure for a fact's period, None where it has none."""
+    period = _period(fact)
+    if period is None:
+        return None
+    found = _nearest(yahoo, *period)
+    return _nearest(yahoo, "quarter", fact.end) if found is None and fact.start is None else found
+
+
+def _states_less(one: Sequence[Fact], other: Sequence[Fact]) -> bool:
+    """Whether the first name mostly states less than the second for the same periods."""
+    first, second = (
+        {(f.start, f.end): f.value for f in sorted(facts, key=_vintage)} for facts in (one, other)
+    )
+    both = [(first[p], second[p]) for p in first.keys() & second.keys()]
+    return 2 * sum(a < b * (1 - SAME_FIGURE) for a, b in both) > len(both)
+
+
+def _settled(
+    concepts: Sequence[Concept], facts: Sequence[Fact], yahoo: Yahoo, stats: Counter[str]
+) -> list[Concept]:
+    """THE NAME THE COMPANY'S OWN YEARS CONFIRM GOES BEFORE ONE THEY REFUTE.
+
+    One ranking of names serves every filer, and is wrong for some. GE HealthCare states the 1,002m
+    due within a year as borrowings and 1,006m as the current part of its long-term debt, so the
+    two added up are its debt twice. Found 2026-12-27 among 3,346 filers: 214 yearly figures had
+    stopped being Yahoo's while 7,700 became them.
+
+    A refuted name goes last, not away: a year the confirmed one does not state still has a figure.
+    Where Yahoo confirms none of a line's names, the ranking stands.
+    """
+    out = list(concepts)
+    by_name: dict[tuple[str, str], list[Fact]] = {}
+    for fact in facts:
+        by_name.setdefault((fact.taxonomy, fact.concept), []).append(fact)
+    for metric in SETTLED:
+        theirs = yahoo.get(metric)
+        names = [c for c in out if c.metric_code == metric]
+        if not theirs or len(names) < 2:
+            continue
+        for line in SUMS:
+            if line.metric_code == metric:
+                by_name[(COMPUTED, line.name)] = summed(line, facts)
+        held = {c: by_name.get((c.taxonomy, c.concept), []) for c in names}
+        verdicts = {c: _judged(stated, theirs) for c, stated in held.items()}
+        best = max(
+            (c for c, said in verdicts.items() if said), key=lambda c: c.priority, default=None
+        )
+        if best is None:
+            continue
+        last = min(c.priority for c in names) - 1
+        moved = {
+            c
+            for c, said in verdicts.items()
+            if said is False
+            and c.priority > best.priority
+            and (metric != ALL_OF_IT or _states_less(held[c], held[best]))
+        }
+        if moved:
+            out = [replace(c, priority=last) if c in moved else c for c in out]
+            stats["name_refuted"] += len(moved)
+    return out
+
+
+def _without_slips(
+    facts: Iterable[Fact],
+    rank: Mapping[tuple[str, str], Concept],
+    yahoo: Yahoo,
+    stats: Counter[str],
+) -> list[Fact]:
+    """The facts without those a filing got wrong, as another filing and Yahoo together show.
+
+    Two kinds, both found 2026-12-27. A LOSS WITHOUT ITS SIGN: DBV's amended report states 72.7m
+    for a loss of 72.7m. And A FIGURE FAR FROM WHAT THE COMPANY STATED BEFORE, AND YAHOO STATES:
+    Nutanix's 2026 report gives 1,507m for the year it lost 255m. Far is another sign, or more than
+    twice or less than half: a restatement is not a slip, and the later filing keeps its word.
+    """
+    facts = list(facts)
+    periods: dict[tuple[str, date | None, date], list[Fact]] = {}
+    for fact in facts:
+        spec = rank.get((fact.taxonomy, fact.concept))
+        if spec is not None and spec.metric_code in (*SETTLED, *OWN_NAMES):
+            periods.setdefault((spec.metric_code, fact.start, fact.end), []).append(fact)
+    slips: set[int] = set()
+    for (metric, _, _), stated in periods.items():
+        theirs = _theirs(stated[0], yahoo.get(metric, {}))
+        if not theirs:
+            continue
+        agree = {(f.taxonomy, f.concept) for f in stated if _same(f.value, theirs)}
+        for fact in stated:
+            far = fact.value * theirs <= 0 or not 0.5 <= fact.value / theirs <= 2
+            # The owners' share of a profit and all of it can lie far apart, and neither is a slip.
+            witnessed = (
+                (fact.taxonomy, fact.concept) in agree if metric == "net_income" else bool(agree)
+            )
+            unsigned = metric in GAIN_OR_LOSS and _same(-fact.value, theirs)
+            if unsigned or (far and witnessed and fact.value != 0):
+                slips.add(id(fact))
+    if slips:
+        stats["slip_not_read"] += len(slips)
+    return [f for f in facts if id(f) not in slips]
+
+
+def _confirmed(
+    facts: Iterable[Fact], rank: Mapping[tuple[str, str], Concept], yahoo: Yahoo
+) -> set[int]:
+    """The facts Yahoo states for that very period, by identity: of the names a filer states a line
+    under, the one that is the line there. Only a name's latest filing is asked, so a figure since
+    restated does not come back.
+
+    NET INCOME ONLY UNDER A NAME FOR THE OWNERS' SHARE. NextDecade states 277m under both its own
+    name and the shared one, with 339m of it its partners': the difference is its own loss of 62m.
+    REVENUE ONLY WHERE THE LATER FILING STATES IT, once a business is sold: the Joint's 2023 was
+    118m in its first report and is 47m in the next, under its other name.
+    """
+    latest: dict[tuple[str, date | None, date, str, str], Fact] = {}
+    for fact in facts:
+        spec = rank.get((fact.taxonomy, fact.concept))
+        if spec is None or spec.metric_code not in (*SETTLED, "net_income", "revenue"):
+            continue
+        if spec.metric_code == "net_income" and fact.concept == "ProfitLoss":
+            continue
+        key = (spec.metric_code, fact.start, fact.end, fact.taxonomy, fact.concept)
+        if key not in latest or _vintage(fact) >= _vintage(latest[key]):
+            latest[key] = fact
+    most: dict[tuple[date | None, date], float] = {}
+    sales: dict[tuple[date | None, date], list[Fact]] = {}
+    for (metric, start, end, *_), fact in latest.items():
+        at = (start, end)
+        if metric == ALL_OF_IT:
+            most[at] = max(fact.value, most.get(at, fact.value))
+        if metric == "revenue":
+            sales.setdefault(at, []).append(fact)
+    return {
+        id(fact)
+        for (metric, start, end, *_), fact in latest.items()
+        if (theirs := _theirs(fact, yahoo.get(metric, {}))) is not None
+        and _same(fact.value, theirs)
+        and (metric != ALL_OF_IT or _same(fact.value, most[(start, end)]))
+        and (
+            metric != "revenue"
+            or all(o is fact or _vintage(o)[0] < _vintage(fact)[0] for o in sales[(start, end)])
+        )
+    }
 
 
 def share_splits(conn: Any, security_ids: Sequence[str]) -> dict[str, list[tuple[date, float]]]:
@@ -1067,7 +1274,7 @@ def for_company(
     for line in SUMS:
         if line.judged is None:
             continue
-        verdict = _judged(line, facts, yahoo.get(line.metric_code, {}))
+        verdict = _judged(summed(line, facts), yahoo.get(line.metric_code, {}))
         if verdict is False or (verdict is None and line.judged == "if_confirmed"):
             out = [c for c in out if (c.taxonomy, c.concept) != (COMPUTED, line.name)]
             if verdict is False:
@@ -1084,7 +1291,30 @@ def for_company(
                 last = min((c.priority for c in out if c.concept in names), default=0) - 1
                 out = [replace(c, priority=last) if c.concept == name else c for c in out]
                 stats["whole_is_a_part"] += 1
-    return out
+    if _holds_amortization(facts):
+        last = min((c.priority for c in out if c.metric_code == "depreciation"), default=0) - 1
+        out = [
+            replace(c, priority=last) if c.concept in WHOLES["depreciation"] else c
+            for c in out
+            if (c.taxonomy, c.concept) != (COMPUTED, WITH_AMORTIZATION)
+        ]
+        stats["depreciation_is_the_whole"] += 1
+    return _settled(out, facts, yahoo, stats)
+
+
+def _holds_amortization(facts: Iterable[Fact]) -> bool:
+    """Whether a filer's `Depreciation` is what it states under a name for the whole, plus its
+    amortisation: 54.2m and 3.7m under Carter's 57.9m. Only where the three add up: Intel names a
+    smaller whole too, and its depreciation still wants the amortisation beside it."""
+    wholes = WHOLES["depreciation"]
+    amortisation = "AmortizationOfIntangibleAssets"
+    names = {*wholes, "Depreciation", amortisation}
+    beside = [
+        any(_same(v[n] + v[amortisation], v["Depreciation"]) for n in wholes if n in v)
+        for v in _latest(facts, names, lambda f: (f.start, f.end)).values()
+        if v.get(amortisation) and "Depreciation" in v and any(n in v for n in wholes)
+    ]
+    return 2 * sum(beside) > len(beside)
 
 
 def statement_rows(
@@ -1118,14 +1348,16 @@ def statement_rows(
         *facts,
         *(f for line in SUMS if (COMPUTED, line.name) in rank for f in summed(line, facts)),
     ]
+    facts = _without_slips(facts, rank, yahoo, stats)
+    confirmed = _confirmed(facts, rank, yahoo)
     by_end: dict[date, list[Period]] = {}
     for period in calendar.periods:
         by_end.setdefault(period.period_end, []).append(period)
     quarterly = is_quarterly(calendar)
     year_starts = _year_starts(calendar) if quarterly else {}
 
-    # (metric, period type, end) -> (priority, filed, tie-break) and the fact
-    best: dict[tuple[str, PeriodType, date], tuple[tuple[int, date, str], Fact]] = {}
+    # (metric, period type, end) -> (confirmed, priority, filed, tie-break) and the fact
+    best: dict[tuple[str, PeriodType, date], tuple[tuple[bool, int, date, str], Fact]] = {}
     # (metric, taxonomy, concept, end) -> every year-to-date fact ending there, each filing's
     cumulative: dict[tuple[str, str, str, date], list[Fact]] = {}
     for fact in facts:
@@ -1143,18 +1375,24 @@ def statement_rows(
         stats[why] += 1
         if not types:
             continue
-        score = (spec.priority, fact.filed or date.min, f"{fact.taxonomy}:{fact.concept}")
+        score = (
+            id(fact) in confirmed,
+            spec.priority,
+            fact.filed or date.min,
+            f"{fact.taxonomy}:{fact.concept}",
+        )
         for period_type in types:
             key = (spec.metric_code, period_type, fact.end)
             held = best.get(key)
-            if held is not None and held[0][:2] == score[:2] and held[1].value != fact.value:
+            if held is not None and held[0][:3] == score[:3] and held[1].value != fact.value:
                 stats["tie_disagrees"] += 1
-            # Higher priority, then the later filing; then the concept name, so a tie in one
-            # filing between two concepts does not depend on the order SEC lists them in.
+            # The figure Yahoo states for the period, then the higher priority, then the later
+            # filing; then the concept name, so a tie in one filing between two concepts does not
+            # depend on the order SEC lists them in.
             if (
                 held is None
-                or score[:2] > held[0][:2]
-                or (score[:2] == held[0][:2] and score[2] < held[0][2])
+                or score[:3] > held[0][:3]
+                or (score[:3] == held[0][:3] and score[3] < held[0][3])
             ):
                 best[key] = (score, fact)
 
@@ -1369,7 +1607,7 @@ def _computed_quarters(
     cumulative: Mapping[tuple[str, str, str, date], Sequence[Fact]],
     year_starts: YearStarts,
     rank: Mapping[tuple[str, str], Concept],
-    best: Mapping[tuple[str, PeriodType, date], tuple[tuple[int, date, str], Fact]],
+    best: Mapping[tuple[str, PeriodType, date], tuple[tuple[bool, int, date, str], Fact]],
     stats: Counter[str],
 ) -> dict[tuple[str, date], tuple[float, str | None]]:
     """Q2 = H1 - Q1 and Q3 = 9M - H1, where the filer states no three-month figure for the line.
@@ -1414,7 +1652,11 @@ def _computed_quarters(
         tied = [c for c in candidates if c[0][:2] == top[0][:2]]
         _, value, currency = min(tied, key=lambda c: c[0][2])
         stated = best.get((metric, "quarter", end))
-        if stated is not None and (stated[1].taxonomy != COMPUTED or stated[0][0] >= top[0][0]):
+        if stated is not None and (
+            stated[1].taxonomy != COMPUTED
+            or stated[0][1] >= top[0][0]
+            or (stated[0][0] and not _same(stated[1].value, value))
+        ):
             reported = stated[1].value
             unit = _rounding_unit(reported, value)
             if abs(value - reported) <= max(unit, abs(reported) * YTD_TOLERANCE):
