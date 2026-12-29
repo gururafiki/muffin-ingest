@@ -252,9 +252,19 @@ def read_report(body: bytes, vocabulary: Vocabulary) -> ReportRead:
             head, _segment_blocks(blocks, anchors, every_place, axes, unit)[0], axes
         )
     revenue = _revenue_note(facts, vocabulary, anchors, every_place, axes, unit)
-    if head is not None:
-        return head if revenue is None else _with_revenue_note(head, revenue)
-    return revenue or first or ReportRead(None, sn.NoteRead())
+    if head is None:
+        return revenue or first or ReportRead(None, sn.NoteRead())
+    if revenue is None:
+        return head
+    out, again = _with_revenue_note(head, revenue)
+    if again:
+        # THE SEGMENTS' TABLE CAME FIRST THERE, and the first table to state a split keeps it:
+        # Tomra repeats its divisions over what it earns from equipment, service and leases.
+        known = frozenset(sn.plain_name(f, PREFIX) for f in out.note.facts if f.partition_id)
+        rest = _revenue_note(facts, vocabulary, anchors, every_place, axes, unit, known=known)
+        if rest is not None:
+            out, _ = _with_revenue_note(out, rest)
+    return out
 
 
 def _revenue_note(
@@ -264,6 +274,7 @@ def _revenue_note(
     names: sn.NoteVocabulary,
     axes: dict[str, str],
     unit: float | None,
+    known: Set[str] = frozenset(),
 ) -> ReportRead | None:
     """What the revenue note's blocks place: H&M's countries, Moncler's two brands. Its tables also
     hold contract balances and customers, so only what adds up to a tagged figure counts, and a
@@ -279,7 +290,9 @@ def _revenue_note(
     for concept, text in blocks_of(facts, vocabulary.revenue_blocks):
         tables = _as_tables(text)
         for own in (False, True):
-            note = _note_of(tables, anchors, names, axes, unit, own=own, unnamed="product")
+            note = _note_of(
+                tables, anchors, names, axes, unit, own=own, unnamed="product", known=known
+            )
             split = [f for f in note.facts if f.partition_id]
             if split and (not own or all(is_tagged(f.reconciled_to) for f in split)):
                 break
@@ -350,41 +363,44 @@ def _by_kind(
     ]  # fmt: skip
 
 
-def _with_revenue_note(head: ReportRead, revenue: ReportRead) -> ReportRead:
-    """`head` with the splits of the revenue note on an axis the segment note places nothing on.
+def _with_revenue_note(head: ReportRead, revenue: ReportRead) -> tuple[ReportRead, bool]:
+    """(`head` with what the revenue note adds, whether that note repeats lines of `head`).
 
-    THE SAME LINES UNDER ANOTHER NAME ARE NOT A SECOND SPLIT: a revenue note often repeats the
-    segments' own table, and one that names no kind would file it under products. A split half of
-    whose lines the segment note states for the same period, by figure or by name (BAE Systems'
-    sectors, before and after sales between them), is left out."""
-    placed_axes = {f.axis for f in head.note.facts if f.partition_id}
-    stated: dict[tuple[str, str], set[float | str]] = {}
+    A KIND THE SEGMENT NOTE DOES NOT STATE is added: JDE Peet's coffee and tea beside its regions.
 
-    def name(f: segments.SegmentFact) -> str:
-        return re.sub(r"\W|\d", "", f.member_code.removeprefix(PREFIX)).casefold()
-
+    THE SAME LINES ARE NOT A SECOND SPLIT, by name (BAE Systems' sectors, before and after the
+    sales between them) or by figure: a revenue note often repeats the segments' own table, and one
+    that names no kind would file it under products. They add only a year the segment note does not
+    hold, under the segments' own kind."""
+    names: dict[str, set[str]] = {}
+    stated: dict[tuple[str, str], set[float]] = {}
     for f in head.note.facts:
         if f.partition_id:
-            lines = stated.setdefault((f.metric_code, str(f.period_ending)), set())
-            lines.update((f.value, name(f)))
+            names.setdefault(f.axis, set()).add(sn.plain_name(f, PREFIX))
+            stated.setdefault((f.metric_code, str(f.period_ending)), set()).add(f.value)
     splits: dict[sn.SplitKey, list[segments.SegmentFact]] = {}
     for f in revenue.note.facts:
-        if f.partition_id == 1 and f.axis not in placed_axes:
+        if f.partition_id == 1:
             splits.setdefault(sn.split_key(f), []).append(f)
-    new = {
-        key
-        for key, lines in splits.items()
-        if 2
-        * max(
-            sum(f.value in stated.get((f.metric_code, str(f.period_ending)), ()) for f in lines),
-            sum(name(f) in stated.get((f.metric_code, str(f.period_ending)), ()) for f in lines),
-        )
-        < len(lines)
-    }
-    if not new:
-        return head
-    kept = [f for f in revenue.note.facts if sn.split_key(f) in new]
-    return ReportRead(head.block, _with_later_block(head.note, replace(revenue.note, facts=kept)))
+    axis_of: dict[sn.SplitKey, str] = {}
+    again = False
+    for key, lines in splits.items():
+        held = {axis: sum(sn.plain_name(f, PREFIX) in known for f in lines)
+                for axis, known in names.items()}  # fmt: skip
+        home = max(held, key=lambda axis: held[axis], default=None)
+        if home is not None and 2 * held[home] > len(lines):
+            again = True
+            axis_of[key] = home
+        elif key[0] not in names and 2 * sum(
+            f.value in stated.get((f.metric_code, str(f.period_ending)), ()) for f in lines
+        ) <= len(lines):
+            axis_of[key] = key[0]
+    added = [replace(f, axis=axis_of[sn.split_key(f)]) for f in revenue.note.facts
+             if sn.split_key(f) in axis_of]  # fmt: skip
+    if not added:
+        return head, again
+    note = _with_later_block(head.note, replace(revenue.note, facts=added))
+    return ReportRead(head.block, note), again
 
 
 def _note_of(
@@ -397,6 +413,7 @@ def _note_of(
     own: bool,
     stated: Set[sn.SplitKey] = frozenset(),
     unnamed: str = "business",
+    known: Set[str] = frozenset(),
 ) -> sn.NoteRead:
     return sn.read_note(
         text,
@@ -412,6 +429,7 @@ def _note_of(
         parts_only=True,
         spreads=True,
         unnamed=unnamed,
+        known=known,
     )
 
 

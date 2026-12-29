@@ -135,6 +135,11 @@ def split_key(f: SegmentFact) -> SplitKey:
     return (f.axis, metric, f.period_type, str(f.period_ending))
 
 
+def plain_name(f: SegmentFact, prefix: str) -> str:
+    """A member's name to compare across tables: its letters alone, in one case."""
+    return re.sub(r"\W|\d|_", "", f.member_code.removeprefix(prefix)).casefold()
+
+
 def _learns(facts: Sequence[SegmentFact]) -> bool:
     """Whether the facts place a split in a metric the others learn from."""
     return any(f.partition_id and f.metric_code in LEARNS_FROM for f in facts)
@@ -546,6 +551,13 @@ def _snapped(stated: str, tagged: set[str]) -> str:
     return nearest if off(nearest) <= _PERIOD_SLACK_DAYS else stated
 
 
+#: The unit in words over the labels: Tomra's `(Amounts in NOK million)`, read as a division of 3.
+_UNIT_PHRASE = re.compile(
+    r"(?i)^\([^()]*\b(in|en|i|em)\b[^()]*(million|mill?\b|mln|thousand|milli?er|milion|miljon|miljoner"
+    r"|tusen|eur|nok|sek|dkk|usd|gbp|[£€$])[^()]*\)\s*"
+)
+
+
 def _member_text(label: str, spaced: bool) -> str:
     """A label as a member's name, or "" when it is no member.
 
@@ -562,7 +574,7 @@ def _member_text(label: str, spaced: bool) -> str:
         # chance to a tagged capital expenditure, stored as 「その他前連結会計年度」 and
         # 「その他当連結会計年度」.
         return "" if _FISCAL_YEAR.search(name) else name
-    words = name.split(" ")
+    words = _UNIT_PHRASE.sub("", name).split(" ")
     while words and _caption(words[0]):
         words.pop(0)
     while words and _caption(words[-1]):
@@ -2585,6 +2597,7 @@ def read_note(
     parts_only: bool = False,
     spreads: bool = False,
     unnamed: str = "business",
+    known: Set[str] = frozenset(),
 ) -> NoteRead:
     """Every split a note's tables state, as `SegmentFact`s.
 
@@ -2607,7 +2620,9 @@ def read_note(
     `own_scale` where a table states no unit, and never into a split `elsewhere` holds. `parts_only`
     (ESEF) leaves a split that names no part of the company unplaced (`_demoted`), and `spreads`
     (ESEF) joins a table set across two facing pages (`_spread`). `unnamed` (ESEF) is the kind of a
-    table whose heading names none: a segment note lists segments, a revenue note products.
+    table whose heading names none: a segment note lists segments, a revenue note products. `known`
+    (ESEF) are the names of splits already read (`plain_name`): a table repeating them is read the
+    other way, or left out.
     """
     out = NoteRead()
     fewest = 2 if unnamed == "product" else 1
@@ -2762,6 +2777,8 @@ def read_note(
             return (f.axis, metric, f.period_type, f.period_ending)
 
         kept = [f for f in facts if key(f) not in placed]
+        if known and is_known(kept):
+            return []
         placed.update(key(f) for f in kept if f.partition_id)
         return kept
 
@@ -2775,9 +2792,16 @@ def read_note(
                 groups.setdefault(key, set()).add(f.member_code)
         return {k: frozenset(v) for k, v in groups.items()}
 
+    def is_known(facts: Sequence[SegmentFact]) -> bool:
+        """Most of the lines the facts place are `known` ones."""
+        names = {plain_name(f, axis_prefix) for f in facts if f.partition_id == 1}
+        return 2 * len(known & names) > len(names)
+
     def restates(facts: Sequence[SegmentFact]) -> bool:
         """Every split the reading places has the members of one already placed for its metric
-        and period, on whatever axis."""
+        and period, on whatever axis, or is one read before this note (`known`)."""
+        if is_known(facts):
+            return True
         splits = splits_of(facts)
         return bool(splits) and all(m in seen_splits.get(k, set()) for k, m in splits.items())
 

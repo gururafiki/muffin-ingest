@@ -346,6 +346,37 @@ def test_what_a_revenue_note_s_lines_are_decides_the_kind_of_split(
     assert {round(f.value / M) for f in read.note.facts} == {90, 50, 10}
 
 
+def test_a_table_repeating_the_segments_gives_its_other_way_and_the_year_they_lack() -> None:
+    """Tomra repeats its divisions over what it earns from equipment and services, two years of it,
+    where the segment note's own table gives one."""
+    repeated = "".join(
+        f"<p>Revenue {year} (EUR million)</p>"
+        + _table(
+            ("", "Coffee", "Machines", "Total"),
+            ("Sale of equipment", a, b, c),
+            ("Services", d, e, f),
+            ("Revenue", g, h, total),
+        )
+        for year, a, b, c, d, e, f, g, h, total in (
+            (2025, "60", "20", "80", "40", "30", "70", "100", "50", "150"),
+            (2024, "50", "10", "60", "40", "20", "60", "90", "30", "120"),
+        )
+    )
+    body = _report({2025: 150, 2024: 120}, SEGMENTS, repeated)
+    assert _splits(esef.read_report(body, VOCABULARY)) == {
+        ("segments", "2025", "revenue"): {"Coffee": 100, "Machines": 50},
+        ("segments", "2024", "revenue"): {"Coffee": 90, "Machines": 30},
+        ("products", "2025", "revenue"): {"Sale of equipment": 80, "Services": 70},
+        ("products", "2024", "revenue"): {"Sale of equipment": 60, "Services": 60},
+    }
+
+
+def test_a_unit_in_words_over_the_labels_is_no_member() -> None:
+    assert sn._member_text("(Amounts in NOK million)", True) == ""
+    assert sn._member_text("(en millions d\u2019euros) Énergie", True) == "Énergie"
+    assert sn._member_text("(Capogruppo)", True) == "(Capogruppo)"
+
+
 # ── Names ─────────────────────────────────────────────────────────────────────────────────────
 
 
