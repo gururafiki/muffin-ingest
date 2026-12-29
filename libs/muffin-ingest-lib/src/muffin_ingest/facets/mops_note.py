@@ -119,11 +119,13 @@ _CJK = re.compile(r"[㐀-鿿豈-﫿]")
 def _units(text: str) -> Iterator[re.Match[str]]:
     """The unit lines of a text that say what a TABLE's figures are in.
 
-    A UNIT PER SHARE IS NOT ONE. `基本每股盈餘(單位:元)` states earnings per share, just above the
-    segment note, and the segment table that states no unit then read in dollars: Longchen's 2021
-    revenue was stored as 57 million for 57 billion (measured 2026-12-24, seven reports)."""
+    SINGLE DOLLARS ARE ONLY EVER PER SHARE: `基本每股盈餘(單位:元)`, `(單位:新台幣元)基本每股盈餘`,
+    `每股加權平均公平價值(單位:元)`. The accounts are in thousands, by the rule for issuers'
+    reports, so a segment table read in dollars is a thousand times too small: Longchen's 2021
+    revenue was stored as 57 million for 57 billion, and Micro-Star's 2013 and Parade's 2014 to
+    2017 after it. Of 6,436 stored splits on 2026-12-29, none in single dollars was right."""
     for m in _UNIT.finditer(text):
-        if "每股" not in text[max(0, m.start() - 10) : m.start()]:
+        if (m.group(2) or m.group(4)) != "元":
             yield m
 
 
@@ -1163,17 +1165,27 @@ def default_scale(page_texts: Callable[[int], str], count: int, scan: int = 40) 
     first 40 pages alone, every table was refused for want of a unit (measured 2026-12-18). A tie
     between two units, or a majority in a foreign currency, is no answer: tables then state their
     own unit or are refused.
+
+    A REPORT THAT NAMES NO UNIT OF TAIWAN'S MONEY ANYWHERE IS IN THOUSANDS, as the rule has it: its
+    headings are pictures (Micro-Star's 2013), and the US dollars Parade names are a translation set
+    beside the accounts.
     """
+    stated: Counter[float | None] = Counter()
     for index in range(min(scan, count)):
         text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", page_texts(index)))
-        if (m := next(_units(text), None)) is not None:
-            return _unit_scale(m)
-    stated: Counter[float | None] = Counter()
+        for m in _units(text):
+            scale = _unit_scale(m)
+            # In words it speaks for the whole report, whatever money it names.
+            if scale is not None or m.group(4):
+                return scale
+            stated[None] += 1
     for index in range(scan, count):
         text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", page_texts(index)))
         stated.update(_unit_scale(m) for m in _units(text))
     ranked = stated.most_common(2)
-    if not ranked or (len(ranked) == 2 and ranked[0][1] == ranked[1][1]):
+    if set(stated) <= {None}:
+        return _SCALE["仟元"]
+    if len(ranked) == 2 and ranked[0][1] == ranked[1][1]:
         return None
     return ranked[0][0]
 
