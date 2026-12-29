@@ -393,7 +393,13 @@ def test_a_unit_per_share_does_not_scale_the_table_after_it() -> None:
     # Longchen 2021, PChome 2018 and Wiwynn 2022: earnings per share, stated in dollars just above
     # the segment note, left its figures 1,000 times too small.
     want = {"台灣": 100, "美國": 50}
-    for line in ("基本每股盈餘(單位:元)", "稀釋每股盈餘(單位:新台幣元)110年度"):
+    # Micro-Star 2014 and Parade 2017: the words stand further before it, or after.
+    for line in (
+        "基本每股盈餘(單位:元)",
+        "稀釋每股盈餘(單位:新台幣元)110年度",
+        "股選擇權每股加權平均公平價值(單位:元)13.67$",
+        "稅後金額股數(仟股)(單位:新台幣元)基本每股盈餘",
+    ):
         assert split(regions(line), "地區別", "revenue", "2025-12-31") == want
     # Before the statements' own unit, too: the default is not the per-share one.
     assert mops_note.default_scale(lambda _: "基本每股盈餘(單位:元)$0.84單位:新台幣仟元", 1) == 1e3
@@ -421,13 +427,24 @@ def test_a_report_whose_statements_state_no_unit_takes_the_unit_the_rest_of_it_s
     pages[9] = "單位：新台幣百萬元"
     assert mops_note.default_scale(lambda i: pages[i], len(pages)) == 1e6
     # Two units stated equally often, or a majority in a foreign currency, decide nothing.
-    tied = [""] * 50 + ["單位:新台幣仟元", "單位:新台幣元"]
+    tied = [""] * 50 + ["單位:新台幣仟元", "單位:新台幣百萬元"]
     assert mops_note.default_scale(lambda i: tied[i], len(tied)) is None
     foreign = [""] * 50 + ["單位:美金仟元"] * 3 + ["單位:新台幣仟元"]
     assert mops_note.default_scale(lambda i: foreign[i], len(foreign)) is None
     # The later pages' most common unit wins over the first one they state.
-    mixed = [""] * 50 + ["單位:新台幣元"] + ["單位:新台幣仟元"] * 2
+    mixed = [""] * 50 + ["單位:新台幣百萬元"] + ["單位:新台幣仟元"] * 2
     assert mops_note.default_scale(lambda i: mixed[i], len(mixed)) == 1e3
+
+
+def test_a_report_that_names_no_unit_of_its_own_money_is_in_thousands() -> None:
+    # Micro-Star's 2013 report prints its headings as pictures, and Parade's names only the US
+    # dollars of a translation beside the accounts. Issuers report in thousands by rule.
+    assert mops_note.default_scale(lambda _: "公平價值(單位:元)13.67$", 1) == 1e3
+    translated = ["盈餘(單位:新台幣元)", "單位:美金仟元西元2014年及2013年", ""]
+    assert mops_note.default_scale(lambda i: translated[i], len(translated)) == 1e3
+    # Its own unit after the translation's still decides.
+    translated[2] = "單位:新台幣百萬元"
+    assert mops_note.default_scale(lambda i: translated[i], len(translated)) == 1e6
 
 
 def test_the_first_half_of_a_wrapped_column_name_is_read_from_the_line_above() -> None:
