@@ -113,10 +113,17 @@ def covered(requests: Any, keys: Sequence[str]) -> list[int]:
 
 
 @contextmanager
-def grid(keys: Sequence[str], *, slice_size: int, width: int) -> Iterator[dg.DagsterInstance]:
-    """An instance holding `keys` as the security grid, with the slice and run width patched."""
+def grid(
+    keys: Sequence[str], *, slice_size: int, width: int, first_visits: int = 0
+) -> Iterator[dg.DagsterInstance]:
+    """An instance holding `keys` as the security grid, with the slice and run width patched.
+
+    Nothing in it has been collected, so what goes before the slice is off unless a test is about
+    that."""
     held_slice = prices_automation.SWEEP_SLICE
     held_width = prices_partitions.HISTORY_PARTITIONS_PER_RUN
+    held_first = prices_automation.FIRST_VISITS
+    prices_automation.FIRST_VISITS = first_visits
     prices_automation.SWEEP_SLICE = slice_size
     prices_partitions.HISTORY_PARTITIONS_PER_RUN = width
     try:
@@ -126,6 +133,7 @@ def grid(keys: Sequence[str], *, slice_size: int, width: int) -> Iterator[dg.Dag
     finally:
         prices_automation.SWEEP_SLICE = held_slice
         prices_partitions.HISTORY_PARTITIONS_PER_RUN = held_width
+        prices_automation.FIRST_VISITS = held_first
 
 
 # ── where each night starts ────────────────────────────────────────────────────────────────────
@@ -169,6 +177,40 @@ def test_a_growing_grid_does_not_move_the_sweep() -> None:
         f"key (5870) however the grid has grown"
     )
     assert not set(tonight) & (set(covered(first, keys)) | set(covered(second, keys)))
+
+
+def test_a_company_never_asked_about_goes_before_the_slice() -> None:
+    """725 companies were added in two days of December 2026, at the end of the grid, and waited up
+    to a week for the rotation to reach them: a page with no price."""
+    keys = [f"sec-{i:02d}" for i in range(20)]
+
+    def collected(instance: dg.DagsterInstance, *positions: int) -> None:
+        for i in positions:
+            instance.report_runless_asset_event(
+                dg.AssetMaterialization(asset_key="raw_price_chart", partition=keys[i])
+            )
+
+    with grid(keys, slice_size=4, width=3, first_visits=6) as instance:
+        collected(instance, *range(11), 14, 15)
+        launch_old_format(instance, keys, 24, 0, 11, 3)
+        tonight = sweep(instance, night(25))  # the slice is [11, 15), and 16 to 19 wait
+        # Runs cut at multiples of three, and nothing the slice reaches anyway.
+        assert spans(tonight, keys) == [(16, 17), (18, 19), (11, 13), (14, 14)]
+        launch(instance, tonight)
+        # One finishes and the tick is evaluated again: the other keeps its name.
+        collected(instance, 16, 17)
+        again = sweep(instance, night(25))
+        assert {r.run_key for r in again} < {r.run_key for r in tonight}
+
+        # THE NEXT NIGHT CONTINUES THE SLICE, not the companies at the end of the grid.
+        collected(instance, 11, 12, 13, 18, 19)
+        assert spans(sweep(instance, night(26)), keys) == [(15, 17), (18, 18)]
+
+    # Only so many a night: the rest wait for the next one.
+    with grid(keys, slice_size=2, width=3, first_visits=4) as instance:
+        requests = sweep(instance, night(25))
+        first = [r for r in requests if prices_automation.SWEEP_NIGHT_TAG not in r.tags]
+        assert len(covered(first, keys)) == 4 and len(covered(requests, keys)) == 6
 
 
 def test_the_first_night_under_this_code_continues_the_old_rotation() -> None:

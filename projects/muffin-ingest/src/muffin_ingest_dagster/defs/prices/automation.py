@@ -3,6 +3,10 @@
 from collections.abc import Sequence
 
 import dagster as dg
+from dagster._core.storage.tags import (
+    ASSET_PARTITION_RANGE_END_TAG,
+    ASSET_PARTITION_RANGE_START_TAG,
+)
 from muffin_ingest.facets import prices
 
 from muffin_ingest_dagster.defs.prices import partitions as prices_partitions
@@ -125,6 +129,10 @@ def nightly_prices(
     a polling interval on a job that genuinely runs once a night. But the runs a schedule launched
     ARE durable state it can read back, and since 2026-09-19 nothing prunes them (`lib.rotation`).
 
+    A COMPANY NEVER ASKED ABOUT GOES FIRST (`never_asked`), beside the slice. It is appended to the
+    end of the grid, so the rotation reached it up to a week later: on 2026-12-29 725 companies
+    added in two days had a page and no price.
+
     A NIGHT'S SLICE WRAPS PAST THE END OF THE GRID, so every night asks for `SWEEP_SLICE` keys and
     the provider allowance is spent evenly. A run never straddles the wrap: the slice is cut at the
     end of the list, so each run stays one contiguous range, which is all a RunRequest can name.
@@ -173,7 +181,54 @@ def nightly_prices(
         prices_partitions.HISTORY_PARTITIONS_PER_RUN,
         ", ".join(f"{lo}..{hi - 1}" for lo, hi in planned.segments),
     )
-    return planned.requests
+    first = never_asked(context, keys, planned)
+    return [*first, *planned.requests]
+
+
+#: HOW MANY NEVER-ASKED COMPANIES ONE NIGHT TAKES beside its slice. A week's promotions are at most
+#: 500, and a quarter's fund filings add a few hundred. A full history is one request like any other
+#: visit, so this is at most 40% more than the slice; what is left waits for the next night.
+FIRST_VISITS = 1000
+
+
+def never_asked(
+    context: dg.ScheduleEvaluationContext, keys: Sequence[str], planned: rotation.Slice
+) -> list[dg.RunRequest]:
+    """The companies with no price partition yet that tonight's slice does not reach, as runs.
+
+    THESE RUNS CARRY NO `SWEEP_NIGHT_TAG`, so the rotation never takes one for its own position:
+    they stand at the end of the grid, and a night anchored there would skip everything between.
+    A run starts at a multiple of the width, so a tick evaluated twice names the same runs even
+    after some of them have finished.
+    """
+    asked = context.instance.get_materialized_partitions(raw_price_chart.key)
+    in_slice = {i for lo, hi in planned.segments for i in range(lo, hi)}
+    waiting = [i for i, key in enumerate(keys) if key not in asked and i not in in_slice]
+    waiting = waiting[:FIRST_VISITS]
+    width = prices_partitions.HISTORY_PARTITIONS_PER_RUN
+    ranges: list[tuple[int, int]] = []
+    for i in waiting:
+        if ranges and ranges[-1][1] == i and i // width == ranges[-1][0] // width:
+            ranges[-1] = (ranges[-1][0], i + 1)
+        else:
+            ranges.append((i, i + 1))
+    if waiting:
+        context.log.info(
+            "%s companies never asked about, before the slice, in %s runs",
+            len(waiting),
+            len(ranges),
+        )
+    day = context.scheduled_execution_time.date()
+    return [
+        dg.RunRequest(
+            run_key=f"first-{day.isoformat()}-{lo}",
+            tags={
+                ASSET_PARTITION_RANGE_START_TAG: keys[lo],
+                ASSET_PARTITION_RANGE_END_TAG: keys[hi - 1],
+            },
+        )
+        for lo, hi in ranges
+    ]
 
 
 #: HOW MANY OF THE SCHEDULE'S NEWEST RUNS THE ROTATION READS. A night is
