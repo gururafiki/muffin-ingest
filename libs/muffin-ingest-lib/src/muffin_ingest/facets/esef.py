@@ -260,7 +260,7 @@ def read_report(body: bytes, vocabulary: Vocabulary) -> ReportRead:
     if again:
         # THE SEGMENTS' TABLE CAME FIRST THERE, and the first table to state a split keeps it:
         # Tomra repeats its divisions over what it earns from equipment, service and leases.
-        known = frozenset(sn.plain_name(f, PREFIX) for f in out.note.facts if f.partition_id)
+        known = frozenset().union(*_newest_names(out.note.facts).values())
         rest = _revenue_note(facts, vocabulary, anchors, every_place, axes, unit, known=known)
         if rest is not None:
             out, _ = _with_revenue_note(out, rest)
@@ -326,10 +326,11 @@ def _by_kind(
 ) -> list[segments.SegmentFact]:
     """The revenue note's splits under what their members are.
 
-    A list of places, two in three or more, is by region, whatever stands over it: RaySearch heads
+    A list of places, two in three or more, is by region, whatever stands over it: Dynavox heads
     `Europa, Nordamerika, Övriga` in a row of the table, and it read as three products. A list of
     currencies (Mapfre) or of the times a sale counts at (`Tjänster överförda över tid`, twice, and
-    `vid en given tidpunkt`) is no split of what is sold: its figures stay, unplaced.
+    `vid en given tidpunkt`) is no split of what is sold, nor are the lines of a bank's income
+    statement (Swedbank's `Räntenetto`): its figures stay, unplaced.
 
     ONE LIST IS JUDGED, the first a table states: Borregaard sets its regions over its product
     groups, two lists that each come to its revenue."""
@@ -347,12 +348,14 @@ def _by_kind(
         if 3 * sn.count_places(lines, PREFIX, names) >= 2 * len(set(members)):
             # Its own split by region stands where the note states one.
             (none if (geography, *key[1:]) in splits else regions).add(key)
-        elif 2 * sum(bool(_CURRENCY.match(m)) for m in members) >= len(members):
+        elif (
+            key[1] == "total_income" and 2 * sn.income_lines(lines, PREFIX) >= len(lines)
+        ) or 2 * sum(bool(_CURRENCY.match(m)) for m in members) >= len(members):
             none.add(key)
         elif all(_TIMING.search(m) for m in members):
             sold = [f.member_code.removeprefix(PREFIX).split()[0] for f, m in
                     zip(lines, members, strict=True) if not _TIMING.match(m)]  # fmt: skip
-            # Mycronic's `Utrustning` and `Mjukvara`, each `vid viss tidpunkt`, are two products.
+            # Elekta's `Utrustning` and `Mjukvara`, each `vid viss tidpunkt`, are two products.
             if len(set(sold)) < 2:
                 none.add(key)
     return [
@@ -361,6 +364,20 @@ def _by_kind(
         else f
         for f in facts
     ]  # fmt: skip
+
+
+def _newest_names(facts: Sequence[segments.SegmentFact]) -> dict[str, set[str]]:
+    """axis -> the names its split of the newest period holds. An older year may come from another
+    table: Swedbank's segments are its business areas in 2024 and its product areas in 2023."""
+    placed = [f for f in facts if f.partition_id == 1]
+    newest: dict[str, str] = {}
+    for f in placed:
+        newest[f.axis] = max(newest.get(f.axis, ""), str(f.period_ending))
+    out: dict[str, set[str]] = {}
+    for f in placed:
+        if str(f.period_ending) == newest[f.axis]:
+            out.setdefault(f.axis, set()).add(sn.plain_name(f, PREFIX))
+    return out
 
 
 def _with_revenue_note(head: ReportRead, revenue: ReportRead) -> tuple[ReportRead, bool]:
@@ -372,11 +389,10 @@ def _with_revenue_note(head: ReportRead, revenue: ReportRead) -> tuple[ReportRea
     sales between them) or by figure: a revenue note often repeats the segments' own table, and one
     that names no kind would file it under products. They add only a year the segment note does not
     hold, under the segments' own kind."""
-    names: dict[str, set[str]] = {}
+    names = _newest_names(head.note.facts)
     stated: dict[tuple[str, str], set[float]] = {}
     for f in head.note.facts:
         if f.partition_id:
-            names.setdefault(f.axis, set()).add(sn.plain_name(f, PREFIX))
             stated.setdefault((f.metric_code, str(f.period_ending)), set()).add(f.value)
     splits: dict[sn.SplitKey, list[segments.SegmentFact]] = {}
     for f in revenue.note.facts:

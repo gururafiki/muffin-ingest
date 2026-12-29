@@ -1187,13 +1187,6 @@ def _ends_total(name: str) -> bool:
     )
 
 
-#: A last column holding the whole company, spaces taken out: a table that has one is complete.
-_WHOLE = re.compile(
-    r"(?i)^(consolidated|consolidad[oa]|consolid[ée]|consolidato|group|groupe|grupo|gruppo|gruppe"
-    r"|konzern|koncern(en)?|konsern|konserni|[οό]μιλος)$"
-)
-
-
 def _same_names(
     one: Sequence[tuple[list[str], bool]], two: Sequence[tuple[list[str], bool]]
 ) -> bool:
@@ -1229,9 +1222,7 @@ def _spread(first: Table, second: Table) -> Table | None:
     heads2 = {c for row in two.rows[:h2] for c in _texts(row) if _column_year(c) is None}
     # THE NEXT TABLE MAY BE LAST YEAR'S, its names left out (Chemring): it repeats the first's
     # columns, and the first has its own total. Orange's halves share a group header.
-    if 2 * len(heads1 & heads2) > min(len(heads1), len(heads2)) or any(
-        _ends_total(name) or _WHOLE.match(name) for name in heads1
-    ):
+    if 2 * len(heads1 & heads2) > min(len(heads1), len(heads2)) or any(map(_ends_total, heads1)):
         return None
     #: The second half's row beside each of the first's; None beside a row with no figure.
     beside: list[list[str] | None]
@@ -1552,22 +1543,12 @@ def _name_lines(
         return False
 
     def over(row: int, span: tuple[int, int]) -> set[tuple[int, int]]:
-        # A cell that starts over the labels names the table: Pharming's `Amounts in US$ '000`
-        # reaches over its first product.
-        cells = {_span(copies, row, k) for k in range(span[0], span[1] + 1)
-                 if rows[row][k] and not _caption(rows[row][k])}  # fmt: skip
-        return {cell for cell in cells if cell[0]}
+        return {_span(copies, row, k) for k in range(span[0], span[1] + 1)
+                if rows[row][k] and not _caption(rows[row][k])}  # fmt: skip
 
     def alone(upper: int, lower: int, at: int) -> bool:
         wide, narrow = _span(copies, upper, at), over(lower, _span(copies, upper, at))
-        if len(narrow) != 1 or over(upper, next(iter(narrow))) != {wide}:
-            return False
-        # SET AGAIN OVER ANOTHER NAME, it is their group: Orange's `Activités poursuivies` stands
-        # over each of two segments. The LAST line may repeat (`operation`, under two names).
-        return not any(
-            rows[upper][k] == rows[upper][at] and not wide[0] <= k <= wide[1]
-            for k in range(len(rows[upper]))
-        )
+        return len(narrow) == 1 and over(upper, next(iter(narrow))) == {wide}
 
     span = _span(copies, r, c)
     if not span[0]:
@@ -2347,6 +2328,11 @@ _PRIVATE_USE = "\ue000-\uf8ff"
 _NOT_TEXT = re.compile(f"[{_PRIVATE_USE}]{{3}}")
 
 
+def income_lines(facts: Sequence[SegmentFact], prefix: str) -> int:
+    """How many of the members are named like lines of an income statement."""
+    return sum(bool(_INCOME_LINE.search(f.member_code.removeprefix(prefix))) for f in facts)
+
+
 def _no_split(members: Sequence[tuple[str, float]]) -> bool:
     """Whether the members with a figure are not parts of a company: mostly lines of an income
     statement, fewer than two of them neither that nor a side of a bridge, a figure and what is
@@ -2777,8 +2763,6 @@ def read_note(
             return (f.axis, metric, f.period_type, f.period_ending)
 
         kept = [f for f in facts if key(f) not in placed]
-        if known and is_known(kept):
-            return []
         placed.update(key(f) for f in kept if f.partition_id)
         return kept
 

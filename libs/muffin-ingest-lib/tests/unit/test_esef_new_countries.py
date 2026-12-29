@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from muffin_ingest.facets import esef
+from muffin_ingest.facets import esef, segments
 from muffin_ingest.facets import segment_note as sn
 from tests.unit import esef_rules
 
@@ -95,8 +95,8 @@ def test_a_bank_s_segments_on_two_facing_pages_that_repeat_their_rows() -> None:
 
 
 def test_a_split_that_details_one_line_of_a_larger_one_is_not_the_company_s() -> None:
-    """Erste states its countries in central Europe in a table of their own, whose total is one line
-    of the table above it. A year is `1-12 24`."""
+    """Erste sets its business in Austria, central Europe and elsewhere; a year is `1-12 24`. Its
+    countries in central Europe are a table of their own, whose total is one line of that one."""
     splits = _read("erste_2025-12-31")
     assert splits == {
         ("segments", "2025", "total_income"): {
@@ -106,6 +106,9 @@ def test_a_split_that_details_one_line_of_a_larger_one_is_not_the_company_s() ->
             "Österreich": 5_427.0, "Zentral- und Osteuropa": 5_631.0, "Sonstige": 121.0,
         },
     }  # fmt: skip
+    # The countries stay in the note's tables, kept as printed.
+    read = esef.read_report(_body("erste_2025-12-31"), VOCABULARY)
+    assert any("Tschechien" in cell for t in read.note.printed for row in t.rows for cell in row)
 
 
 def test_divisions_and_countries_in_german() -> None:
@@ -127,6 +130,15 @@ def test_letter_spaced_greek_is_read_by_its_words() -> None:
     assert splits[("geography", "2025", "revenue")] == {
         "Ελλάδα": 8_084.3, "Ρουμανία": 2_367.1, "Λοιπές χώρες": 90.4,
     }  # fmt: skip
+
+
+def test_a_label_with_a_space_inside_a_word_keeps_its_role() -> None:
+    """Kerry's `T otal` and SEB's `Elimi neringar`, by patterns that name the whole label. A name
+    that only holds such a word inside is still a name."""
+    labels = {"T otal": "total", "Elimi neringar": "adjustment", "Metal Totalling": None}
+    for label, role in labels.items():
+        assert sn._role(label, VOCABULARY.note) == role, label
+    assert sn._role("T otal", replace(VOCABULARY.note, split_words=False)) is None
 
 
 def test_an_income_statement_by_line_is_no_split_of_the_business_in_greek() -> None:
@@ -164,8 +176,8 @@ def test_a_net_finance_cost_does_not_make_a_telecoms_company_a_bank() -> None:
     assert not any(metric == "total_income" for _, _, metric in splits)
 
 
-def test_a_table_that_ends_in_the_group_has_no_second_half() -> None:
-    """Banco Comercial Português ends each year's table in `Consolidated`; the next is a year's."""
+def test_the_next_year_s_table_is_no_second_half() -> None:
+    """Banco Comercial Português sets one table a year, the same columns in each."""
     splits = _read("bcp_2025-12-31")
     assert splits[("geography", "2025", "total_income")] == {
         "Portugal": 2_035.1, "Poland": 1_507.2, "Mozambique": 268.0, "Others": 4.8,
@@ -307,6 +319,14 @@ def test_a_kind_the_segment_note_states_is_not_taken_from_the_revenue_note(place
     assert splits == {(placed, "2025", "revenue"): {names[0]: 100, names[1]: 50}}
 
 
+def test_the_same_figures_under_other_names_are_not_a_second_split() -> None:
+    sold = "<p>Revenue (EUR million)</p>" + _table(
+        ("", "2025"), ("Beans", "100"), ("Appliances", "50"), ("Total", "150")
+    )
+    splits = _splits(esef.read_report(_report({2025: 150}, SEGMENTS, sold), VOCABULARY))
+    assert list(splits) == [("segments", "2025", "revenue")]
+
+
 def test_the_segments_own_names_with_other_figures_are_not_a_split_by_product() -> None:
     """BAE Systems' sectors, before the sales between them in one note and after in the other."""
     note = "<p>Operating segments (EUR million)</p>" + _table(
@@ -324,13 +344,13 @@ def test_the_segments_own_names_with_other_figures_are_not_a_split_by_product() 
 @pytest.mark.parametrize(
     ("rows", "expected"),
     [
-        # RaySearch heads its regions in a row of the table, under a note about its products.
+        # Dynavox heads its regions in a row of the table, under a note about its products.
         ((("Europa", "90"), ("Nordamerika", "50"), ("Övriga", "10")), "geography"),
         ((("Euros", "90"), ("Dólar USA", "50"), ("Otras monedas", "10")), None),
         ((("Tjänster överförda till kund över tid, jämnt", "90"),
           ("Tjänster överförda till kund över tid, i takt", "50"),
           ("Tjänster överförda till kund vid en given tidpunkt", "10")), None),
-        # Two products, each at its own time, are products (Mycronic).
+        # Two products, each at its own time, are products (Elekta).
         ((("Utrustning vid viss tidpunkt", "90"), ("Mjukvara vid viss tidpunkt", "50"),
           ("Över tid", "10")), "products"),
         ((("Varor", "90"), ("Tjänster", "50"), ("Royalty", "10")), "products"),
@@ -343,7 +363,23 @@ def test_what_a_revenue_note_s_lines_are_decides_the_kind_of_split(
     read = esef.read_report(_report({2025: 150}, "", sold), VOCABULARY)
     assert [axis for axis, _, _ in _splits(read)] == ([expected] if expected else [])
     # Placed or not, every figure is kept.
-    assert {round(f.value / M) for f in read.note.facts} == {90, 50, 10}
+    assert {round(f.value / M) for f in read.note.facts} == {int(value) for _, value in rows}
+
+
+def test_places_among_products_are_products_where_the_heading_says_so() -> None:
+    """Sopra Steria's divisions are three places and two businesses; Dynavox's list, two places
+    and `Övriga`, is by region whatever stands over it."""
+
+    def axes(*rows: tuple[str, str]) -> list[str]:
+        sold = "<p>Revenue by product line (EUR million)</p>" + _table(
+            ("", "2025"), *rows, ("Total chiffre d\u2019affaires", "150")
+        )
+        read = esef.read_report(_report({2025: 150}, "", sold), VOCABULARY)
+        return [axis for axis, _, _ in _splits(read)]
+
+    assert axes(("France", "60"), ("Royaume-Uni", "30"), ("Autre Europe", "20"),
+                ("Banking Software", "25"), ("Autres Solutions", "15")) == ["products"]  # fmt: skip
+    assert axes(("Europa", "90"), ("Nordamerika", "50"), ("Övriga", "10")) == ["geography"]
 
 
 def test_a_table_repeating_the_segments_gives_its_other_way_and_the_year_they_lack() -> None:
@@ -369,6 +405,59 @@ def test_a_table_repeating_the_segments_gives_its_other_way_and_the_year_they_la
         ("products", "2025", "revenue"): {"Sale of equipment": 80, "Services": 70},
         ("products", "2024", "revenue"): {"Sale of equipment": 60, "Services": 60},
     }
+
+
+def test_an_older_year_s_names_do_not_hide_the_newer_list() -> None:
+    """Swedbank's segment note gives its business areas for 2025 and, from another table, its
+    product areas for 2024: the revenue note's product areas for 2025 are still another split."""
+    note = (
+        SEGMENTS
+        + "<p>Operating segments (EUR million)</p>"
+        + _table(("", "2024"), ("Lending", "80"), ("Cards", "40"), ("Total", "120"))
+    )
+    sold = "<p>Revenue (EUR million)</p>" + _table(
+        ("", "2025"), ("Lending", "95"), ("Cards", "55"), ("Total", "150")
+    )
+    splits = _splits(esef.read_report(_report({2025: 150, 2024: 120}, note, sold), VOCABULARY))
+    assert splits == {
+        ("segments", "2025", "revenue"): {"Coffee": 100, "Machines": 50},
+        ("segments", "2024", "revenue"): {"Lending": 80, "Cards": 40},
+        ("products", "2025", "revenue"): {"Lending": 95, "Cards": 55},
+    }
+
+
+def test_a_bank_s_income_statement_is_no_split_of_its_income() -> None:
+    lines = [("Räntenetto", 90.0), ("Provisionsnetto", 40.0), ("Övriga intäkter", 20.0)]
+    for metric, placed in (("total_income", 0), ("revenue", 1)):
+        facts = [
+            segments.SegmentFact(
+                axis="esef:products", member_code=f"esef:{name}", metric_code=metric,
+                period_type="annual", period_start="2025-01-01", period_ending="2025-12-31",
+                value=value * M, partition_id=1, currency="SEK", parent_axis=None,
+                parent_member=None, reconciled_to=150 * M,
+            )
+            for name, value in lines
+        ]  # fmt: skip
+        read = esef._by_kind(facts, VOCABULARY.note, dict(VOCABULARY.axes))
+        assert [f.partition_id for f in read] == [placed] * 3
+
+
+def test_a_second_list_does_not_decide_what_the_first_is() -> None:
+    """Borregaard sets its regions over its product groups; each list comes to its revenue."""
+    lists = [("Europe", 1), ("North America", 1), ("Lignin", 2), ("Cellulose", 2), ("Ethanol", 2),
+             ("Vanillin", 2)]  # fmt: skip
+    facts = [
+        segments.SegmentFact(
+            axis="esef:products", member_code=f"esef:{name}", metric_code="revenue",
+            period_type="annual", period_start="2025-01-01", period_ending="2025-12-31",
+            value=M, partition_id=partition, currency="EUR", parent_axis=None,
+            parent_member=None, reconciled_to=M,
+        )
+        for name, partition in lists
+    ]  # fmt: skip
+    read = esef._by_kind(facts, VOCABULARY.note, dict(VOCABULARY.axes))
+    assert {f.axis for f in read if f.partition_id == 1} == {VOCABULARY.axes["geography"]}
+    assert {f.axis for f in read if f.partition_id == 2} == {"esef:products"}
 
 
 def test_a_unit_in_words_over_the_labels_is_no_member() -> None:
@@ -415,15 +504,16 @@ def test_a_caption_over_the_labels_is_no_line_of_the_first_column_s_name() -> No
 
 def test_prose_beside_a_table_is_no_line_of_a_column_s_name() -> None:
     """Borregaard's page of two columns reads as one table, its text over the figures' columns."""
-    note = (
-        "<p>Operating segments (EUR million)</p><table>"
-        "<tr><td></td><td colspan='2'>customers. See Note 22 for the terms</td><td></td>"
-        "<td></td></tr>"
-        "<tr><td>2025</td><td colspan='2'>Coffee</td><td>Machines</td><td>Total</td></tr>"
-        "<tr><td>Revenue</td><td></td><td>100</td><td>50</td><td>150</td></tr></table>"
+    (table,) = sn.tables(
+        "<table><tr><td></td><td colspan='2'>customers. See Note 22 for terms</td>"
+        "<td>2025</td></tr>"
+        "<tr><td></td><td colspan='2'>Speciality</td><td>Total</td></tr>"
+        "<tr><td></td><td colspan='2'>cellulose</td><td>group</td></tr>"
+        "<tr><td>Norway</td><td></td><td>100</td><td>150</td></tr></table>",
+        inline=True,
     )
-    splits = _splits(esef.read_report(_report({2025: 150}, note), VOCABULARY))
-    assert splits[("segments", "2025", "revenue")] == {"Coffee": 100, "Machines": 50}
+    names = sn._column_names(table.rows, 3, True, table.copies)
+    assert [parts[-1] for parts in names[2:]] == ["Speciality cellulose", "Total group"]
 
 
 def test_the_dots_that_lead_to_a_figure_are_no_part_of_the_name() -> None:
