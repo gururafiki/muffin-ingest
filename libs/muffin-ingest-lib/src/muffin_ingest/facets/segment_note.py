@@ -1532,32 +1532,44 @@ def _name_lines(
     rows: Sequence[Sequence[str]], copies: Sequence[Sequence[bool]], head: int, r: int, c: int
 ) -> bool:
     """Whether a header cell set over several columns is one line of a name rather than a group:
-    one name alone stands below it in each row, or the nearest row naming anything there is a cell
-    over the same columns. Icelandair sets `Route` over `network`, each three wide; Eimskip's
-    `Logistics &` is wider than the `Agency` below it. A line of prose set beside the table
-    (Borregaard's page of two columns) is longer than a name's."""
+    the nearest cell above or below it stands over it alone, and it over that cell alone.
+    Icelandair sets `Route` over `network`, each three columns wide; Eimskip's `Logistics &` is
+    wider than the `Agency` below it. A line of prose set beside the table (Borregaard's page of
+    two columns) is longer than a name's."""
     if len(rows[r][c].split()) > _NAME_LINE_WORDS:
         return False
+
+    def over(row: int, span: tuple[int, int]) -> set[tuple[int, int]]:
+        # A cell that starts over the labels names the table: Pharming's `Amounts in US$ '000`
+        # reaches over its first product.
+        cells = {_span(copies, row, k) for k in range(span[0], span[1] + 1)
+                 if rows[row][k] and not _caption(rows[row][k])}  # fmt: skip
+        return {cell for cell in cells if cell[0]}
+
+    def alone(upper: int, lower: int, at: int) -> bool:
+        wide, narrow = _span(copies, upper, at), over(lower, _span(copies, upper, at))
+        if len(narrow) != 1 or over(upper, next(iter(narrow))) != {wide}:
+            return False
+        # SET AGAIN OVER ANOTHER NAME, it is their group: Orange's `Activités poursuivies` stands
+        # over each of two segments. The LAST line may repeat (`operation`, under two names).
+        return not any(
+            rows[upper][k] == rows[upper][at] and not wide[0] <= k <= wide[1]
+            for k in range(len(rows[upper]))
+        )
+
     span = _span(copies, r, c)
-
-    def named(row: int) -> list[int]:
-        return [k for k in range(span[0], span[1] + 1)
-                if rows[row][k] and not _caption(rows[row][k])]  # fmt: skip
-
-    below = [{_span(copies, row, k) for k in named(row)} for row in range(r + 1, head)]
-    # SET AGAIN OVER ANOTHER NAME, it is their group: Orange's `Activités poursuivies` stands over
-    # each of its last two segments. The LAST line may repeat (`operation`, under two names).
-    if any(below) and any(
-        rows[r][k] == rows[r][c] and not span[0] <= k <= span[1] for k in range(len(rows[r]))
-    ):
+    if not span[0]:
         return False
-    if any(below) and all(len(cells) <= 1 for cells in below):
-        return True
     for step in (1, -1):
         near = r + step
-        while 0 <= near < head and not named(near):
+        # A row repeated by a rowspan is the same line, not the next.
+        while 0 <= near < head and (not over(near, span) or rows[near][c] == rows[r][c]):
             near += step
-        if 0 <= near < head and _span(copies, near, named(near)[0]) == span:
+        if not 0 <= near < head:
+            continue
+        if step == 1 and alone(r, near, c):
+            return True
+        if step == -1 and any(alone(near, r, k) for k in {s[0] for s in over(near, span)}):
             return True
     return False
 
@@ -2789,7 +2801,7 @@ def read_note(
             return []
         if table_kind == "product":
             kind = "product"
-        elif _places([f for f in alt if f.partition_id], axis_prefix, vocabulary):
+        elif count_places([f for f in alt if f.partition_id], axis_prefix, vocabulary):
             # One known place is enough, as for a geography table: the vocabulary names few of
             # Europe's countries in their own languages (`Tyskland`, `Kroatien`).
             kind = "geography"
@@ -3238,8 +3250,8 @@ def _read_table(
         # takes the kind of the table before it, so a business table after a region table was
         # read as geography: Nissan's 自動車事業 and 販売金融事業, Dainichiseika's product groups
         # and Nagase's segments were served as regions.
-        places = [p for p in pairs if p[0] and mostly_places(p[0], prefix, vocabulary)]
-        no_place = not any(_places(core, prefix, vocabulary) for core, _ in pairs)
+        places = [p for p in pairs if p[0] and _mostly_places(p[0], prefix, vocabulary)]
+        no_place = not any(count_places(core, prefix, vocabulary) for core, _ in pairs)
         if not places and any(core for core, _ in pairs) and no_place:
             return [], True
         if not places and vocabulary.spaced:
@@ -3248,7 +3260,7 @@ def _read_table(
             # fleets across; three of the five are no name the vocabulary knows, so neither reading
             # was mostly places, and the fleets, naming more members with a figure, were filed as
             # geography (the gate, 2026-12-20).
-            places = [p for p in pairs if p[0] and _places(p[0], prefix, vocabulary)]
+            places = [p for p in pairs if p[0] and count_places(p[0], prefix, vocabulary)]
         pairs = places or pairs
 
     # The reading naming the most members; the first of equals, as columns are read first.
@@ -3291,16 +3303,16 @@ def _labelled_split(
     return bool(placed & named)
 
 
-def _places(facts: Sequence[SegmentFact], prefix: str, vocabulary: NoteVocabulary) -> int:
+def count_places(facts: Sequence[SegmentFact], prefix: str, vocabulary: NoteVocabulary) -> int:
     """How many of the members are names the vocabulary knows as places."""
     names = {f.member_code.removeprefix(prefix) for f in facts}
     return sum(_kind_of_member(n, vocabulary) == "geography" for n in names)
 
 
-def mostly_places(facts: Sequence[SegmentFact], prefix: str, vocabulary: NoteVocabulary) -> bool:
+def _mostly_places(facts: Sequence[SegmentFact], prefix: str, vocabulary: NoteVocabulary) -> bool:
     """More than half the members are names the vocabulary knows as places."""
     names = {f.member_code.removeprefix(prefix) for f in facts}
-    return 2 * _places(facts, prefix, vocabulary) > len(names)
+    return 2 * count_places(facts, prefix, vocabulary) > len(names)
 
 
 #: A footnote marker glued to a European name: `EMEA1`, `Asien3`, `Europai`, `Nordamerikaii`. No

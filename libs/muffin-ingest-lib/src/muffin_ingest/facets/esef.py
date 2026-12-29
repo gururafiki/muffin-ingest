@@ -313,7 +313,7 @@ def _by_kind(
 ) -> list[segments.SegmentFact]:
     """The revenue note's splits under what their members are.
 
-    A list that is mostly places is by region, whatever stands over it: RaySearch heads
+    A list of places, two in three or more, is by region, whatever stands over it: RaySearch heads
     `Europa, Nordamerika, Övriga` in a row of the table, and it read as three products. A list of
     currencies (Mapfre) or of the times a sale counts at (`Tjänster överförda över tid`, twice, and
     `vid en given tidpunkt`) is no split of what is sold: its figures stay, unplaced.
@@ -331,7 +331,7 @@ def _by_kind(
         members = [re.sub(r"\s", "", f.member_code.removeprefix(PREFIX)) for f in lines]
         if key[0] == geography:
             continue
-        if sn.mostly_places(lines, PREFIX, names):
+        if 3 * sn.count_places(lines, PREFIX, names) >= 2 * len(set(members)):
             # Its own split by region stands where the note states one.
             (none if (geography, *key[1:]) in splits else regions).add(key)
         elif 2 * sum(bool(_CURRENCY.match(m)) for m in members) >= len(members):
