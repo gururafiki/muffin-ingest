@@ -95,7 +95,7 @@ def test_countries_in_another_language_are_places() -> None:
     }
 
 
-def test_the_revenue_note_is_not_read_beside_a_segment_note_that_states_a_split() -> None:
+def test_the_revenue_note_adds_what_a_segment_note_with_a_split_leaves_out() -> None:
     segments = _table(
         [
             ["EUR 1,000", "Gas", "Homecare", "Total"],
@@ -103,7 +103,10 @@ def test_the_revenue_note_is_not_read_beside_a_segment_note_that_states_a_split(
         ],
         "Operating segments",
     )
-    assert _read(BRANDS, segments) == {"esef:segments": {"Gas": 2_000_000, "Homecare": 1_132_128}}
+    assert _read(BRANDS, segments) == {
+        "esef:segments": {"Gas": 2_000_000, "Homecare": 1_132_128},
+        "esef:products": {"Moncler": 2_720_934, "Stone Island": 411_194},
+    }
 
 
 def test_a_total_the_report_does_not_tag_is_no_revenue() -> None:

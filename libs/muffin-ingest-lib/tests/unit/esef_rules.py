@@ -1,3 +1,4 @@
+# ruff: noqa: RUF001
 """ESEF's `market.segment_note_rule` rows as muffin-deployment seeds them (Phase 6c step 7).
 
 KEEP IN STEP WITH THE MIGRATION that seeds them (muffin-deployment,
@@ -7,12 +8,12 @@ tried first, and a label takes the first pattern it matches. Labels are matched 
 with their single spaces kept (`spaced`).
 
 THE LANGUAGES ARE THE REPORTS'. An ESEF note is in its filer's language: French, Spanish,
-Swedish, Italian, Danish, Dutch, English. Every pattern here was added for a table read in the gate
-over the nine captured reports (2026-11-28), never from a dictionary.
+Swedish, Italian, Danish, Dutch, English, German, Portuguese, Greek, Hungarian. The first patterns
+came from tables read in the gate over the nine captured reports (2026-11-28).
 """
 
 from muffin_ingest.facets import esef
-from tests.unit.esef_countries import COUNTRY_NAMES
+from tests.unit.esef_countries import COUNTRY_NAMES, PLACES_DE_EL_HU
 
 
 def _any(flags: str, *alternatives: str) -> str:
@@ -565,6 +566,219 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
         "|paesi|mercato nazionale|verden|wereld|europa)(?!\\w)",  # Postgres has no \\b
         "geography",
         90,
+    ),
+    # ── Austria, Greece, Portugal, Hungary, Luxembourg, Ireland (2026-12-29) ──────────────────────
+    # From the wordings of some fifty reports of those countries, fetched that day.
+    # German
+    (
+        "label",
+        "(?i)^davon\\b",
+        "subset",
+        124,
+    ),
+    (
+        "label",
+        "(?i)^(innenums[aä]tz|innenerlös|ums[aä]tz(e|erlöse)? mit anderen segmenten|"
+        "konzerninterne ums)",
+        "skip",
+        119,
+    ),
+    (
+        "label",
+        "(?i)^(summe|gesamt) (der )?(berichts|geschäfts)?segmente|^zwischensumme\\b",
+        "subtotal",
+        114,
+    ),
+    (
+        "label",
+        "(?i)^((.+ )?gesamt|summe|konzern|summe konzern|gesamtkonzern|\\S+ konzern|gruppe)$",
+        "total",
+        109,
+    ),
+    (
+        "label",
+        "(?i)^(über-?leitung|konsoli-?dierung|eliminierung)",
+        "adjustment",
+        103,
+    ),
+    (
+        "label",
+        "(?i)^(umsatz|umsätze|umsatzerlöse|außenums[aä]tz(e|erlöse)?|segmentumsätze|"
+        "gesamtumsatz|(umsätze|umsatzerlöse) mit (dritten|externen kund\\S*)|(externe|"
+        "summe der) umsatzerlöse)( \\d(, ?\\d)*)?$",
+        "revenue",
+        99,
+    ),
+    (
+        "label",
+        "(?i)^(betriebserträge|operative erträge)( \\d(, ?\\d)*)?$",
+        "total_income",
+        96,
+    ),
+    (
+        "label",
+        "(?i)^(betriebsergebnis|operatives ergebnis|"
+        "ergebnis der betrieblichen (geschäfts)?tätigkeit)( \\d(, ?\\d)*)?$",
+        "operating_income",
+        89,
+    ),
+    (
+        "heading",
+        "(?i)überleitungsrechnung|(wichtige|wesentliche|große) kunden|großkunden",
+        "skip",
+        59,
+    ),
+    # Portuguese
+    (
+        "label",
+        "(?i)^(vendas|receitas|réditos?|rendimentos) (inter|intra)-?\\s?(segment|grupo)|"
+        "^inter-segmentos$",
+        "skip",
+        118,
+    ),
+    (
+        "label",
+        "(?i)^(vendas|vendas e (prestaç(ão|ões) de )?serviços( prestados)?|"
+        "volume de negócios|clientes externos|réditos?|receitas)$",
+        "revenue",
+        98,
+    ),
+    (
+        "label",
+        "(?i)^produto bancário$",
+        "total_income",
+        95,
+    ),
+    (
+        "label",
+        "(?i)^resultados? operaciona(l|is)$",
+        "operating_income",
+        88,
+    ),
+    (
+        "label",
+        "(?i)^(grupo|consolidado)$",
+        "total",
+        108,
+    ),
+    # English, Galp's
+    (
+        "label",
+        "(?i)^sales and services rendered$",
+        "revenue",
+        95,
+    ),
+    # Greek
+    (
+        "heading",
+        "(?i)τομ(ε(ίς|ακή|ων)|έ(ας|α|ων|ις))|δραστηριότητ",
+        "business",
+        29,
+    ),
+    (
+        "heading",
+        "(?i)γεωγραφικ",
+        "geography",
+        39,
+    ),
+    (
+        "label",
+        "(?i)^(διατομεακ|ενδοομιλικ|(πωλήσεις|έσοδα) (μεταξύ|από άλλους) τομέ?)",
+        "skip",
+        117,
+    ),
+    (
+        "label",
+        "(?i)^([οό]μιλος( σ[υύ]νολο)?|σ[υύ]νολο( ομίλου)?|ενοποιημέν[αο])$",
+        "total",
+        107,
+    ),
+    (
+        "label",
+        "(?i)^(απαλοιφ[έε]ς|προσαρμογ[έε]ς|εγγραφ[έε]ς ενοποίησης)",
+        "adjustment",
+        102,
+    ),
+    (
+        "label",
+        "(?i)^((συνολικ[έε]ς |σ[υύ]νολο )?πωλ[ήη]σε(ις|ων)|κύκλος εργασιών|(πωλήσεις σε|"
+        "έσοδα από) τρίτους|έσοδα από πελάτες)$",
+        "revenue",
+        97,
+    ),
+    (
+        "label",
+        "(?i)^((συνολικά )?καθαρά (λειτουργικά )?έσοδα|συνολικά έσοδα|σύνολο (καθαρών )?εσόδων)$",
+        "total_income",
+        94,
+    ),
+    # Hungarian
+    (
+        "heading",
+        "(?i)szegmens|üzletág",
+        "business",
+        28,
+    ),
+    (
+        "heading",
+        "(?i)földrajzi|országonként",
+        "geography",
+        38,
+    ),
+    (
+        "label",
+        "(?i)^(értékesítés szegmensek|szegmensek közötti (értékesítés|árbevétel)|"
+        "csoporton belüli|belső árbevétel)",
+        "skip",
+        116,
+    ),
+    (
+        "label",
+        "(?i)^(összesen|(csoport )?(mind)?összesen|csoport|konszolidált)$",
+        "total",
+        106,
+    ),
+    (
+        "label",
+        "(?i)^(kiszűrések|szegmensek közötti (átadás|kiszűrés)|konszolidációs)",
+        "adjustment",
+        101,
+    ),
+    (
+        "label",
+        "(?i)^(összes árbevétel|(nettó |külső )?árbevétel|"
+        "értékesítés nettó árbevétele( összesen)?|értékesítés csoporton kívüli\\b.*)$",
+        "revenue",
+        96,
+    ),
+    (
+        "label",
+        "(?i)^((üzleti|üzemi) tevékenység (nyeresége|eredménye)\\b.*|működési eredmény|"
+        "üzemi eredmény)$",
+        "operating_income",
+        87,
+    ),
+    *(("revenue_member", names, "geography", 89 - i) for i, names in enumerate(PLACES_DE_EL_HU)),
+    # Regions as the reports print them, in every language: AAK's `Nord- och Sydamerika`.
+    (
+        "revenue_member",
+        "(?i)^((the|les|(all )?other( individually immaterial)?|rest of( the)?|övriga|øvrige|"
+        "andra|autres?|reste de l.|resto( de| del)?|otros|altri|muut?|north(ern)?( and)?|"
+        "south(ern)?( and)?|east(ern)?( and)?|west(ern)?( and)?|central( and| &)?|"
+        "continental|mainland|kontinental) ?)*(europe(an( union)? countries)?|european union|"
+        "eu( countries)?|americas?|australasia|africa|pacific region|"
+        "nord-? ?(och syd)?amerika|sydamerika|syd- & centralamerika|latinamerika|"
+        "central- och sydamerika|nord- och sydamerika|sør-amerika|nord-amerika|oceanien|"
+        "skandinavien|scandinavia|baltikum|the baltics|baltic states|länder( inom eu|"
+        " utanför eu| inom europa| utanför europa)?|marknader|europeiska länder|"
+        "(?<=øvrige )land|sudam[ée]rica|norteam[ée]rica|ibero-?am[ée]rica|europe|"
+        "uni[óo]n europea|pa[íi]ses( ocde)?|áfrica|asie|oriente medio|medio oriente|americhe|"
+        "europa u\\.?e\\.?|union européenne|amériques?|afrique|pays nordiques|méditerranée|"
+        "étranger|moyen-? ?orient( et afrique)?|république tchèque|czech republic|"
+        "republic of ireland|united states( of america)?|southeast asia|"
+        "middle east( and africa| & africa)?|eu maat|eurooppa|amerikat) ?[*†]?$",
+        "geography",
+        86,
     ),
 )
 AXES = (

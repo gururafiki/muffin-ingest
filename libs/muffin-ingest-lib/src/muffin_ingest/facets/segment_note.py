@@ -82,6 +82,9 @@ class NoteVocabulary:
     #: income, over the line's label (`_concept_decides`). Europe only: its labels are ambiguous
     #: across industries, and a Japanese label (業務粗利益) is not.
     concept_decides: bool = False
+    #: Whether a PDF converter may have split words (`T otal`), so a label is also matched whole
+    #: with its spaces taken out (`_role`). Europe only.
+    split_words: bool = False
     #: A split must add up to its total within the table's own rounding, not within half a percent:
     #: Brazil's notes print to the unit, and Banco do Brasil's six lines less one were 0.05% short.
     exact: bool = False
@@ -397,6 +400,12 @@ _UNIT_TEXT = re.compile(r"\(?\s*単位\s*[:：]\s*[^)）]*[)）]?")
 #: A cross-reference in a European label: `México (Nota 18)`, `(Notas 2.c y 18)`, `(note 5)`,
 #: and an asterisk footnote: `Activos no corrientes (*)`.
 _REFERENCE = re.compile(r"\s*\((?:notas?|notes?|not|anm\.?|nota\s)\b[^)]*\)|\s*\(\*+\)", re.I)
+#: The unit a table states over its last column: Galp's `Unit: €m Consolidation adjustments`.
+_UNIT_BEFORE = re.compile(r"(?i)^(?:units?|unidades?):\s*\S+\s+(?=\S)")
+
+
+#: The dots that lead the eye from a label to its figures: Eimskip's `Iceland ..........`.
+_LEADERS = re.compile(r"(\s*[.\u2026]){3,}$")
 
 
 def clean(text: str) -> str:
@@ -415,13 +424,16 @@ def member_name(label: str, spaced: bool = False) -> str:
         bare = re.sub(
             f"(?<=[^{_PRIVATE_USE}])[{_PRIVATE_USE}]{{1,2}}$", "", _REFERENCE.sub("", bare)
         )
+        bare = _LEADERS.sub("", _UNIT_BEFORE.sub("", bare.strip()))
         return re.sub(r"\s+", " ", bare).strip(" ・:：")
     return re.sub(r"\s+", "", bare).strip("・:：")
 
 
 #: A European name that opens with a total word names a total: `Summa koncernen`, `Total
 #: underlying`. Never a member (`TotalEnergies` has no boundary).
-_TOTAL_WORD = re.compile(r"(?i)^(total|totalt|totale|totaal|totaux|totales|summa|sum)\b")
+_TOTAL_WORD = re.compile(
+    r"(?i)^(total|totalt|totale|totaal|totaux|totales|summa|sum|summe|gesamt|σ[υύ]νολο|összesen)\b"  # noqa: RUF001
+)
 #: A unit set in a header cell: `£000`, `£m`, `€ million`, `US$000`, `MSEK`, `DKKm`, `%`.
 _CURRENCY = r"(?:£|\$|€|us\$|sek|nok|dkk|eur|gbp|usd|chf|pln|isk|czk|huf)"
 _SCALE_WORD = r"(?:'?000|\u2019000|m|bn|mn|k|t|million|millions|milliers|thousands?|mio\.?|milj\.?)"
@@ -847,6 +859,16 @@ def _role(label: str, vocabulary: NoteVocabulary) -> str | None:
     for entry in vocabulary.labels:
         if re.search(entry.pattern, normal):
             return entry.role
+    if vocabulary.split_words and " " in normal:
+        # A PDF CONVERTER SPLITS INSIDE WORDS AT RANDOM: Kerry's `External re venue`, `T otal` and
+        # `Operating pr ofit`. Told apart from a real space only by the whole label being one the
+        # vocabulary names once every space is taken out of both, so only a pattern that covers a
+        # whole label counts: `interna ` opens `Internal sales` and would open `International`.
+        unspaced = normal.replace(" ", "")
+        for entry in vocabulary.labels:
+            whole = entry.pattern.startswith("(?i)^(") and entry.pattern.endswith(")$")
+            if whole and re.search(entry.pattern.replace(" ", ""), unspaced):
+                return entry.role
     return None
 
 
@@ -1132,8 +1154,10 @@ def _page_joined(found: list[Table]) -> list[Table]:
 
 def _data_rows(table: Table) -> tuple[int, list[tuple[list[str], bool]]]:
     """The header's height, and the rows under it that hold anything, each with whether it holds a
-    figure."""
+    figure. A row of years belongs to the header: Raiffeisen Bank sets `2025` beside its names."""
     height = _header_height(table.rows)
+    while height < len(table.rows) and _is_year_row(table.rows[height]):
+        height += 1 + _header_height(table.rows[height + 1 :])
     rows = [row for row in table.rows[height:] if any(cell.strip() for cell in row)]
     return height, [(row, any(number(cell) is not None for cell in row)) for row in rows]
 
@@ -1145,23 +1169,47 @@ def _texts(row: Sequence[str]) -> list[str]:
 
 def _ends_total(name: str) -> bool:
     """A column's name, spaces taken out, that is a total or ends in one (`HeadofficeTotal`)."""
-    return bool(re.search(r"(?i)(^(sub)?(total\w*|totaal|summa)$|total(e|t)?$)", name))
+    return bool(
+        re.search(r"(?i)(^(sub)?(total\w*|totaal|summa|summe|gesamt)$|total(e|t)?$)", name)
+        or re.search(r"(?i)(σ[υύ]νολο|összesen)$", name)  # noqa: RUF001
+    )
+
+
+#: A last column holding the whole company, spaces taken out: a table that has one is complete.
+_WHOLE = re.compile(
+    r"(?i)^(consolidated|consolidad[oa]|consolid[ée]|consolidato|group|groupe|grupo|gruppo|gruppe"
+    r"|konzern|koncern(en)?|konsern|konserni|[οό]μιλος)$"
+)
+
+
+def _same_names(
+    one: Sequence[tuple[list[str], bool]], two: Sequence[tuple[list[str], bool]]
+) -> bool:
+    """Whether two bodies name the same rows, one in ten allowed to differ: Raiffeisen Bank words
+    one of its rows another way on the facing page. A row is named by its first cell: its ratios
+    (`17,8%`) are text too, and differ."""
+    if len(one) != len(two):
+        return False
+    differ = sum(re.sub(r"\s", "", a[0] + b[0]) != 2 * re.sub(r"\s", "", a[0])
+                 for (a, _), (b, _) in zip(one, two, strict=True))  # fmt: skip
+    return 10 * differ <= len(one) and any(a[0].strip() for a, _ in one)
 
 
 def _spread(first: Table, second: Table) -> Table | None:
     """A TABLE SET ACROSS TWO FACING PAGES (Europe), as one; None where the second is a table of its
     own. Orange prints France, Europe, Africa and Business on the left page, and Totem, its
     international carriers, the eliminations and the total on the right, whose rows have no names.
-    Neither half adds up. The second continues the first where, row for row with figures:
-      - it names no row, and has exactly as many; or
-      - it repeats every name (Mapfre) under columns the first has none of, and holds the total.
+    Neither half adds up. The second continues the first where:
+      - it names no row, and has exactly as many with figures; or
+      - it repeats the names row for row (Mapfre) under columns the first has none of, and holds
+        the total.
     """
     one = in_convention(first, convention_of(first))
     two = in_convention(second, convention_of(second))
     h1, d1 = _data_rows(one)
     h2, d2 = _data_rows(two)
     figures1, figures2 = [r for r, f in d1 if f], [r for r, f in d2 if f]
-    if len(figures1) < 3 or len(figures1) != len(figures2) or not h1 or not h2:
+    if len(figures1) < 2 or not figures2 or not h1 or not h2:
         return None
     if 2 * sum(bool(_texts(row)) for row in figures1) < len(figures1):
         return None
@@ -1169,14 +1217,29 @@ def _spread(first: Table, second: Table) -> Table | None:
     heads2 = {c for row in two.rows[:h2] for c in _texts(row) if _column_year(c) is None}
     # THE NEXT TABLE MAY BE LAST YEAR'S, its names left out (Chemring): it repeats the first's
     # columns, and the first has its own total. Orange's halves share a group header.
-    if 2 * len(heads1 & heads2) > min(len(heads1), len(heads2)) or any(map(_ends_total, heads1)):
-        return None
-    if not any(_texts(row) for row in figures2):
-        cut = 0
-    elif [_texts(row) for row, _ in d1] == [_texts(row) for row, _ in d2] and any(
-        map(_ends_total, heads2)
+    if 2 * len(heads1 & heads2) > min(len(heads1), len(heads2)) or any(
+        _ends_total(name) or _WHOLE.match(name) for name in heads1
     ):
+        return None
+    #: The second half's row beside each of the first's; None beside a row with no figure.
+    beside: list[list[str] | None]
+    if 3 <= len(figures1) == len(figures2) and not any(_texts(row) for row in figures2):
+        cut = 0
+        right = iter(figures2)
+        beside = [next(right) if holds else None for _, holds in d1]
+    elif _same_names(d1, d2) and any(map(_ends_total, heads2)):
+        beside = [row for row, _ in d2]
         cut = min(next(i for i, c in enumerate(row) if number(c) is not None) for row in figures2)
+        # A COLUMN OF THE FIRST AGAIN IN THE SECOND: one table details a column of the other.
+        # Imerys sets `PM Americas`, `PM EMEA` and their sum `PM`, and then `PM` beside `RAC`.
+        # The labels' own heading is no column: Mapfre's `CONCEPTO` is three cells wide.
+        labels = {c for row in one.rows[:h1] for c in _texts(row[:1])}
+        columns = [
+            {c for row in head for c in _texts(row[1:]) if _column_year(c) is None} - labels
+            for head in (one.rows[:h1], two.rows[:h2])
+        ]
+        if columns[0] & columns[1]:
+            return None
     else:
         return None
     height = max(h1, h2)
@@ -1186,8 +1249,10 @@ def _spread(first: Table, second: Table) -> Table | None:
          *(two.rows[i - height + h2][cut:] if i >= height - h2 else [""] * w2)]
         for i in range(height)
     ]  # fmt: skip
-    right = iter(figures2)
-    data = [[*row, *(next(right)[cut:] if holds else [""] * w2)] for row, holds in d1]
+    data = [
+        [*row, *(other[cut:] if other is not None else [""] * w2)]
+        for (row, _), other in zip(d1, beside, strict=True)
+    ]
     copies = None
     if one.copies is not None and two.copies is not None:
         copies = [
@@ -1288,6 +1353,8 @@ _COLUMN_YEAR = re.compile(r"^((?:19|20)\d\d)(?:\s?[\d¹²³⁴⁵⁶⁷⁸⁹*]{
 
 #: A date heading one: Generali sets `31/12/2025 | 31/12/2024` under each segment.
 _COLUMN_DATE = re.compile(r"^\d{1,2}(?:[./]\d{1,2}[./]|\.?\s[^\W\d_]+\s)((?:19|20)\d\d)$")
+#: A year by its months: Erste Group's `1-12 24`, UNIQA's `1 \u2013 12/2025`.
+_COLUMN_MONTHS = re.compile(r"^1\s?[-\u2013]\s?12\s?[ /]\s?(?:20)?(\d\d)$")
 #: Lottomatica's `Dec '25 (a)`.
 _COLUMN_MONTH = re.compile(r"^[A-Z][a-z]{2} ?['\u2019](\d\d)(?: ?\([a-z]\))?$")
 
@@ -1297,7 +1364,7 @@ def _column_year(cell: str) -> str | None:
     m = _COLUMN_YEAR.match(cell) or _COLUMN_DATE.match(cell)
     if m is not None:
         return m.group(1)
-    month = _COLUMN_MONTH.match(cell)
+    month = _COLUMN_MONTH.match(cell) or _COLUMN_MONTHS.match(cell)
     return f"20{month.group(1)}" if month is not None else None
 
 
@@ -1447,6 +1514,54 @@ def _is_header_row(row: Sequence[str], spaced: bool) -> bool:
     return not _is_number_row(row) or (spaced and _is_year_row(row))
 
 
+def _span(copies: Sequence[Sequence[bool]], r: int, c: int) -> tuple[int, int]:
+    """The first and last column of the header cell at (r, c)."""
+    first = last = c
+    while copies[r][first]:
+        first -= 1
+    while last + 1 < len(copies[r]) and copies[r][last + 1]:
+        last += 1
+    return first, last
+
+
+#: The most words one line of a wrapped column name holds.
+_NAME_LINE_WORDS = 4
+
+
+def _name_lines(
+    rows: Sequence[Sequence[str]], copies: Sequence[Sequence[bool]], head: int, r: int, c: int
+) -> bool:
+    """Whether a header cell set over several columns is one line of a name rather than a group:
+    one name alone stands below it in each row, or the nearest row naming anything there is a cell
+    over the same columns. Icelandair sets `Route` over `network`, each three wide; Eimskip's
+    `Logistics &` is wider than the `Agency` below it. A line of prose set beside the table
+    (Borregaard's page of two columns) is longer than a name's."""
+    if len(rows[r][c].split()) > _NAME_LINE_WORDS:
+        return False
+    span = _span(copies, r, c)
+
+    def named(row: int) -> list[int]:
+        return [k for k in range(span[0], span[1] + 1)
+                if rows[row][k] and not _caption(rows[row][k])]  # fmt: skip
+
+    below = [{_span(copies, row, k) for k in named(row)} for row in range(r + 1, head)]
+    # SET AGAIN OVER ANOTHER NAME, it is their group: Orange's `Activités poursuivies` stands over
+    # each of its last two segments. The LAST line may repeat (`operation`, under two names).
+    if any(below) and any(
+        rows[r][k] == rows[r][c] and not span[0] <= k <= span[1] for k in range(len(rows[r]))
+    ):
+        return False
+    if any(below) and all(len(cells) <= 1 for cells in below):
+        return True
+    for step in (1, -1):
+        near = r + step
+        while 0 <= near < head and not named(near):
+            near += step
+        if 0 <= near < head and _span(copies, near, named(near)[0]) == span:
+            return True
+    return False
+
+
 def _column_names(
     rows: Sequence[Sequence[str]],
     head: int,
@@ -1487,7 +1602,10 @@ def _column_names(
                 if copies is not None:
                     # THE PARSER SAYS WHICH CELLS A COLSPAN REPEATED. Equal neighbours are not a
                     # span: Schroders sets `Management` under both `Asset` and `Wealth`.
-                    spans = uniform[r] or copies[r][c] or (c + 1 < width and copies[r][c + 1])
+                    spans = uniform[r] or (
+                        (copies[r][c] or (c + 1 < width and copies[r][c + 1]))
+                        and not _name_lines(rows, copies, head, r, c)
+                    )
                 else:
                     spans = (c > 0 and rows[r][c - 1] == text) or (
                         c + 1 < width and rows[r][c + 1] == text
@@ -1995,18 +2113,26 @@ _SAYS_REVENUE = re.compile(
     r"|umsatzerlöse|nettoomsättning(en)?|omsættning(en)?|nettoomsætning(en)?|omsætning(en)?"
     r"|segmentinntekter|segmentintäkter"
     r"|liikevaihto|cifra de negocios|importe neto|ventas|netto-omzet|omzet"
-    r"|gross rental income|gross property income|loyers bruts)\b"
+    r"|gross rental income|gross property income|loyers bruts"
+    r"|umsatz|umsätze|außenumsatz|volume de negócios|vendas|πωλήσε\w+|κύκλος εργασιών"
+    r"|\w*árbevétel\w*)\b"
 )
 _SAYS_INCOME = re.compile(
     r"(?i)\b(produit net bancaire|total income|gross income|margen bruto|summa intäkter"
-    r"|sum inntekter|margine (d.\s?)?intermediazione)\b"
+    r"|sum inntekter|margine (d.\s?)?intermediazione"
+    r"|betriebserträge|operative erträge|produto bancário)\b"
 )
 #: A heading naming any of these is about something else, or about more than one figure.
 _SAYS_OTHER = re.compile(
     r"(?i)\b(ebitda?r?|profits?|results?|résultats?|risultat[oi]|resultados?|assets?|actifs?"
     r"|attività|activos?|liabilities|costs?|expenses?|charges|excédent|capex|investments?"
     r"|investissements|tillgångar|resultat(et)?|costi|employees|effectifs?"
-    r"|impairments?|depreciation|amortisation|amortissements?|ammortament[oi])\b"
+    r"|impairments?|depreciation|amortisation|amortissements?|ammortament[oi]"
+    r"|\w*ergebnis\w*|\w*vermögen\w*|\w*schulden|\w*abschreibung\w*|\w*investitionen"
+    r"|\w*aufwendungen|mitarbeiter\w*|ativos?|passivos?|custos?|amortizaç\w+"
+    r"|κέρδη|ζημι\w+|αποτελέσμα\w+|αποτελεσμάτων|ενεργητικ\w+|υποχρεώσ\w+|έξοδα|αποσβέσ\w+"
+    r"|\w*eredmény\w*|\w*eszköz\w*|\w*kötelezettség\w*|\w*költség\w*|\w*ráfordítás\w*"
+    r"|értékcsökkenés\w*)\b"
 )
 #: Labels of the lines a table adds up itself, read in the last pass alone (`_own_lines`). As
 #: labels of every pass they displaced better splits: KBC, AXA and Saga state their insurance
@@ -2022,7 +2148,7 @@ _OWN_REVENUE = re.compile(
     r"|ricavi assicurativi( derivanti .*)?|försäkringsintäkter|forsikringsinntekter"
     r"|(forsikringsomsætning|omsætning fra forsikring\w*)|(produits|revenus) .*d.assurance"
     r"|ingresos .*(servicio de|contratos de) seguros?|vakuutus(palvelu)?tuotot"
-    r"|opbrengsten uit verzekering\w*)"
+    r"|opbrengsten uit verzekering\w*|versicherungstechnische erträge)"
     r"(\s*\(?\d\)?|\*+)?$"
 )
 _OWN_INCOME = re.compile(
@@ -2157,7 +2283,13 @@ _INCOME_LINE = re.compile(
     r"|nettoresultat|rente(netto|inntekter)?|renteinntekter|gebyr\w*|provisjon\w*|margen|margine"
     r"|sales? of goods|(rendering|provision) of services|ventes de biens|prestations? de services?"
     r"|(lease|rental|net) income|other (operating )?(revenues?|income)|service costs"
-    r"|altri ricavi|ricavi (per|delle) vendite)\b"
+    r"|altri ricavi|ricavi (per|delle) vendite"
+    # German, Portuguese, Greek, Hungarian: Eurobank's 2024 table lost its column names, and nine
+    # rows of its income statement came within 1 m of its revenue (2026-12-29).
+    r"|zins\w*|provisions\w*|\w*aufw[aä]nd\w*|\w*aufwendungen|\w*ergebnis\w*|sonstige erträge"
+    r"|juros|comissões|margem financeira|custos?|resultados?|imparidade"
+    r"|τόκ\w+|προμήθει\w+|έξοδα|κέρδη|ζημι\w+|(λοιπά |συνολικά )?(καθαρά )?έσοδα$"
+    r"|\w*kamat\w*|jutalék\w*|díjbevétel\w*|\w*ráfordítás\w*|\w*eredmény\w*|\w*költség\w*)(\b|$)"
 )
 
 
@@ -2227,6 +2359,37 @@ def _demoted(facts: list[SegmentFact], fewest: int = 1) -> list[SegmentFact]:
     return [
         replace(f, partition_id=0, reconciled_to=None) if id(f) in refused else f for f in facts
     ]
+
+
+def _details_unplaced(
+    facts: list[SegmentFact], placed: Sequence[SegmentFact], unit: float
+) -> list[SegmentFact]:
+    """The facts, unplaced where a split only DETAILS ONE LINE of a split already placed. Erste
+    Group's countries of Central and Eastern Europe add up to that region (5,874 m), not to the
+    bank (11,659 m): served as its geography, Czechia was 38% of a bank it is 19% of. The numbers
+    tell: the split's own total is one member of a larger one, for the same figure and period."""
+    lines = {
+        (f.metric_code, f.period_type, f.period_ending): [
+            g.value
+            for g in placed
+            if g.partition_id
+            and g.reconciled_to is not None
+            and (g.metric_code, g.period_type, g.period_ending)
+            == (f.metric_code, f.period_type, f.period_ending)
+            and g.reconciled_to - g.value > 2 * unit
+        ]
+        for f in facts
+        if f.partition_id
+    }
+
+    def is_detail(f: SegmentFact) -> bool:
+        if not f.partition_id or f.reconciled_to is None:
+            return False
+        total = f.reconciled_to
+        held = lines[(f.metric_code, f.period_type, f.period_ending)]
+        return any(abs(v - total) <= unit for v in held)
+
+    return [replace(f, partition_id=0, reconciled_to=None) if is_detail(f) else f for f in facts]
 
 
 _EXTERNAL = re.compile(r"(?i)\b(clientes|extern\w*|third part\w*|terceros|terzi)\b")
@@ -2834,6 +2997,7 @@ def read_note(
                     axis=axes[place], prefix=axis_prefix,
                 )  # fmt: skip
                 facts = [f for f in facts if split_key(f) not in elsewhere]
+                facts = _details_unplaced(facts, out.facts, unit)
                 facts = keep(facts) if _learns(facts) else []
                 remember(facts)
                 if not facts:
@@ -3074,7 +3238,7 @@ def _read_table(
         # takes the kind of the table before it, so a business table after a region table was
         # read as geography: Nissan's 自動車事業 and 販売金融事業, Dainichiseika's product groups
         # and Nagase's segments were served as regions.
-        places = [p for p in pairs if p[0] and _mostly_places(p[0], prefix, vocabulary)]
+        places = [p for p in pairs if p[0] and mostly_places(p[0], prefix, vocabulary)]
         no_place = not any(_places(core, prefix, vocabulary) for core, _ in pairs)
         if not places and any(core for core, _ in pairs) and no_place:
             return [], True
@@ -3133,7 +3297,7 @@ def _places(facts: Sequence[SegmentFact], prefix: str, vocabulary: NoteVocabular
     return sum(_kind_of_member(n, vocabulary) == "geography" for n in names)
 
 
-def _mostly_places(facts: Sequence[SegmentFact], prefix: str, vocabulary: NoteVocabulary) -> bool:
+def mostly_places(facts: Sequence[SegmentFact], prefix: str, vocabulary: NoteVocabulary) -> bool:
     """More than half the members are names the vocabulary knows as places."""
     names = {f.member_code.removeprefix(prefix) for f in facts}
     return 2 * _places(facts, prefix, vocabulary) > len(names)

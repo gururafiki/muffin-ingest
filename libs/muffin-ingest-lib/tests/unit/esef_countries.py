@@ -195,3 +195,66 @@ COUNTRY_NAMES: tuple[str, ...] = (
         "Östtimor|Øst-Timor|Østerrike|Østrig"
     ),
 )
+
+#: German, Greek and Hungarian, a pattern each (2026-12-29): the names Unicode gives the countries
+#: these reports name, and the regions the reports themselves print.
+PLACES_DE_EL_HU: tuple[str, ...] = (
+    (
+        "(?i)^(Afghanistan|Albanien|Algerien|Angola|Argentinien|Armenien|Aserbaidschan|"
+        "Australien|Bahrain|Bangladesch|Belarus|Belgien|Bolivien|Bosnien und Herzegowina|"
+        "Botsuana|Brasilien|Bulgarien|Chile|China|Costa Rica|Côte d’Ivoire|Deutschland|"
+        "Dominikanische Republik|Dänemark|Ecuador|El Salvador|Estland|Finnland|Frankreich|"
+        "Georgien|Ghana|Griechenland|Guatemala|Indien|Indonesien|Irak|Iran|Irland|Island|"
+        "Israel|Italien|Jamaika|Japan|Jemen|Jordanien|Kambodscha|Kamerun|Kanada|Kasachstan|"
+        "Katar|Kenia|Kirgisistan|Kolumbien|Kroatien|Kuba|Kuwait|Lettland|Libanon|Libyen|"
+        "Liechtenstein|Litauen|Luxemburg|Malaysia|Malta|Marokko|Mauritius|Mexiko|Monaco|"
+        "Mongolei|Montenegro|Mosambik|Myanmar|Namibia|Nepal|Neuseeland|Nicaragua|Niederlande|"
+        "Nigeria|Nordmazedonien|Norwegen|Oman|Pakistan|Panama|Paraguay|Peru|Philippinen|"
+        "Polen|Portugal|Puerto Rico|Republik Moldau|Rumänien|Russland|Sambia|Saudi-Arabien|"
+        "Schweden|Schweiz|Senegal|Serbien|Simbabwe|Singapur|Slowakei|Slowenien|"
+        "Sonderverwaltungsregion Hongkong|Spanien|Sri Lanka|Syrien|Südafrika|Südkorea|"
+        "Tadschikistan|Taiwan|Tansania|Thailand|Tschechien|Tunesien|Turkmenistan|Türkei|"
+        "Uganda|Ukraine|Ungarn|Uruguay|Usbekistan|Venezuela|Vereinigte Arabische Emirate|"
+        "Vereinigte Staaten|Vereinigtes Königreich|Vietnam|Zypern|Ägypten|Äthiopien|"
+        "Österreich|Südamerika|Mittel- und Osteuropa|Übriges Europa|Restliches Europa|"
+        "Rest der Welt|Übrige Welt|Asien|Afrika|Naher Osten)$"
+    ),
+    (
+        "(?i)^(Αίγυπτος|Αγκόλα|Αζερμπαϊτζάν|Αιθιοπία|Ακτή Ελεφαντοστού|Αλβανία|Αλγερία|"
+        "Αργεντινή|Αρμενία|Αυστρία|Αυστραλία|Αφγανιστάν|Βέλγιο|Βενεζουέλα|Βιετνάμ|Βολιβία|"
+        "Βοσνία - Ερζεγοβίνη|Βουλγαρία|Βραζιλία|Βόρεια Μακεδονία|Γαλλία|Γερμανία|Γεωργία|"
+        "Γκάνα|Γουατεμάλα|Δανία|Δομινικανή Δημοκρατία|Ελ Σαλβαδόρ|Ελβετία|Ελλάδα|Εσθονία|"
+        "Ζάμπια|Ζιμπάμπουε|Ηνωμένα Αραβικά Εμιράτα|Ηνωμένες Πολιτείες|Ηνωμένο Βασίλειο|"
+        "Ιαπωνία|Ινδία|Ινδονησία|Ιορδανία|Ιράκ|Ιράν|Ιρλανδία|Ισημερινός|Ισλανδία|Ισπανία|"
+        "Ισραήλ|Ιταλία|Κάτω Χώρες|Κένυα|Κίνα|Καζακστάν|Καμερούν|Καμπότζη|Καναδάς|Κατάρ|"
+        "Κιργιστάν|Κολομβία|Κουβέιτ|Κούβα|Κροατία|Κόστα Ρίκα|Κύπρος|Λίβανος|Λετονία|"
+        "Λευκορωσία|Λιβύη|Λιθουανία|Λιχτενστάιν|Λουξεμβούργο|Μάλτα|Μαλαισία|Μαρόκο|Μαυρίκιος|"
+        "Μαυροβούνιο|Μεξικό|Μιανμάρ \\(Βιρμανία\\)|Μογγολία|Μοζαμβίκη|Μολδαβία|Μονακό|"
+        "Μπανγκλαντές|Μπαχρέιν|Μποτσουάνα|Νέα Ζηλανδία|Ναμίμπια|Νεπάλ|Νιγηρία|Νικαράγουα|"
+        "Νορβηγία|Νότια Αφρική|Νότια Κορέα|Ομάν|Ουγγαρία|Ουγκάντα|Ουζμπεκιστάν|Ουκρανία|"
+        "Ουρουγουάη|Πακιστάν|Παναμάς|Παραγουάη|Περού|Πολωνία|Πορτογαλία|Πουέρτο Ρίκο|"
+        "Ρουμανία|Ρωσία|Σαουδική Αραβία|Σενεγάλη|Σερβία|Σιγκαπούρη|Σλοβακία|Σλοβενία|Σουηδία|"
+        "Σρι Λάνκα|Συρία|Τανζανία|Τατζικιστάν|Ταϊβάν|Ταϊλάνδη|Τζαμάικα|Τουρκία|Τουρκμενιστάν|"
+        "Τσεχία|Τυνησία|Υεμένη|Φιλιππίνες|Φινλανδία|Χιλή|Χονγκ Κονγκ ΕΔΠ Κίνας|Ευρώπη|Ελλάδα|"
+        "Λοιπές χώρες|Υπόλοιπη Ευρώπη|Διεθν[ήώέ]\\S*|Λοιπή Ευρώπη)$"
+    ),
+    (
+        "(?i)^(Afganisztán|Albánia|Algéria|Angola|Argentína|Ausztria|Ausztrália|Azerbajdzsán|"
+        "Bahrein|Banglades|Belarusz|Belgium|Bolívia|Bosznia-Hercegovina|Botswana|Brazília|"
+        "Bulgária|Chile|Ciprus|Costa Rica|Csehország|Dominikai Köztársaság|Dánia|Dél-Korea|"
+        "Dél-afrikai Köztársaság|Ecuador|Egyesült Arab Emírségek|Egyesült Királyság|"
+        "Egyesült Államok|Egyiptom|Elefántcsontpart|Etiópia|Finnország|Franciaország|"
+        "Fülöp-szigetek|Ghána|Grúzia|Guatemala|Görögország|Hollandia|Hongkong KKT|"
+        "Horvátország|India|Indonézia|Irak|Irán|Izland|Izrael|Jamaica|Japán|Jemen|Jordánia|"
+        "Kambodzsa|Kamerun|Kanada|Katar|Kazahsztán|Kenya|Kirgizisztán|Kolumbia|Kuba|Kuvait|"
+        "Kína|Lengyelország|Lettország|Libanon|Liechtenstein|Litvánia|Luxemburg|Líbia|"
+        "Magyarország|Malajzia|Marokkó|Mauritius|Mexikó|Mianmar|Moldova|Monaco|Mongólia|"
+        "Montenegró|Mozambik|Málta|Namíbia|Nepál|Nicaragua|Nigéria|Norvégia|Németország|"
+        "Olaszország|Omán|Oroszország|Pakisztán|Panama|Paraguay|Peru|Portugália|Puerto Rico|"
+        "Románia|Salvador|Spanyolország|Srí Lanka|Svájc|Svédország|Szaúd-Arábia|Szenegál|"
+        "Szerbia|Szingapúr|Szlovákia|Szlovénia|Szíria|Tajvan|Tanzánia|Thaiföld|Tunézia|"
+        "Tádzsikisztán|Törökország|Türkmenisztán|Uganda|Ukrajna|Uruguay|Venezuela|Vietnám|"
+        "Zambia|Zimbabwe|Észak-Macedónia|Észtország|Írország|Örményország|Új-Zéland|"
+        "Üzbegisztán|Európa|Közép- és Kelet-Európa|Egyéb országok|Ázsia)$"
+    ),
+)
