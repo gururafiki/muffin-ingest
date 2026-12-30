@@ -295,6 +295,24 @@ quick requests earn a 429). Trim with the script in the step's record: keep fact
 are only concept, entity, period, unit and language, and whose unit is `iso4217:*` or whose concept
 is one of the two blocks.
 
+## `esef/*` — nine more European countries, captured 2026-12-29
+
+Trimmed the same way, for Austria, Greece, Portugal, Ireland, Hungary, Luxembourg, Iceland,
+Lithuania and Cyprus, and for reports whose lines were read as something else.
+
+| file | what it pins |
+|---|---|
+| `raiffeisen_2025-12-31.json.gz` | a bank's segments on two facing pages, the row names repeated on the second |
+| `erste_2025-12-31.json.gz` | a year written `1-12 24`; a table of countries that details ONE line of the split. Its page layout is reduced to the table's own cells |
+| `omv_2025-12-31.json.gz` | divisions and countries in German |
+| `ppc_2025-12-31.json.gz` | Greek, with a space inside words (`πωλή σεων`), stated before 6.1 billion of eliminations |
+| `eurobank_2025-12-31.json.gz` | a bank's lines in Greek, beside a column that adds up over its kinds of income |
+| `edp_2025-12-31.json.gz` | countries under the segments' heading, beside the divisions |
+| `galp_2025-12-31.json.gz` | a unit set before the first column's name |
+| `nos_2025-12-31.json.gz` | a telecoms company with a net finance COST, which is no bank |
+| `bcp_2025-12-31.json.gz` | a Portuguese bank's segments |
+| `sandvik_2024-12-31.json.gz` | a table of countries under the segments' heading, beside the divisions |
+
 ## `esef/positioned_*` — segment notes tagged as converted pages, captured 2026-11-28
 
 Three note blocks read from production's raw ESEF reports (stage 1 had fetched them from

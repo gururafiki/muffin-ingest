@@ -346,6 +346,8 @@ def test_the_segments_own_names_with_other_figures_are_not_a_split_by_product() 
     [
         # Dynavox heads its regions in a row of the table, under a note about its products.
         ((("Europa", "90"), ("Nordamerika", "50"), ("Övriga", "10")), "geography"),
+        # Legrand's two groups of countries, beside its regions.
+        ((("Pays matures", "110"), ("Nouvelles économies", "40")), "geography"),
         ((("Euros", "90"), ("Dólar USA", "50"), ("Otras monedas", "10")), None),
         ((("Tjänster överförda till kund över tid, jämnt", "90"),
           ("Tjänster överförda till kund över tid, i takt", "50"),
@@ -404,6 +406,42 @@ def test_a_table_repeating_the_segments_gives_its_other_way_and_the_year_they_la
         ("segments", "2024", "revenue"): {"Coffee": 90, "Machines": 30},
         ("products", "2025", "revenue"): {"Sale of equipment": 80, "Services": 70},
         ("products", "2024", "revenue"): {"Sale of equipment": 60, "Services": 60},
+    }
+
+
+def test_the_segments_repeated_do_not_take_the_place_of_what_is_sold() -> None:
+    """Securitas prints `Summa intäkter` under the total of its services: only the table's own total
+    reads them, and it is asked only where no other table of the note gives a split."""
+    services = _table(
+        ("EUR million", "2025"), ("Goods", "90"), ("Services", "60"), ("Total sales", "150"),
+        ("Other operating income", "5"), ("Total income", "155"),
+    )  # fmt: skip
+    repeated = _table(
+        ("Revenue", "2025"), ("Coffee", "100"), ("Machines", "50"), ("Total", "150")
+    )  # fmt: skip
+    sold = f"<p>(EUR million)</p>{services}{repeated}"
+    body = _report({2025: 150}, SEGMENTS, sold)
+    assert _splits(esef.read_report(body, VOCABULARY)) == {
+        ("segments", "2025", "revenue"): {"Coffee": 100, "Machines": 50},
+        ("products", "2025", "revenue"): {"Goods": 90, "Services": 60},
+    }
+
+
+def test_what_the_first_reading_found_does_not_keep_the_other_year_out() -> None:
+    """Johnson Matthey's products of 2023 were read at once, those of 2024 only the second time."""
+    sold = "".join(
+        f"<p>Revenue {year} (EUR million)</p>" + _table(("", str(year)), *rows)
+        for year, *rows in (
+            (2025, ("Coffee", "100"), ("Machines", "50"), ("Total", "150")),
+            (2025, ("Goods", "90"), ("Services", "60"), ("Total", "150")),
+            (2024, ("Goods", "80"), ("Services", "40"), ("Total", "120")),
+        )
+    )
+    body = _report({2025: 150, 2024: 120}, SEGMENTS, sold)
+    assert _splits(esef.read_report(body, VOCABULARY)) == {
+        ("segments", "2025", "revenue"): {"Coffee": 100, "Machines": 50},
+        ("products", "2025", "revenue"): {"Goods": 90, "Services": 60},
+        ("products", "2024", "revenue"): {"Goods": 80, "Services": 40},
     }
 
 

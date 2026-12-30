@@ -2763,6 +2763,10 @@ def read_note(
             return (f.axis, metric, f.period_type, f.period_ending)
 
         kept = [f for f in facts if key(f) not in placed]
+        if known and is_known(kept):
+            # Kept, they are the note's split, and a table only its own total reads is never tried:
+            # Securitas repeats its regions beside its services.
+            return []
         placed.update(key(f) for f in kept if f.partition_id)
         return kept
 

@@ -259,8 +259,10 @@ def read_report(body: bytes, vocabulary: Vocabulary) -> ReportRead:
     out, again = _with_revenue_note(head, revenue)
     if again:
         # THE SEGMENTS' TABLE CAME FIRST THERE, and the first table to state a split keeps it:
-        # Tomra repeats its divisions over what it earns from equipment, service and leases.
-        known = frozenset().union(*_newest_names(out.note.facts).values())
+        # Tomra repeats its divisions over what it earns from equipment, service and leases. Only
+        # the SEGMENT note's lines are known: Johnson Matthey's products of one year, just read
+        # from this note, kept its other year's out.
+        known = frozenset().union(*_newest_names(head.note.facts).values())
         rest = _revenue_note(facts, vocabulary, anchors, every_place, axes, unit, known=known)
         if rest is not None:
             out, _ = _with_revenue_note(out, rest)

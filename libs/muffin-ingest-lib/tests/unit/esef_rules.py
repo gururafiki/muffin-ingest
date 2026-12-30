@@ -776,7 +776,9 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
         "europa u\\.?e\\.?|union européenne|amériques?|afrique|pays nordiques|méditerranée|"
         "étranger|moyen-? ?orient( et afrique)?|république tchèque|czech republic|"
         "republic of ireland|united states( of america)?|southeast asia|"
-        "middle east( and africa| & africa)?|eu maat|eurooppa|amerikat) ?[*†]?$",
+        "middle east( and africa| & africa)?|eu maat|eurooppa|amerikat|"
+        "pays (matures|émergents)|nouvelles économies|"
+        "(mature|emerging|developed) (markets|countries|economies)) ?[*†]?$",
         "geography",
         86,
     ),
