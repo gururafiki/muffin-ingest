@@ -196,10 +196,11 @@ COUNTRY_NAMES: tuple[str, ...] = (
     ),
 )
 
-#: German, Greek and Hungarian, a pattern each (2026-12-29): the names Unicode gives the countries
-#: these reports name, and the regions the reports themselves print.
-PLACES_DE_EL_HU: tuple[str, ...] = (
+#: German, Greek, Hungarian and Icelandic (2026-12-29): the names Unicode gives the countries
+#: these reports name, and the regions they print themselves; for Portuguese only those.
+MORE_PLACES: tuple[tuple[int, str], ...] = (
     (
+        89,
         "(?i)^(Afghanistan|Albanien|Algerien|Angola|Argentinien|Armenien|Aserbaidschan|"
         "Australien|Bahrain|Bangladesch|Belarus|Belgien|Bolivien|Bosnien und Herzegowina|"
         "Botsuana|Brasilien|Bulgarien|Chile|China|Costa Rica|Côte d’Ivoire|Deutschland|"
@@ -217,9 +218,10 @@ PLACES_DE_EL_HU: tuple[str, ...] = (
         "Uganda|Ukraine|Ungarn|Uruguay|Usbekistan|Venezuela|Vereinigte Arabische Emirate|"
         "Vereinigte Staaten|Vereinigtes Königreich|Vietnam|Zypern|Ägypten|Äthiopien|"
         "Österreich|Südamerika|Mittel- und Osteuropa|Übriges Europa|Restliches Europa|"
-        "Rest der Welt|Übrige Welt|Asien|Afrika|Naher Osten)$"
+        "Rest der Welt|Übrige Welt|Asien|Afrika|Naher Osten)$",
     ),
     (
+        88,
         "(?i)^(Αίγυπτος|Αγκόλα|Αζερμπαϊτζάν|Αιθιοπία|Ακτή Ελεφαντοστού|Αλβανία|Αλγερία|"
         "Αργεντινή|Αρμενία|Αυστρία|Αυστραλία|Αφγανιστάν|Βέλγιο|Βενεζουέλα|Βιετνάμ|Βολιβία|"
         "Βοσνία - Ερζεγοβίνη|Βουλγαρία|Βραζιλία|Βόρεια Μακεδονία|Γαλλία|Γερμανία|Γεωργία|"
@@ -236,9 +238,10 @@ PLACES_DE_EL_HU: tuple[str, ...] = (
         "Ρουμανία|Ρωσία|Σαουδική Αραβία|Σενεγάλη|Σερβία|Σιγκαπούρη|Σλοβακία|Σλοβενία|Σουηδία|"
         "Σρι Λάνκα|Συρία|Τανζανία|Τατζικιστάν|Ταϊβάν|Ταϊλάνδη|Τζαμάικα|Τουρκία|Τουρκμενιστάν|"
         "Τσεχία|Τυνησία|Υεμένη|Φιλιππίνες|Φινλανδία|Χιλή|Χονγκ Κονγκ ΕΔΠ Κίνας|Ευρώπη|Ελλάδα|"
-        "Λοιπές χώρες|Υπόλοιπη Ευρώπη|Διεθν[ήώέ]\\S*|Λοιπή Ευρώπη)$"
+        "Λοιπές χώρες|Υπόλοιπη Ευρώπη|Διεθν[ήώέ]\\S*|Λοιπή Ευρώπη)$",
     ),
     (
+        87,
         "(?i)^(Afganisztán|Albánia|Algéria|Angola|Argentína|Ausztria|Ausztrália|Azerbajdzsán|"
         "Bahrein|Banglades|Belarusz|Belgium|Bolívia|Bosznia-Hercegovina|Botswana|Brazília|"
         "Bulgária|Chile|Ciprus|Costa Rica|Csehország|Dominikai Köztársaság|Dánia|Dél-Korea|"
@@ -255,6 +258,32 @@ PLACES_DE_EL_HU: tuple[str, ...] = (
         "Szerbia|Szingapúr|Szlovákia|Szlovénia|Szíria|Tajvan|Tanzánia|Thaiföld|Tunézia|"
         "Tádzsikisztán|Törökország|Türkmenisztán|Uganda|Ukrajna|Uruguay|Venezuela|Vietnám|"
         "Zambia|Zimbabwe|Észak-Macedónia|Észtország|Írország|Örményország|Új-Zéland|"
-        "Üzbegisztán|Európa|Közép- és Kelet-Európa|Egyéb országok|Ázsia)$"
+        "Üzbegisztán|Európa|Közép- és Kelet-Európa|Egyéb országok|Ázsia)$",
+    ),
+    (
+        85,
+        "(?i)^(EUA|U[EK]|Resto d[aoe]s? .+|(Outros|Restantes) (países|mercados)|"
+        "Mercado (interno|externo)|Austrália/ ?Ásia|Áfricas?|Ásia|Oce[âa]nia|América( Latina|"
+        " do Norte| do Sul| Central)?|Outras geografias)$",
+    ),
+    (
+        84,
+        "(?i)^(Afganistan|Albanía|Alsír|Angóla|Argentína|Armenía|Aserbaídsjan|Austurríki|"
+        "Bandaríkin|Bangladess|Barein|Belgía|Bosnía og Hersegóvína|Botsvana|Brasilía|"
+        "Bretland|Bólivía|Búlgaría|Danmörk|Dóminíska lýðveldið|Egyptaland|Eistland|Ekvador|"
+        "El Salvador|Eþíópía|Filippseyjar|Finnland|Frakkland|Fílabeinsströndin|Gana|Georgía|"
+        "Grikkland|Gvatemala|Holland|Hvíta-Rússland|Indland|Indónesía|Jamaíka|Japan|Jemen|"
+        "Jórdanía|Kambódía|Kamerún|Kanada|Kasakstan|Katar|Kenía|Kirgistan|Kostaríka|Króatía|"
+        "Kína|Kólumbía|Kúba|Kúveit|Kýpur|Lettland|Liechtenstein|Litháen|Líbanon|Líbía|"
+        "Lúxemborg|Malasía|Malta|Marokkó|Mexíkó|Mjanmar \\(Búrma\\)|Moldóva|Mongólía|"
+        "Máritíus|Mónakó|Mósambík|Namibía|Nepal|Noregur|Norður-Makedónía|Nígería|Níkaragva|"
+        "Nýja-Sjáland|Pakistan|Panama|Paragvæ|Perú|Portúgal|Pólland|Púertó Ríkó|Rúmenía|"
+        "Rússland|Sambía|Sameinuðu arabísku furstadæmin|Senegal|Serbía|Simbabve|Singapúr|"
+        "Slóvakía|Slóvenía|Spánn|Srí Lanka|Suður-Afríka|Suður-Kórea|Svartfjallaland|Sviss|"
+        "Svíþjóð|Sádi-Arabía|Síle|Sýrland|Tadsíkistan|Tansanía|Taíland|Taívan|Tyrkland|"
+        "Tékkland|Túnis|Túrkmenistan|Ungverjaland|Venesúela|Víetnam|"
+        "sérstjórnarsvæðið Hong Kong|Ástralía|Írak|Íran|Írland|Ísland|Ísrael|Ítalía|Óman|"
+        "Úganda|Úkraína|Úrúgvæ|Úsbekistan|Þýskaland|Evrópa|Norður-? ?Ameríka|Asía|"
+        "Önnur (Evrópu)?lönd|Færeyjar|Norðurlönd(in)?|Evrópusambandið)$",
     ),
 )

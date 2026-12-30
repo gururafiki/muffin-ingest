@@ -8,12 +8,12 @@ tried first, and a label takes the first pattern it matches. Labels are matched 
 with their single spaces kept (`spaced`).
 
 THE LANGUAGES ARE THE REPORTS'. An ESEF note is in its filer's language: French, Spanish,
-Swedish, Italian, Danish, Dutch, English, German, Portuguese, Greek, Hungarian. The first patterns
-came from tables read in the gate over the nine captured reports (2026-11-28).
+Swedish, Italian, Danish, Dutch, English, German, Portuguese, Greek, Hungarian, Icelandic. The
+first patterns came from tables read in the gate over the nine captured reports (2026-11-28).
 """
 
 from muffin_ingest.facets import esef
-from tests.unit.esef_countries import COUNTRY_NAMES, PLACES_DE_EL_HU
+from tests.unit.esef_countries import COUNTRY_NAMES, MORE_PLACES
 
 
 def _any(flags: str, *alternatives: str) -> str:
@@ -567,8 +567,8 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
         "geography",
         90,
     ),
-    # ── Austria, Greece, Portugal, Hungary, Luxembourg, Ireland (2026-12-29) ──────────────────────
-    # From the wordings of some fifty reports of those countries, fetched that day.
+    # ── Austria, Greece, Portugal, Hungary, Luxembourg, Ireland, Iceland (2026-12-29) ─────────────
+    # From the wordings of some two hundred reports of those countries, fetched that day.
     # German
     (
         "label",
@@ -632,14 +632,15 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
     (
         "label",
         "(?i)^(vendas|receitas|réditos?|rendimentos) (inter|intra)-?\\s?(segment|grupo)|"
-        "^inter-segmentos$",
+        "^inter-segmentos$|^(vendas|receitas) (a )?outros segmentos",
         "skip",
         118,
     ),
     (
         "label",
         "(?i)^(vendas|vendas e (prestaç(ão|ões) de )?serviços( prestados)?|"
-        "volume de negócios|clientes externos|réditos?|receitas)$",
+        "volume de negócios|(vendas (a )?)?clientes (externos|exterior(es)?)|réditos?|"
+        "receitas)$",
         "revenue",
         98,
     ),
@@ -660,6 +661,18 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
         "(?i)^(grupo|consolidado)$",
         "total",
         108,
+    ),
+    (
+        "label",
+        "(?i)^(ajustament|anulaç)",
+        "adjustment",
+        100,
+    ),
+    (
+        "label",
+        "(?i)^d[oae]s? (quais|qual)\\b",
+        "subset",
+        123,
     ),
     # English, Galp's
     (
@@ -758,7 +771,51 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
         "operating_income",
         87,
     ),
-    *(("revenue_member", names, "geography", 89 - i) for i, names in enumerate(PLACES_DE_EL_HU)),
+    # Icelandic
+    (
+        "heading",
+        "(?i)starfsþ[áæ]tt",
+        "business",
+        27,
+    ),
+    (
+        "heading",
+        "(?i)landsvæð|landfræðileg|markaðssvæð",
+        "geography",
+        37,
+    ),
+    (
+        "label",
+        "(?i)^(innbyrðis|millistarfsþátta|(sala|tekjur) milli)",
+        "skip",
+        115,
+    ),
+    (
+        "label",
+        "(?i)^(samtals|alls|samstæða( samtals)?)$",
+        "total",
+        105,
+    ),
+    (
+        "label",
+        "(?i)^(jöfnunarfærsl|milliviðskipti|eyðing)",
+        "adjustment",
+        99,
+    ),
+    (
+        "label",
+        "(?i)^(rekstrartekjur( og aðrar tekjur)?|seldar vörur( og þjónusta)?|"
+        "tekjur( frá (ytri )?viðskiptavinum)?|leigutekjur|tekjur af vátryggingasamningum)$",
+        "revenue",
+        94,
+    ),
+    (
+        "label",
+        "(?i)^rekstrarhagnaður$",
+        "operating_income",
+        86,
+    ),
+    *(("revenue_member", names, "geography", rank) for rank, names in MORE_PLACES),
     # Regions as the reports print them, in every language: AAK's `Nord- och Sydamerika`.
     (
         "revenue_member",
@@ -776,9 +833,9 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
         "europa u\\.?e\\.?|union européenne|amériques?|afrique|pays nordiques|méditerranée|"
         "étranger|moyen-? ?orient( et afrique)?|république tchèque|czech republic|"
         "republic of ireland|united states( of america)?|southeast asia|"
-        "middle east( and africa| & africa)?|eu maat|eurooppa|amerikat|"
-        "pays (matures|émergents)|amerikas|(asien|australien)/ ?pazifik|nouvelles économies|"
-        "(mature|emerging|developed) (markets|countries|economies)) ?[*†]?$",
+        "middle east( and africa| & africa)?|eu maat|eurooppa|amerikat|pays (matures|"
+        "émergents)|amerikas|(asien|australien)/ ?pazifik|nouvelles économies|(mature|"
+        "emerging|developed) (markets|countries|economies)) ?[*†]?$",
         "geography",
         86,
     ),

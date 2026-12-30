@@ -2071,11 +2071,13 @@ def _years_down(table: Table) -> list[Table]:
 #: The unit a European table states in words or with a currency.
 _MILLIONS = re.compile(
     r"(?i)\b(millions?|millones|milioni|miljoner|millioner|miljoonaa?|milj|mio|mln|mkr|mnkr|msek"
-    r"|mnok|mdkk|meur|(eur|dkk|sek|nok|gbp|usd|chf)\s?m(ill?)?)\b|[€£$]\s?m\b|\bm\s?[€£$]"
+    r"|mnok|mdkk|meur|(eur|dkk|sek|nok|gbp|usd|chf)\s?m(ill?)?|milhões|millj(ónir|ónum)?"
+    r"|millió|mft)\b|[€£$]\s?m\b|\bm\s?[€£$]"
 )
 _THOUSANDS = re.compile(
     r"(?i)\b(thousands?|milliers|miles de|migliaia|tusental|tusinder|tuhatta|teur|tsek|ksek|tkr"
-    r"|tnok|tdkk)\b|[€£$]\s?k\b|\bk\s?[€£$]|[€£$]?\s?['\u2019]?000s?\b(?![.,]\d)"
+    r"|tnok|tdkk|milhares|tsd|þús(undum|und)?|ezer)\b|[€£$]\s?k\b|\bk\s?[€£$]"
+    r"|[€£$]?\s?['\u2019]?000s?\b(?![.,]\d)"
 )
 _BILLIONS = re.compile(r"(?i)\b(billions?|milliards|miliardi|miljarder|milliarder|mrd|bn)\b")
 
