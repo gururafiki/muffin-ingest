@@ -23,7 +23,7 @@ import datetime as dt
 import json
 import re
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence, Set
+from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass, replace
 from typing import Any, Literal
 
@@ -96,6 +96,7 @@ def build_vocabulary(
         spaced=True,
         split_words=True,
         concept_decides=True,
+        countries=tuple(sn.Heading(p, r) for p, r in by_rule.get("revenue_member", [])),
     )
     bank_concepts = tuple((r, p) for p, r in by_rule.get("bank_concept", []))
     signals = tuple(p for p, _ in by_rule.get("bank_signal", []))
@@ -103,11 +104,11 @@ def build_vocabulary(
         note=note,
         blocks=tuple(p for p, role in by_rule["block"] if role != "revenue"),
         revenue_blocks=tuple(p for p, role in by_rule["block"] if role == "revenue"),
-        revenue_members=tuple(sn.Heading(p, r) for p, r in by_rule.get("revenue_member", [])),
+        revenue_members=note.countries,
         axes=axis_by_kind,
         parser_version=parser_version,
         bank_note=(
-            replace(note, concepts=bank_concepts + note.concepts)
+            replace(note, concepts=bank_concepts + note.concepts, bank=True)
             if bank_concepts and signals
             else None
         ),
@@ -310,9 +311,17 @@ def _revenue_note(
             note = _note_of(
                 tables, anchors, names, axes, unit,
                 own=own, unnamed="product", known=known, by_subject=own,
+                is_total=is_tagged if own else None,
             )  # fmt: skip
-            split = [f for f in note.facts if f.partition_id]
-            if split and (not own or all(is_tagged(f.reconciled_to) for f in split)):
+            if own:
+                # (Each split on its own: Ithaca's note also adds up a year's barrels, and with one
+                # total untagged its products were dropped.)
+                facts_kept = [
+                    f if is_tagged(f.reconciled_to) else replace(f, partition_id=0)
+                    for f in note.facts
+                ]
+                note = replace(note, facts=facts_kept)
+            if any(f.partition_id for f in note.facts):
                 break
         else:
             continue
@@ -465,6 +474,7 @@ def _note_of(
     unnamed: str = "business",
     known: Set[str] = frozenset(),
     by_subject: bool = False,
+    is_total: Callable[[float], bool] | None = None,
 ) -> sn.NoteRead:
     return sn.read_note(
         text,
@@ -482,6 +492,7 @@ def _note_of(
         unnamed=unnamed,
         known=known,
         by_subject=by_subject,
+        is_total=is_total,
     )
 
 
@@ -557,12 +568,15 @@ def _with_every_place(
     return every if kept and len(two) >= len(one) else short
 
 
+#: A sign of the page's own font after a figure: SpareBank 1 SMN sets one after every amount.
+_SIGN = re.compile(r"(?<=[\d)%\u2013-])[\ue000-\uf8ff]{1,2}(?=\s*<)")
 _STARS = re.compile(r"(?<=[\w)]) ?\*{1,4}(?=</td>)")
 
 
 def _as_tables(text: str) -> str:
     """The block, with a page converted from PDF rebuilt as tables: by the distances its style
     states, or by its lines where only classes place them."""
+    text = _SIGN.sub("", text)
     placed = positioned.placed_lines(text)
     if placed > positioned.PAGE:
         rebuilt = positioned.rebuild(text)
