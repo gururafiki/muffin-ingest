@@ -469,6 +469,7 @@ def test_the_years_a_text_names(text: str, years: set[int]) -> None:
         ["Kontrakterade intäkter", "Övriga förvaltningsintäkter"],
         ["United States", "Kingdom Rest of", "United world"],
         ["United Other", "Kingdom reconciling"],
+        ["United Hong Kong", "Kingdom United States", "Rail"],  # nothing else gives these away
         ["Scandinavie (Norvège) ; Ibérie (Espagne)", "France", "Italie"],
         ["Freight Services", "Assets &"],  # Norden's header, broken off
     ],
