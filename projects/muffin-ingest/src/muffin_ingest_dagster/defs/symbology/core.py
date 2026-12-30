@@ -137,6 +137,7 @@ def security_symbology(
         # THE SYMBOL THE PRICE LANE LAST REJECTED ALONE, per subject: never re-proposed, and the
         # only held symbol a pick may replace (Stage 3b).
         dead = sym.dead_symbols(conn, list(context.partition_keys))
+        listed_as = sym.exchange_symbols(conn, list(context.partition_keys))
 
     for sid in context.partition_keys:
         attr = attributes.get(sid)
@@ -184,6 +185,7 @@ def security_symbology(
             # appended a `miss` under the same key after it; the writer keeps the last row per key,
             # so every local line was adopted AND recorded as a miss (759 on 2026-09-24).
             local_hits=entry_local.hits if entry_local else (),
+            exchange_symbol=listed_as.get(sid),
         )
         identifier_rows += identifiers
         symbol_rows += symbols

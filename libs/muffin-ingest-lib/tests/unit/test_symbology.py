@@ -940,6 +940,34 @@ def _hk(
     return symbols, probes
 
 
+def test_the_exchange_s_own_symbol_comes_before_openfigi_s() -> None:
+    """LG Electronics India: `LGEL` to OpenFIGI, `LGEINDIA` to its exchange and to Yahoo. The rung's
+    answer is recorded as it was, and a dead symbol is refused whoever names it."""
+
+    def picked(*, dead: str | None, exchange: str | None) -> tuple[list[str], list[str]]:
+        _, symbols, probes = symbology.plan_symbols(
+            "in",
+            isin="INE324D01028",
+            country_iso2="IN",
+            mapping_entry=None,
+            yahoo_hits=[],
+            venues={"IN": [("IS", ".NS")]},
+            abroad=(),
+            source="openfigi",
+            asked_local=True,
+            asked_yahoo=False,
+            dead_symbol=dead,
+            local_hits=[{"ticker": "LGEL", "exch_code": "IS", "composite_figi": None}],
+            exchange_symbol=exchange,
+        )
+        return [s["symbol"] for s in symbols], [p["value"] for p in probes]
+
+    assert picked(dead=None, exchange=None) == (["LGEL.NS"], ["LGEL.NS"]), "the control"
+    assert picked(dead="LGEL.NS", exchange=None) == ([], ["LGEL.NS"])
+    assert picked(dead=None, exchange="LGEINDIA.NS") == (["LGEINDIA.NS"], ["LGEL.NS"])
+    assert picked(dead="LGEINDIA.NS", exchange="LGEINDIA.NS") == (["LGEL.NS"], ["LGEL.NS"])
+
+
 def test_a_symbol_the_provider_rejected_is_never_proposed_again() -> None:
     """OpenFIGI's pick comes first, so re-proposing a dead symbol is not merely useless: it also
     stops Yahoo's answer from ever being adopted. The control makes the two rules disagree — with

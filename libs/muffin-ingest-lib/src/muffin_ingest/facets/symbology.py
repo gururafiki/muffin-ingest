@@ -307,6 +307,7 @@ def plan_symbols(
     asked_yahoo: bool,
     dead_symbol: str | None,
     local_hits: Sequence[dict[str, Any]] = (),
+    exchange_symbol: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     """One security's ladder evidence → the rows to write.
 
@@ -370,6 +371,11 @@ def plan_symbols(
     `identifier_probe` held **0** `symbol/hit` rows beside **759** `symbol/miss` rows for
     securities that did hold a yfinance symbol — National Healthcare Properties among them, `NHP`
     adopted from the local rung and its probe reading `miss`. One ladder, one decision per scheme.
+
+    `exchange_symbol`, THE EXCHANGE'S OWN NAME FOR THE LINE, COMES FIRST where it is held
+    (`exchange_symbols`): OpenFIGI writes LG Electronics India the way Bloomberg does, `LGEL`, and
+    Yahoo knows it only as the exchange does, `LGEINDIA`. No rung found it, so none is recorded as
+    having.
     """
 
     probes: list[SymbolEvidence] = []
@@ -418,7 +424,7 @@ def plan_symbols(
     local = pick_local_symbol(country_iso2, matches, venues)
     local_value = (local or {}).get("symbol")
     home = pick_home_listing(country_iso2, yahoo_hits, venues)
-    if not any(v and v.upper() != dead for v in (local_value, home)):
+    if not any(v and v.upper() != dead for v in (exchange_symbol, local_value, home)):
         away = pick_line_abroad(country_iso2, matches, venues, abroad, home_is_dead=bool(dead))
         local_value = away or local_value
     for asked, provider, found in (
@@ -440,7 +446,8 @@ def plan_symbols(
     # A VALUE WITHOUT A QUESTION IS STILL NOT AN OBSERVATION, and it is reachable: the ticker
     # rung's own hits can name a local line while both symbol rungs were skipped. The adopted
     # symbol is written either way — it is a finding — and only the rungs that asked are observed.
-    value = next((v for v in (local_value, home) if v and v.upper() != dead), None)
+    candidates = (exchange_symbol, local_value, home)
+    value = next((v for v in candidates if v and v.upper() != dead), None)
     if value:
         symbol_rows.append(
             {"security_id": security_id, "provider_code": SYMBOL_PROVIDER, "symbol": value}
@@ -815,6 +822,29 @@ def current_symbols(conn: Any, security_ids: Sequence[str]) -> dict[str, str]:
         return {}
     with conn.cursor() as cur:
         cur.execute(CURRENT_SYMBOLS, (SYMBOL_PROVIDER, sorted(set(security_ids))))
+        return {sid: symbol for sid, symbol in cur.fetchall()}
+
+
+#: The regulators whose company id IS the exchange's symbol, and how Yahoo ends it. India only:
+#: Korea's, Taiwan's and Hong Kong's ids are codes OpenFIGI writes the same way.
+EXCHANGE_SYMBOLS = """
+select distinct on (security_id) security_id::text, filer_id || '.NS'
+  from market.security_filer
+ where source_code = 'nse' and security_id::text = any(%s)
+ order by security_id, filer_id
+"""
+
+
+def exchange_symbols(conn: Any, security_ids: Sequence[str]) -> dict[str, str]:
+    """security_id → the exchange's own symbol for it, as Yahoo spells it, where one is held.
+
+    NSE's registry names a company by ISIN, so this is no guess at a spelling. Measured 2026-12-30:
+    five Indian companies were asked for under a Bloomberg abbreviation and had no price at all;
+    Yahoo answers all five under these symbols."""
+    if not security_ids:
+        return {}
+    with conn.cursor() as cur:
+        cur.execute(EXCHANGE_SYMBOLS, (sorted(set(security_ids)),))
         return {sid: symbol for sid, symbol in cur.fetchall()}
 
 
