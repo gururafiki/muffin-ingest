@@ -323,6 +323,13 @@ _CURRENCY = re.compile(
 )
 
 
+#: A line about contracts or about one customer, spaces taken out: nothing that is sold.
+_CONTRACT = re.compile(
+    r"(?i)contract(assets?|liabilit)|performanceobligation|obligationsdeperformance"
+    r"|previouslyincluded|^(kund|customer|client|cliente|kunde)\d"
+)
+
+
 def _by_kind(
     facts: Sequence[segments.SegmentFact], names: sn.NoteVocabulary, axes: Mapping[str, str]
 ) -> list[segments.SegmentFact]:
@@ -331,8 +338,9 @@ def _by_kind(
     A list of places, two in three or more, is by region, whatever stands over it: Dynavox heads
     `Europa, Nordamerika, Övriga` in a row of the table, and it read as three products. A list of
     currencies (Mapfre) or of the times a sale counts at (`Tjänster överförda över tid`, twice, and
-    `vid en given tidpunkt`) is no split of what is sold, nor are the lines of a bank's income
-    statement (Swedbank's `Räntenetto`): its figures stay, unplaced.
+    `vid en given tidpunkt`) is no split of what is sold, nor are contract balances, customers
+    (`Kund 1`) or the lines of a bank's income statement (Swedbank's `Räntenetto`): its figures
+    stay, unplaced.
 
     ONE LIST IS JUDGED, the first a table states: Borregaard sets its regions over its product
     groups, two lists that each come to its revenue."""
@@ -352,7 +360,9 @@ def _by_kind(
             (none if (geography, *key[1:]) in splits else regions).add(key)
         elif (
             key[1] == "total_income" and 2 * sn.income_lines(lines, PREFIX) >= len(lines)
-        ) or 2 * sum(bool(_CURRENCY.match(m)) for m in members) >= len(members):
+        ) or 2 * sum(bool(_CURRENCY.match(m) or _CONTRACT.search(m)) for m in members) >= len(
+            members
+        ):
             none.add(key)
         elif all(_TIMING.search(m) for m in members):
             sold = [f.member_code.removeprefix(PREFIX).split()[0] for f, m in

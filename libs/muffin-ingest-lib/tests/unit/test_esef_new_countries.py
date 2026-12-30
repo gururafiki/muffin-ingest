@@ -349,6 +349,9 @@ def test_the_segments_own_names_with_other_figures_are_not_a_split_by_product() 
         # Legrand's two groups of countries, beside its regions.
         ((("Pays matures", "110"), ("Nouvelles économies", "40")), "geography"),
         ((("Euros", "90"), ("Dólar USA", "50"), ("Otras monedas", "10")), None),
+        ((("Contract assets", "50"), ("Contract liabilities", "100")), None),
+        ((("Kund 1", "50"), ("Övriga kunder", "100")), None),
+        ((("Militära kunder", "140"), ("Civila kunder", "10")), "products"),
         ((("Tjänster överförda till kund över tid, jämnt", "90"),
           ("Tjänster överförda till kund över tid, i takt", "50"),
           ("Tjänster överförda till kund vid en given tidpunkt", "10")), None),
