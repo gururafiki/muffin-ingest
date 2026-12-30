@@ -840,6 +840,17 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
         "geography",
         89,
     ),
+    # A German or Austrian company's home market and the rest.
+    ("member", "(?i)^(inland|ausland)$", "geography", 88),
+    ("member", "(?i)^skandinavia\\b", "geography", 86),  # YIT
+    # Thule's `Region Europe & RoW` and `Region Americas`.
+    (
+        "member",
+        "(?i)^region(en)? (europ|nord|syd|ameri|rest|asi|väst|öst|cent|mid|mitt|"
+        "south|north|east|west)",
+        "geography",
+        87,
+    ),
     *(("revenue_member", names, "geography", rank) for rank, names in MORE_PLACES),
     # Regions as the reports print them, in every language: AAK's `Nord- och Sydamerika`.
     (

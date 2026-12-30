@@ -23,7 +23,7 @@ import datetime as dt
 import json
 import re
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence, Set
+from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass, replace
 from typing import Any, Literal
 
@@ -96,6 +96,7 @@ def build_vocabulary(
         spaced=True,
         split_words=True,
         concept_decides=True,
+        countries=tuple(sn.Heading(p, r) for p, r in by_rule.get("revenue_member", [])),
     )
     bank_concepts = tuple((r, p) for p, r in by_rule.get("bank_concept", []))
     signals = tuple(p for p, _ in by_rule.get("bank_signal", []))
@@ -103,11 +104,11 @@ def build_vocabulary(
         note=note,
         blocks=tuple(p for p, role in by_rule["block"] if role != "revenue"),
         revenue_blocks=tuple(p for p, role in by_rule["block"] if role == "revenue"),
-        revenue_members=tuple(sn.Heading(p, r) for p, r in by_rule.get("revenue_member", [])),
+        revenue_members=note.countries,
         axes=axis_by_kind,
         parser_version=parser_version,
         bank_note=(
-            replace(note, concepts=bank_concepts + note.concepts)
+            replace(note, concepts=bank_concepts + note.concepts, bank=True)
             if bank_concepts and signals
             else None
         ),
@@ -310,9 +311,17 @@ def _revenue_note(
             note = _note_of(
                 tables, anchors, names, axes, unit,
                 own=own, unnamed="product", known=known, by_subject=own,
+                is_total=is_tagged if own else None, least=_LEAST_OF_REVENUE,
             )  # fmt: skip
-            split = [f for f in note.facts if f.partition_id]
-            if split and (not own or all(is_tagged(f.reconciled_to) for f in split)):
+            if own:
+                # (Each split on its own: Ithaca's note also adds up a year's barrels, and with one
+                # total untagged its products were dropped.)
+                facts_kept = [
+                    f if is_tagged(f.reconciled_to) else replace(f, partition_id=0)
+                    for f in note.facts
+                ]
+                note = replace(note, facts=facts_kept)
+            if any(f.partition_id for f in note.facts):
                 break
         else:
             continue
@@ -453,6 +462,43 @@ def _with_revenue_note(head: ReportRead, revenue: ReportRead) -> tuple[ReportRea
     return ReportRead(head.block, note), again
 
 
+#: A tag that states a year's top line, or most of one: revenue, sales, a landlord's rents, a
+#: broker's fees, a bank's income.
+_TOP_LINE = re.compile(
+    r"^(?!.*(Interest|Comprehensive|Cost|Expense|Adjust|Receipt|Tax|Proceeds|Profit|Percent|Deferred"
+    r"|Investing|Loss|Payment|PerShare))(\w*(Revenue|Sales|SaleOf|Turnover)\w*|RentalIncome\w*"
+    r"|FeeAndCommissionIncome|\w*OperatingIncome|GrossIncome)$"
+)
+#: What a split's total may be of the largest such tag. Measured over 6,800 splits on 2026-12-30:
+#: every one under a tenth was wrong (PostNL's other income, Billerud's, a unit a thousand off),
+#: and the smallest right one stood at 0.17; Mapfre's, at 130, is right too, for it tags little.
+_LEAST, _MOST = 0.15, 1000.0
+#: In the revenue note, which holds tables of every small thing sold.
+_LEAST_OF_REVENUE = 0.3
+
+
+def _of_size(
+    facts: Sequence[segments.SegmentFact], anchors: Sequence[sn.Anchor], least: float
+) -> list[segments.SegmentFact]:
+    """The facts, with a split of revenue or income unplaced where its total is no size of the
+    company's for that year. Its figures stay."""
+    top: dict[str, float] = {}
+    for a in anchors:
+        if a.start and a.end and _TOP_LINE.match(a.local_name) and sn.is_year(a.start, a.end):
+            top[a.end] = max(top.get(a.end, 0.0), a.value)
+    refused = {
+        sn.split_key(f)
+        for f in facts
+        if f.partition_id and f.metric_code in sn.LEARNS_FROM and f.reconciled_to is not None
+        and (whole := top.get(str(f.period_ending), 0.0)) > 0
+        and not least <= f.reconciled_to / whole <= _MOST
+    }  # fmt: skip
+    return [
+        replace(f, partition_id=0, reconciled_to=None) if sn.split_key(f) in refused else f
+        for f in facts
+    ]
+
+
 def _note_of(
     text: str,
     anchors: Sequence[sn.Anchor],
@@ -465,8 +511,10 @@ def _note_of(
     unnamed: str = "business",
     known: Set[str] = frozenset(),
     by_subject: bool = False,
+    is_total: Callable[[float], bool] | None = None,
+    least: float = _LEAST,
 ) -> sn.NoteRead:
-    return sn.read_note(
+    note = sn.read_note(
         text,
         anchors,
         names,
@@ -482,7 +530,9 @@ def _note_of(
         unnamed=unnamed,
         known=known,
         by_subject=by_subject,
+        is_total=is_total,
     )
+    return replace(note, facts=_of_size(note.facts, anchors, least))
 
 
 def _segment_blocks(
@@ -557,12 +607,15 @@ def _with_every_place(
     return every if kept and len(two) >= len(one) else short
 
 
+#: A sign of the page's own font after a figure: SpareBank 1 SMN sets one after every amount.
+_SIGN = re.compile(r"(?<=[\d)%\u2013-])[\ue000-\uf8ff]{1,2}(?=\s*<)")
 _STARS = re.compile(r"(?<=[\w)]) ?\*{1,4}(?=</td>)")
 
 
 def _as_tables(text: str) -> str:
     """The block, with a page converted from PDF rebuilt as tables: by the distances its style
     states, or by its lines where only classes place them."""
+    text = _SIGN.sub("", text)
     placed = positioned.placed_lines(text)
     if placed > positioned.PAGE:
         rebuilt = positioned.rebuild(text)

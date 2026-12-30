@@ -188,3 +188,53 @@ def test_a_table_of_one_year_is_read_whatever_its_corner_says() -> None:
         assert set(_read(_table([[corner, "2025"], *rows], "Revenue"))) == {"esef:products"}, corner
     # A row that is no corner stays a figure: 2025 employees are nobody's year.
     assert _read(_table([["Employees", "2025"], *rows], "Revenue")) == {}
+
+
+def test_a_subtotal_the_report_does_not_tag_does_not_stand_for_its_total() -> None:
+    """Hydro's products come to 211,125 m before what its price hedges took off, and to the
+    207,971 m it tags after: the first is no figure of its accounts, and read first it left the
+    table with no split at all."""
+    note = _table(
+        [
+            ["NOK millioner", "2025", "2024"],
+            ["Pressbolt", "134.731", "130.632"],
+            ["Aluminiumoksid", "76.394", "73.476"],
+            ["Sum driftsinntekter fra kontrakter med kunder", "211.125", "204.108"],
+            ["Andre driftsinntekter", "(3.154)", "(472)"],
+            ["Sum driftsinntekter", "207.971", "203.636"],
+        ]
+    )
+    assert _read(note, tagged=207_971_000_000) == {
+        "esef:products": {
+            "Pressbolt": 134_731_000.0,
+            "Aluminiumoksid": 76_394_000.0,
+            "Andre driftsinntekter": -3_154_000.0,
+        }
+    }
+
+
+def test_countries_beside_regions_are_no_businesses() -> None:
+    """OEM's segments are three regions; its customers' countries stand under the same heading.
+    (Its tagged figure holds other income, so each table is read by its own total.)"""
+    regions = _table(
+        [
+            ["MSEK", "Sverige", "Finland, Baltikum och Kina", "Övriga Europa", "Totalt"],
+            ["Extern nettoomsättning", "3102", "978", "1238", "5318"],
+        ],
+        "Rörelsesegment 2025",
+    )
+    countries = _table(
+        [
+            ["MSEK", "2025"],
+            ["Sverige", "3089"],
+            ["Finland", "910"],
+            ["Irland", "308"],
+            ["Storbritannien", "232"],
+            ["Polen", "779"],
+            ["Nettoomsättning", "5318"],
+        ],
+        "Rörelsesegment",
+    )
+    splits = _read("", regions + countries, tagged=5_600_000_000)
+    assert set(splits) == {"esef:geography"}, splits
+    assert splits["esef:geography"]["Övriga Europa"] == 1_238_000.0

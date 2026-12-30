@@ -150,9 +150,14 @@ def test_a_named_sum_is_the_only_one_read_under_a_heading() -> None:
 
 
 def test_a_total_that_names_something_else_is_no_revenue() -> None:
-    """GSK's `Total impairment` stands under `Turnover and segment information continued`."""
+    """GSK's `Total impairment` stands under `Turnover and segment information continued`; its
+    three segments come to its turnover, 31,376 m."""
     splits = _splits("gsk_2024-12-31.json.gz")
-    assert ("segments", "2024", "revenue") not in splits
+    assert splits[("segments", "2024", "revenue")] == {
+        "Vaccines": 9_138.0,
+        "Specialty Medicines": 11_810.0,
+        "General Medicines": 10_428.0,
+    }
     assert splits[("geography", "2024", "revenue")]["US"] == 16_384.0
 
 
