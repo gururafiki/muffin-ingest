@@ -351,6 +351,12 @@ def test_the_segments_own_names_with_other_figures_are_not_a_split_by_product() 
         ((("Euros", "90"), ("Dólar USA", "50"), ("Otras monedas", "10")), None),
         ((("Contract assets", "50"), ("Contract liabilities", "100")), None),
         ((("Kund 1", "50"), ("Övriga kunder", "100")), None),
+        # OMV's revenue under IFRS 15 and beside it; Athens Water's by time.
+        ((("Umsätze aus Kundenverträgen", "140"), ("Umsätze aus anderen Quellen", "10")), None),
+        ((("Σε βάθος χρόνου", "140"), ("Σε δεδομένη χρονική στιγμή", "10")), None),
+        # Frequentis adds its small orders to its continents.
+        ((("Europa", "90"), ("Amerikas", "40"), ("Australien/Pazifik", "15"),
+          ("Kleinaufträge", "5")), "geography"),
         ((("Militära kunder", "140"), ("Civila kunder", "10")), "products"),
         ((("Tjänster överförda till kund över tid, jämnt", "90"),
           ("Tjänster överförda till kund över tid, i takt", "50"),

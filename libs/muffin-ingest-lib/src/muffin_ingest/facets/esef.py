@@ -314,6 +314,7 @@ def _revenue_note(
 _TIMING = re.compile(
     r"(?i)pointintime|overtime|overaperiod|övertid|overtid|tidpunkt|tidspunkt|tillfälle"
     r"|unmoment|progressivement|ajankulu|ajanhetk|momentodeltiempo|alolargodeltiempo"
+    r"|zeitpunkt|zeitraum|χρονικ[ήη]στιγμ|β[άα]θοςχρ[όο]νου|π[άα]ροδοτουχρ[όο]νου|aolongodotempo"  # noqa: RUF001
 )
 #: A currency's name, spaces taken out.
 _CURRENCY = re.compile(
@@ -327,6 +328,11 @@ _CURRENCY = re.compile(
 _CONTRACT = re.compile(
     r"(?i)contract(assets?|liabilit)|performanceobligation|obligationsdeperformance"
     r"|previouslyincluded|^(kund|customer|client|cliente|kunde)\d"
+    # What IFRS 15 covers beside what it does not: Viohalco's sales and its rents, OMV's `Umsätze
+    # aus Kundenverträgen` and `aus anderen Quellen`.
+    r"|contractswithcustomers|kundenvertr[äa]g|vertr[äa]genmitkund|avtalmedkunder"
+    r"|contrats(aveclesclients|conclusavec)|contrato?scom?clientes|contratticoni?clienti"
+    r"|συμβ[άα]σειςμεπελ[άα]τες"
 )
 
 
