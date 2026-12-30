@@ -28,6 +28,7 @@ from muffin_ingest.providers.documents import Document
 
 from muffin_ingest_dagster.defs.esef import automation, core, raw
 from muffin_ingest_dagster.defs.esef.partitions import ESEF_FILER_PARTITION
+from muffin_ingest_dagster.defs.segments.partitions import on_floor
 from muffin_ingest_dagster.lib.io_managers import ParquetIOManager, RawStore
 from muffin_ingest_dagster.lib.resources import Postgres
 
@@ -528,3 +529,42 @@ def test_the_floor_asks_every_filer_never_collected() -> None:
     assert covered >= set(grid[5:])
     assert all(r.run_key and r.run_key.startswith("2026-11-28:") for r in runs)
     assert all(r.tags["dagster/max_runtime"] == "3600" for r in runs)
+
+
+def test_a_filer_the_index_left_unanswered_is_asked_the_next_day(
+    tmp_path: Path, index: Index
+) -> None:
+    """Raiffeisen's list went unanswered on 2026-12-30: its partition was materialised all the same,
+    so its floor day, up to thirty days on, was its next visit."""
+    with dg.instance_for_test() as instance:
+        instance.add_dynamic_partitions(ESEF_FILER_PARTITION, [LOREAL, INDITEX])
+        # A day that is neither's floor day, so only an unanswered visit makes one due.
+        day = next(
+            d
+            for d in (datetime(2027, 1, n, 9, 15, tzinfo=UTC) for n in range(1, 29))
+            if not any(on_floor(key, d.date()) for key in (LOREAL, INDITEX))
+        )
+
+        def asked() -> list[str]:
+            with dg.build_schedule_context(
+                instance=instance, scheduled_execution_time=day
+            ) as context:
+                runs = automation.esef_filers_floor(context)
+            assert isinstance(runs, list)
+            return [r.tags[ASSET_PARTITION_RANGE_START_TAG] for r in runs]
+
+        served = index.lists[LOREAL]
+        index.lists[LOREAL] = xbrl_org.XbrlOrgTransport("HTTP 504")
+        assert run(tmp_path, instance, [LOREAL]).success
+        assert run(tmp_path, instance, [INDITEX]).success
+        assert automation.short_filers(instance, datetime.now(UTC)) == {LOREAL}
+        assert asked() == [LOREAL]
+        # The newest visit decides: a report left out counts, and an answer settles it.
+        index.lists[LOREAL] = served
+        index.reports[f"/{LO24}.json"] = xbrl_org.XbrlOrgTransport("HTTP 504")
+        assert run(tmp_path, instance, [LOREAL]).success
+        assert automation.short_filers(instance, datetime.now(UTC)) == {LOREAL}
+        index.reports[f"/{LO24}.json"] = (200, REPORT, False)
+        assert run(tmp_path, instance, [LOREAL]).success
+        assert automation.short_filers(instance, datetime.now(UTC)) == set()
+        assert asked() == []
