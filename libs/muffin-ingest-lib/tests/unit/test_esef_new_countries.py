@@ -185,6 +185,46 @@ def test_the_next_year_s_table_is_no_second_half() -> None:
     assert splits[("geography", "2024", "total_income")]["Poland"] == 1_346.9
 
 
+def test_segments_and_markets_in_portuguese() -> None:
+    """Corticeira Amorim's wordings, its table named only by the prose that also reconciles it."""
+    note = (
+        "<p>Indicadores por segmento, e a reconciliação para os consolidados:</p>"
+        + _table(
+            ("", "", "", "", "milhares de euros", ""),
+            ("2025", "Amorim Florestal", "Amorim Cork", "Outros", "Ajusta mentos", "Consoli dado"),
+            ("Vendas clientes exterior", "7 038", "141 562", "1 400", "-", "150 000"),
+            ("Vendas outros segmentos", "215 230", "15 431", "974", "\u2212 231 635", "-"),
+            ("Vendas totais", "222 268", "156 993", "2 374", "\u2212 231 635", "150 000"),
+        )
+        + "<p>Distribuição das vendas por mercado</p>"
+        + _table(
+            ("", "milhares de euros", ""), ("Mercados", "2025", "%"),
+            ("União Europeia", "90 000", "60,0%"), ("dos quais: Portugal", "9 000", "6,0%"),
+            ("Resto da Europa", "20 000", "13,3%"), ("EUA", "40 000", "26,7%"),
+            ("Total", "150 000", "100%"),
+        )
+    )  # fmt: skip
+    splits = _splits(esef.read_report(_report({2025: 150}, note), VOCABULARY))
+    assert {k: {m: round(v, 1) for m, v in lines.items() if v} for k, lines in splits.items()} == {
+        ("segments", "2025", "revenue"): {
+            "Amorim Florestal": 7.0, "Amorim Cork": 141.6, "Outros": 1.4,
+        },
+        ("geography", "2025", "revenue"): {
+            "União Europeia": 90.0, "Resto da Europa": 20.0, "EUA": 40.0,
+        },
+    }  # fmt: skip
+
+
+def test_segments_in_icelandic() -> None:
+    note = "<p>Starfsþættir (í þús. evra)</p>" + _table(
+        ("2025", "Farsímaþjónusta", "Vörusala", "Samtals"),
+        ("Rekstrartekjur ........", "100.000", "50.000", "150.000"),
+        ("Rekstrarhagnaður ......", "20.000", "10.000", "30.000"),
+    )
+    splits = _splits(esef.read_report(_report({2025: 150}, note), VOCABULARY))
+    assert splits[("segments", "2025", "revenue")] == {"Farsímaþjónusta": 100, "Vörusala": 50}
+
+
 # ── A list of countries under the segments' heading ───────────────────────────────────────────
 
 
@@ -351,6 +391,12 @@ def test_the_segments_own_names_with_other_figures_are_not_a_split_by_product() 
         ((("Euros", "90"), ("Dólar USA", "50"), ("Otras monedas", "10")), None),
         ((("Contract assets", "50"), ("Contract liabilities", "100")), None),
         ((("Kund 1", "50"), ("Övriga kunder", "100")), None),
+        # OMV's revenue under IFRS 15 and beside it; Athens Water's by time.
+        ((("Umsätze aus Kundenverträgen", "140"), ("Umsätze aus anderen Quellen", "10")), None),
+        ((("Σε βάθος χρόνου", "140"), ("Σε δεδομένη χρονική στιγμή", "10")), None),
+        # Frequentis adds its small orders to its continents.
+        ((("Europa", "90"), ("Amerikas", "40"), ("Australien/Pazifik", "15"),
+          ("Kleinaufträge", "5")), "geography"),
         ((("Militära kunder", "140"), ("Civila kunder", "10")), "products"),
         ((("Tjänster överförda till kund över tid, jämnt", "90"),
           ("Tjänster överförda till kund över tid, i takt", "50"),
