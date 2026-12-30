@@ -481,16 +481,22 @@ def _of_size(
     facts: Sequence[segments.SegmentFact], anchors: Sequence[sn.Anchor], least: float
 ) -> list[segments.SegmentFact]:
     """The facts, with a split of revenue or income unplaced where its total is no size of the
-    company's for that year. Its figures stay."""
+    company's for that year, or for the nearest year it tags. Its figures stay."""
     top: dict[str, float] = {}
     for a in anchors:
         if a.start and a.end and _TOP_LINE.match(a.local_name) and sn.is_year(a.start, a.end):
             top[a.end] = max(top.get(a.end, 0.0), a.value)
+
+    def of_year(end: str) -> float:
+        # (NOS states a quarter of 2021 beside 2022 and 2023, and tags nothing for 2021.)
+        near = min(top, key=lambda e: abs(int(e[:4]) - int(end[:4])), default="")
+        return top.get(end, top.get(near, 0.0))
+
     refused = {
         sn.split_key(f)
         for f in facts
         if f.partition_id and f.metric_code in sn.LEARNS_FROM and f.reconciled_to is not None
-        and (whole := top.get(str(f.period_ending), 0.0)) > 0
+        and (whole := of_year(str(f.period_ending))) > 0
         and not least <= f.reconciled_to / whole <= _MOST
     }  # fmt: skip
     return [

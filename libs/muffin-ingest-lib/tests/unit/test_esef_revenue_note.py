@@ -238,3 +238,17 @@ def test_countries_beside_regions_are_no_businesses() -> None:
     splits = _read("", regions + countries, tagged=5_600_000_000)
     assert set(splits) == {"esef:geography"}, splits
     assert splits["esef:geography"]["Övriga Europa"] == 1_238_000.0
+
+
+def test_how_long_leases_run_is_no_list_of_what_is_sold() -> None:
+    """Its total is the revenue the report tags, and it is no split of it."""
+    note = _table(
+        [
+            ["EUR 1.000", "2025"],
+            ["Binnen één jaar", "2.100.000"],
+            ["Tussen één en vijf jaar", "900.000"],
+            ["Meer dan vijf jaar", "132.128"],
+            ["Totaal", "3.132.128"],
+        ]
+    )
+    assert _read(note) == {}
