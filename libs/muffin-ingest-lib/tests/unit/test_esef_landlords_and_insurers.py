@@ -229,6 +229,57 @@ def test_the_first_rows_are_summed_only_to_the_tagged_figure() -> None:
         assert sn._top_summed(table, [_anchor(tagged)], VOCABULARY.note, None) is None
 
 
+def test_the_first_rows_are_not_summed_past_a_heading_or_to_a_small_figure() -> None:
+    head = ["NOK million", "Retail", "Corporate", "Total"]
+    interest, fees = ["Net interest", "2701", "2329", "5030"], ["Net fees", "798", "632", "1430"]
+    whole = _table(head, interest, fees)
+    assert sn._top_summed(whole, [_anchor(6460e6)], VOCABULARY.note, None) is not None
+    parted = _table(head, interest, ["Balance sheet", "", "", ""], fees)
+    assert sn._top_summed(parted, [_anchor(6460e6)], VOCABULARY.note, None) is None
+    # Three digits come to some tagged figure by chance.
+    small = _table(head, ["Net interest", "40", "30", "70"], ["Net fees", "20", "10", "30"])
+    assert sn._top_summed(small, [_anchor(100e6)], VOCABULARY.note, None) is None
+
+
+def test_a_total_over_its_parts() -> None:
+    head = ["SEK m", "2025", "2024"]
+    total, retail, cards = ["Net sales", "10", "9"], ["Retail", "7", "5"], ["Cards", "3", "4"]
+    last = sn._total_last(_table(head, total, retail, cards, ["Profit", "1", "1"]), VOCABULARY.note)
+    assert last is not None
+    assert last.rows == [head, retail, cards, ["Revenue", "10", "9"]]
+    for rows in (
+        [total, ["Retail", "10", "9"]],  # one part is the same figure again
+        [total, ["Retail", "7", ""], ["Cards", "3", "9"]],  # a part states nothing for a year
+        [["Costs", "10", "9"], retail, cards],
+    ):
+        assert sn._total_last(_table(head, *rows), VOCABULARY.note) is None
+    one_year = _table(["SEK m", "2025"], *([c[0], c[1]] for c in (total, retail, cards)))
+    assert sn._total_last(one_year, VOCABULARY.note) is None
+
+
+def test_a_tagged_revenue_comes_before_what_stands_for_one() -> None:
+    table = _table(
+        ["SEK million", "Offices", "Shops", "Total"],
+        ["Rental income", "5000", "4000", "9000"],
+        ["Revenue", "5500", "4500", "10000"],
+    )
+    tags = [_tag("RentalIncome", 9000e6), _tag("Revenue", 10_000e6)]
+    for order in (tags, tags[::-1]):
+        ((line, _, _),) = sn._own_lines(table, order, VOCABULARY.note, 1e6)
+        assert dict(line.members) == {"Offices": 5500.0, "Shops": 4500.0}
+
+
+def test_a_bank_s_income_is_not_held_to_its_insurance_arm_s() -> None:
+    table = _table(
+        ["EUR million 2025", "Life", "Other", "Total"], ["Total income", "2000", "1100", "3100"]
+    )
+    tags = [_tag("Revenue", 10_000e6), _tag("InsuranceRevenue", 3000e6)]
+    assert VOCABULARY.bank_note is not None
+    assert VOCABULARY.bank_note.bank and not VOCABULARY.note.bank
+    assert sn._own_lines(table, tags, VOCABULARY.note, 1e6)
+    assert not sn._own_lines(table, tags, replace(VOCABULARY.note, bank=True), 1e6)
+
+
 def test_a_year_down_a_table_keeps_the_names_set_over_it() -> None:
     first = ["", "Retail", "Cards"]
     rows = [first, ["2025", "", ""], ["Income", "5", "2"]]
@@ -240,6 +291,9 @@ def test_a_year_down_a_table_keeps_the_names_set_over_it() -> None:
     ]
     plain = _table(*rows, ["2024", "", ""], ["Income", "4", "1"])
     assert [t.rows[0] for t in sn._years_down(plain)] == [first, first]
+    # A heading over the year is no row of names.
+    headed = _table(*rows, ["Group", "", ""], ["2024", "", ""], ["Income", "4", "1"])
+    assert [t.rows[0] for t in sn._years_down(headed)] == [first, first]
 
 
 def test_a_printed_total_may_miss_its_parts_by_what_rounding_explains() -> None:
@@ -350,8 +404,33 @@ def test_a_split_of_no_size_of_the_company_s_is_not_placed() -> None:
     assert placed(facts) == {"one division", "all"}
     assert placed(facts, 0.3) == {"all"}
     assert placed(split("a unit off", 40_488e12)) == set()
-    # A year the report tags nothing for says nothing of a size.
-    assert placed(split("other", 248e6, "2020-12-31")) == {"other"}
+    # A year the report tags nothing for is held to the nearest that it does; with none, to nothing.
+    assert placed(split("other", 248e6, "2024-12-31")) == set()
+    assert {f.partition_id for f in esef._of_size(split("other", 248e6), [], 0.15)} == {1}
+
+
+def test_other_income_and_a_quarter_are_not_served_as_a_year_s_revenue() -> None:
+    billerud = _splits("billerud_2025-12-31")
+    assert {axis for axis, _ in billerud} == {"geography"}
+    assert billerud[("geography", "2025-12-31")]["Region Europa"] == 25_640.0
+    # NOS prints its fourth quarter beside its year, and two years of quarters.
+    nos = _splits("nos_2023-12-31")
+    services = "Receitas de serviços de comunicações i"
+    assert {year: lines[services] for (_, year), lines in nos.items()} == {
+        "2023-12-31": 1351.3,
+        "2022-12-31": 1276.8,
+    }
+
+
+def test_a_subtotal_of_a_revenue_note_leaves_its_whole_table_to_be_read() -> None:
+    """Ithaca's oil, gas and condensate come to 2,732 m, a figure it does not tag; its whole table
+    comes to the 2,946.5 m that it does."""
+    splits = _splits("ithaca_2025-12-31")
+    assert set(splits) == {("products", "2025-12-31"), ("products", "2024-12-31")}
+    this_year = splits[("products", "2025-12-31")]
+    assert this_year["Oil sales"] == 1533.7
+    assert this_year["Tariff income"] == 30.2
+    assert len(this_year) == 10
 
 
 @pytest.mark.parametrize(
@@ -389,6 +468,7 @@ def test_the_years_a_text_names(text: str, years: set[int]) -> None:
         ["Hyresintäkter uthyrningsbara lokaler", "Övriga intäkter"],
         ["Kontrakterade intäkter", "Övriga förvaltningsintäkter"],
         ["United States", "Kingdom Rest of", "United world"],
+        ["United Other", "Kingdom reconciling"],
         ["Scandinavie (Norvège) ; Ibérie (Espagne)", "France", "Italie"],
         ["Freight Services", "Assets &"],  # Norden's header, broken off
     ],
