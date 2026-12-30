@@ -311,7 +311,7 @@ def _revenue_note(
             note = _note_of(
                 tables, anchors, names, axes, unit,
                 own=own, unnamed="product", known=known, by_subject=own,
-                is_total=is_tagged if own else None,
+                is_total=is_tagged if own else None, least=_LEAST_OF_REVENUE,
             )  # fmt: skip
             if own:
                 # (Each split on its own: Ithaca's note also adds up a year's barrels, and with one
@@ -462,6 +462,43 @@ def _with_revenue_note(head: ReportRead, revenue: ReportRead) -> tuple[ReportRea
     return ReportRead(head.block, note), again
 
 
+#: A tag that states a year's top line, or most of one: revenue, sales, a landlord's rents, a
+#: broker's fees, a bank's income.
+_TOP_LINE = re.compile(
+    r"^(?!.*(Interest|Comprehensive|Cost|Expense|Adjust|Receipt|Tax|Proceeds|Profit|Percent|Deferred"
+    r"|Investing|Loss|Payment|PerShare))(\w*(Revenue|Sales|SaleOf|Turnover)\w*|RentalIncome\w*"
+    r"|FeeAndCommissionIncome|\w*OperatingIncome|GrossIncome)$"
+)
+#: What a split's total may be of the largest such tag. Measured over 6,800 splits on 2026-12-30:
+#: every one under a tenth was wrong (PostNL's other income, Billerud's, a unit a thousand off),
+#: and the smallest right one stood at 0.17; Mapfre's, at 130, is right too, for it tags little.
+_LEAST, _MOST = 0.15, 1000.0
+#: In the revenue note, which holds tables of every small thing sold.
+_LEAST_OF_REVENUE = 0.3
+
+
+def _of_size(
+    facts: Sequence[segments.SegmentFact], anchors: Sequence[sn.Anchor], least: float
+) -> list[segments.SegmentFact]:
+    """The facts, with a split of revenue or income unplaced where its total is no size of the
+    company's for that year. Its figures stay."""
+    top: dict[str, float] = {}
+    for a in anchors:
+        if a.start and a.end and _TOP_LINE.match(a.local_name) and sn.is_year(a.start, a.end):
+            top[a.end] = max(top.get(a.end, 0.0), a.value)
+    refused = {
+        sn.split_key(f)
+        for f in facts
+        if f.partition_id and f.metric_code in sn.LEARNS_FROM and f.reconciled_to is not None
+        and (whole := top.get(str(f.period_ending), 0.0)) > 0
+        and not least <= f.reconciled_to / whole <= _MOST
+    }  # fmt: skip
+    return [
+        replace(f, partition_id=0, reconciled_to=None) if sn.split_key(f) in refused else f
+        for f in facts
+    ]
+
+
 def _note_of(
     text: str,
     anchors: Sequence[sn.Anchor],
@@ -475,8 +512,9 @@ def _note_of(
     known: Set[str] = frozenset(),
     by_subject: bool = False,
     is_total: Callable[[float], bool] | None = None,
+    least: float = _LEAST,
 ) -> sn.NoteRead:
-    return sn.read_note(
+    note = sn.read_note(
         text,
         anchors,
         names,
@@ -494,6 +532,7 @@ def _note_of(
         by_subject=by_subject,
         is_total=is_total,
     )
+    return replace(note, facts=_of_size(note.facts, anchors, least))
 
 
 def _segment_blocks(

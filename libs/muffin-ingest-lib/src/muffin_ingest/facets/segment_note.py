@@ -2563,8 +2563,9 @@ _FLOWS = frozenset({"revenue", "total_income", "operating_income"})
 #: Letters of a font that maps to no text: Gamma (2025) sets one line of its products in them.
 _PRIVATE_USE = "\ue000-\uf8ff"
 #: Or a sentence, or a list, of the text set beside the table: Klépierre's `Scandinavie (…) ; Ibérie
-#: (…) ;` ran into `France`.
-_NOT_TEXT = re.compile(f"[{_PRIVATE_USE}]{{3}}|\u2022| ; |[;&]$")
+#: (…) ;` ran into `France`. Or one that begins with the end of its neighbour's: Balfour Beatty's
+#: `Kingdom Rest of`.
+_NOT_TEXT = re.compile(f"[{_PRIVATE_USE}]{{3}}|\u2022| ; |[;&]$|^Kingdom (?!of )|\\bRest of$")
 #: What one contract or one year's figure is made of, no part of a company: how long a lease still
 #: runs (Xior), what insurance revenue is recognised for (Ageas's accounts under IFRS 17), a rent
 #: and its discounts.
@@ -2574,12 +2575,36 @@ _NOT_A_PART = re.compile(
     r"|mellom|mer enn|inden(for)?|mellem|mere end|alle|yli|bis|zwischen|über)\b.*\b"
     r"(years?|jaar|ans?|anni|anno|años?|år|vuo\w+|jahre?n?)\b"
     r"|^(added value|raw materials\b.*)$"
+    # A balance rolled forward (Bridgepoint), a figure and what was added to it (BT, Eramet, Poste).
+    r"|^(opening|closing) balance|^ingående balans|specific items|^fy( \d+)?$|^changes?$"
+    r"|^variazion[ei]$|affaires aju|^adjusted revenue"
     r"|contractual service margin|risk adjustment|retrospective approach|date of transition"
     r"|insurance (acquisition|service expenses)|expected incurred|experience adjustment"
     r"|marge sur services|ajustement au titre du risque|servicemarge|risikoanpassung"
     r"|margine sui servizi|aggiustamento per il rischio|margen de servicio|ajuste de riesgo"
-    r"|^(gross rents?|loyers( bruts)?|huur|bruttohuur|canoni|rentas|huurkorting\w*)$"
 )
+#: What a landlord's rents are called as a line of their own, and what stands beside them that is no
+#: other business: its other income, its tenants' charges and discounts.
+_A_RENT = re.compile(
+    r"(?i)^(gross rents?|loyers( bruts)?|huur|bruttohuur|canoni|rentas"
+    r"|hyresintäkter\b.*|kontrakterade intäkter)$"
+)
+_BESIDE_A_RENT = re.compile(
+    r"(?i)^(övriga|autres|overige|other|service)\b.*(intäkter|revenus|opbrengsten|income|revenues?)"
+    r"|intäkter$|locatifs$|korting|vergoeding|discount"
+)
+
+
+def _are_pieces(names: Sequence[str]) -> bool:
+    """Whether the names are mostly what one figure is made of, or a landlord's rents beside
+    nothing but its other income (Corem, Gecina). Fabege's rents beside the homes it sells are two
+    businesses."""
+    if 2 * sum(bool(_NOT_A_PART.search(n)) for n in names) >= max(len(names), 1):
+        return True
+    rents = [bool(_A_RENT.search(n)) for n in names]
+    return any(rents) and all(
+        rent or _BESIDE_A_RENT.search(n) for n, rent in zip(names, rents, strict=True)
+    )
 
 
 def income_lines(facts: Sequence[SegmentFact], prefix: str) -> int:
@@ -2598,10 +2623,9 @@ def _no_split(members: Sequence[tuple[str, float]]) -> bool:
     )
     taken_off = len(held) == 2 and min(value for _, value in held) < 0
     unreadable = any(_NOT_TEXT.search(name) for name, _ in held)
-    pieces = sum(bool(_NOT_A_PART.search(name)) for name, _ in held)
     return (
         2 * sum(income) >= len(held)
-        or 2 * pieces >= len(held)
+        or _are_pieces([name for name, _ in held])
         or parts < 2
         or taken_off
         or unreadable
@@ -2629,8 +2653,7 @@ def _demoted(facts: list[SegmentFact], fewest: int = 1) -> list[SegmentFact]:
         # A FLOW IS NOT AT AN INSTANT: KBC's units (FY2022) were held to a balance-sheet figure.
         dated = group[0].period_type == "instant" and group[0].metric_code in _FLOWS
         unread = any(_NOT_TEXT.search(n) for n in names)
-        unread = unread or 2 * sum(bool(_NOT_A_PART.search(n)) for n in names) >= max(len(names), 1)
-        if names and (parts < fewest or results > 1 or dated or unread):
+        if names and (parts < fewest or results > 1 or dated or unread or _are_pieces(names)):
             refused |= {id(f) for f in group}
     return [
         replace(f, partition_id=0, reconciled_to=None) if id(f) in refused else f for f in facts
@@ -2865,6 +2888,10 @@ def _lists_places(facts: Sequence[SegmentFact], vocabulary: NoteVocabulary) -> b
 
 def _days(start: str, end: str) -> int:
     return (date.fromisoformat(end[:10]) - date.fromisoformat(start[:10])).days
+
+
+def is_year(start: str, end: str) -> bool:
+    return 330 <= _days(start, end) <= 380
 
 
 def read_note(

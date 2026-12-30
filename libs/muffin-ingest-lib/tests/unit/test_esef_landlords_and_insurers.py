@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from muffin_ingest.facets import esef
+from muffin_ingest.facets import esef, segments
 from muffin_ingest.facets import segment_note as sn
 from tests.unit import esef_rules
 
@@ -317,6 +317,43 @@ def test_what_stands_for_a_revenue() -> None:
     assert names([half], []) == []
 
 
+def test_a_split_of_no_size_of_the_company_s_is_not_placed() -> None:
+    """Billerud breaks down 248 m of other income under a total it tags, beside 40,488 m of sales;
+    a unit a thousand off stands as far from the tags on the other side."""
+
+    def split(axis: str, total: float, end: str = "2025-12-31") -> list[segments.SegmentFact]:
+        return [
+            segments.SegmentFact(
+                axis=axis,
+                member_code=f"esef:{name}",
+                metric_code="revenue",
+                period_type="annual",
+                period_start=f"{end[:4]}-01-01",
+                period_ending=end,
+                value=total / 2,
+                currency="SEK",
+                parent_axis=None,
+                parent_member=None,
+                reconciled_to=total,
+                partition_id=1,
+            )
+            for name in ("One", "Other")
+        ]
+
+    def placed(facts: list[segments.SegmentFact], least: float = 0.15) -> set[str]:
+        tags = [_tag("NetSales", 40_488e6), _tag("InterestRevenue", 900_000e6)]
+        kept = esef._of_size(facts, tags, least)
+        assert len(kept) == len(facts)  # every figure stays, placed or not
+        return {f.axis for f in kept if f.partition_id}
+
+    facts = [*split("other", 248e6), *split("one division", 10_000e6), *split("all", 40_488e6)]
+    assert placed(facts) == {"one division", "all"}
+    assert placed(facts, 0.3) == {"all"}
+    assert placed(split("a unit off", 40_488e12)) == set()
+    # A year the report tags nothing for says nothing of a size.
+    assert placed(split("other", 248e6, "2020-12-31")) == {"other"}
+
+
 @pytest.mark.parametrize(
     ("text", "years"),
     [
@@ -345,6 +382,13 @@ def test_the_years_a_text_names(text: str, years: set[int]) -> None:
         ["Added value", "Raw materials, consumables and subcontracted work"],
         ["Loyers bruts", "Autres revenus locatifs"],
         ["Huur", "Huurkortingen"],
+        ["Opening balance", "Income recognised in the year"],
+        ["Revenue before specific items", "Specific items"],
+        ["FY", "Changes"],
+        ["Chiffre d'affaires SLN", "CHIFFRE D'AFFAIRES ajusté"],
+        ["Hyresintäkter uthyrningsbara lokaler", "Övriga intäkter"],
+        ["Kontrakterade intäkter", "Övriga förvaltningsintäkter"],
+        ["United States", "Kingdom Rest of", "United world"],
         ["Scandinavie (Norvège) ; Ibérie (Espagne)", "France", "Italie"],
         ["Freight Services", "Assets &"],  # Norden's header, broken off
     ],
@@ -357,7 +401,9 @@ def test_what_a_contract_or_a_figure_is_made_of_is_no_split(members: list[str]) 
     "members",
     [
         ["Bostäder", "Lokaler"],
+        ["Hyresintäkter", "Omsättning bostadsutveckling"],
         ["Offices", "Hotels", "Gross rents"],  # one of three
+        ["Rest of Europe", "Kingdom of Saudi Arabia"],
         ["Between seasons", "Over the counter"],
         ["Added value services", "Transport"],
     ],

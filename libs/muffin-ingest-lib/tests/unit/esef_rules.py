@@ -842,6 +842,7 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
     ),
     # A German or Austrian company's home market and the rest.
     ("member", "(?i)^(inland|ausland)$", "geography", 88),
+    ("member", "(?i)^skandinavia\\b", "geography", 86),  # YIT
     # Thule's `Region Europe & RoW` and `Region Americas`.
     (
         "member",
