@@ -193,9 +193,12 @@ SPACED = sn.NoteVocabulary(
 AXES = {"business": "x:seg", "geography": "x:geo"}
 ANCHORS = (sn.Anchor("ifrs-full:Revenue", 100e6, "2025-01-01", "2025-12-31", None, "EUR"),)
 
+#: A year over two calendar ones, which its label names by the one it ends in: `2025/26`.
+SPLIT_YEAR = (sn.Anchor("ifrs-full:Revenue", 100e6, "2025-04-01", "2026-03-31", None, "EUR"),)
 
-def _read(html: str) -> sn.NoteRead:
-    return sn.read_note(html, ANCHORS, SPACED, axis_prefix="x:", axes=AXES, detect_numbers=True,
+
+def _read(html: str, anchors: tuple[sn.Anchor, ...] = ANCHORS) -> sn.NoteRead:
+    return sn.read_note(html, anchors, SPACED, axis_prefix="x:", axes=AXES, detect_numbers=True,
                         infer_scale=True)  # fmt: skip
 
 
@@ -580,7 +583,7 @@ def test_a_header_cell_holding_a_year_is_no_part_of_a_name() -> None:
         "<tr><td>Chiffre d'affaires</td><td>60</td><td>40</td><td>100</td>"
         "<td>55</td><td>35</td><td>90</td></tr></table>"
     )
-    assert {f.member_code for f in _read(html).facts} == {"x:Alpha", "x:Beta"}
+    assert {f.member_code for f in _read(html, SPLIT_YEAR).facts} == {"x:Alpha", "x:Beta"}
     own = _read(_table([["", "52 weeks to 27 February 2025", "", ""],
                         ["", "Alpha", "Beta", "Total"],
                         ["Chiffre d'affaires", "60", "40", "100"]]))  # fmt: skip
@@ -640,6 +643,13 @@ def test_two_members_are_never_a_member_and_its_total() -> None:
     assert not _read(_table([["", "Alpha", "Beta"], ["Chiffre d'affaires", "100", "100"]])).facts
 
 
+def test_a_year_over_two_calendar_ones_is_the_one_it_ends_in() -> None:
+    """Sectra heads its columns `25/26 | 24/25`; `24/26` is no year, and `2/3` none either."""
+    assert sn._column_year("25/26") == "2026" and sn._column_year("2024/2025") == "2025"
+    assert sn._column_year("2025/26") == "2026" and sn._column_year("99/00") == "2000"
+    assert sn._column_year("24/26") is None and sn._column_year("2/3") is None
+
+
 def test_a_name_spanning_its_year_columns_is_the_name() -> None:
     """Bonheur sets each segment over its two years (`2025/26 | 2024/25`). With no cell of its
     own, the column is named by the span above it, never by the period below."""
@@ -651,7 +661,10 @@ def test_a_name_spanning_its_year_columns_is_the_name() -> None:
         "<tr><td>Chiffre d'affaires</td><td>60</td><td>55</td><td>40</td><td>35</td>"
         "<td>100</td><td>90</td></tr></table>"
     )
-    assert {f.member_code: f.value for f in _read(html).facts} == {"x:Alpha": 60e6, "x:Beta": 40e6}
+    assert {f.member_code: f.value for f in _read(html, SPLIT_YEAR).facts} == {
+        "x:Alpha": 60e6,
+        "x:Beta": 40e6,
+    }
 
 
 def test_a_skip_in_a_sentence_about_another_table_is_ignored() -> None:

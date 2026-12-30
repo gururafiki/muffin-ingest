@@ -251,6 +251,21 @@ def read_report(body: bytes, vocabulary: Vocabulary) -> ReportRead:
         head = _with_every_place(
             head, _segment_blocks(blocks, anchors, every_place, axes, unit)[0], axes
         )
+        if head is None or any(t.outcome == "no_kind" for t in head.note.printed):
+            # A TABLE TAKEN FOR REGIONS, OF WHICH NOTHING CAME, is read as what the note is about:
+            # Hexpol's two divisions stand over its markets. It adds a kind or a year the note does
+            # not state otherwise: Sandvik's countries took its divisions' place when it went first,
+            # and SSP's `Air` and `Rail` its regions'.
+            last, _ = _segment_blocks(blocks, anchors, every_place, axes, unit, by_subject=True)
+            business = axes["business"]
+            lines = [f for f in last.note.facts if f.partition_id] if last is not None else []
+            lines = [f for f in lines if f.axis == business]
+            if last is not None and lines:
+                if head is not None and business in _newest_names(head.note.facts):
+                    more = ReportRead(last.block, sn.NoteRead(facts=lines, read=1))
+                    head, _ = _with_revenue_note(head, more)
+                else:
+                    head = _with_every_place(head, last, axes)
     revenue = _revenue_note(facts, vocabulary, anchors, every_place, axes, unit)
     if head is None:
         return revenue or first or ReportRead(None, sn.NoteRead())
@@ -293,8 +308,9 @@ def _revenue_note(
         tables = _as_tables(text)
         for own in (False, True):
             note = _note_of(
-                tables, anchors, names, axes, unit, own=own, unnamed="product", known=known
-            )
+                tables, anchors, names, axes, unit,
+                own=own, unnamed="product", known=known, by_subject=own,
+            )  # fmt: skip
             split = [f for f in note.facts if f.partition_id]
             if split and (not own or all(is_tagged(f.reconciled_to) for f in split)):
                 break
@@ -448,6 +464,7 @@ def _note_of(
     stated: Set[sn.SplitKey] = frozenset(),
     unnamed: str = "business",
     known: Set[str] = frozenset(),
+    by_subject: bool = False,
 ) -> sn.NoteRead:
     return sn.read_note(
         text,
@@ -464,6 +481,7 @@ def _note_of(
         spreads=True,
         unnamed=unnamed,
         known=known,
+        by_subject=by_subject,
     )
 
 
@@ -473,6 +491,8 @@ def _segment_blocks(
     names: sn.NoteVocabulary,
     axes: dict[str, str],
     unit: float | None,
+    *,
+    by_subject: bool = False,
 ) -> tuple[ReportRead | None, ReportRead | None]:
     """(what the segment note's blocks place, the first block read that places nothing): the first
     block, in the vocabulary's order, that places a split, and from each later one the splits it
@@ -496,7 +516,9 @@ def _segment_blocks(
     first: ReportRead | None = None
     head: ReportRead | None = None
     for concept, text in blocks:
-        note = _note_of(text, anchors, names, axes, unit, own=True, stated=stated)
+        note = _note_of(
+            text, anchors, names, axes, unit, own=True, stated=stated, by_subject=by_subject
+        )
         read = ReportRead(concept, note)
         if not any(f.partition_id for f in note.facts):
             first = first or read
@@ -535,12 +557,28 @@ def _with_every_place(
     return every if kept and len(two) >= len(one) else short
 
 
+_STARS = re.compile(r"(?<=[\w)]) ?\*{1,4}(?=</td>)")
+
+
 def _as_tables(text: str) -> str:
     """The block, with a page converted from PDF rebuilt as tables: by the distances its style
     states, or by its lines where only classes place them."""
-    if positioned.is_positioned(text):
-        return positioned.rebuild(text)
-    return lined.rebuild(text) if lined.is_lined(text) else text
+    placed = positioned.placed_lines(text)
+    if placed > positioned.PAGE:
+        rebuilt = positioned.rebuild(text)
+    else:
+        # A few placed lines are a short note's whole table (Harvia), or strays on a page that its
+        # classes lay out (Endesa).
+        readings = [
+            *([positioned.rebuild(text)] if placed > positioned.POSITIONED else []),
+            *([lined.rebuild(text)] if lined.is_lined(text) else []),
+        ]
+        if not readings:
+            return text
+        rebuilt = max(readings, key=lambda r: r.count("<tr"))
+    # A footnote's stars are no part of a name (`APAC & MEA****`). Taken off here and not sooner: a
+    # page's columns are placed by the width of its text.
+    return _STARS.sub("", rebuilt)
 
 
 def _with_later_block(note: sn.NoteRead, later: sn.NoteRead) -> sn.NoteRead:

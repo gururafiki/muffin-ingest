@@ -251,7 +251,7 @@ def test_a_row_with_fewer_figures_is_kept_as_text_after_its_table() -> None:
 
 
 def test_a_table_whose_header_names_too_few_columns_is_not_built() -> None:
-    html = _lines([["Alpha", "Total"]] + [[f"Line {k}", "1,0", "2,0", "3,0"] for k in range(7)])
+    html = _lines([["Alpha", "Total"]] + [[f"Line {k}", "1,0", "2,0", "4,0"] for k in range(7)])
     assert "<table>" not in lined.rebuild(html)
 
 
@@ -305,11 +305,11 @@ def test_segments_that_are_mostly_places_need_most_of_them_to_hold_a_figure() ->
     assert kind(France=5.0, Spain=3.0, Wholesale=0.0, Retail=0.0) == "business"
 
 
-def _placed(*members: tuple[str, float]) -> list[int]:
+def _placed(*members: tuple[str, float], period: str = "annual") -> list[int]:
     facts = [
         SegmentFact(
             axis="esef:segments", member_code=f"esef:{name}", parent_axis=None, parent_member=None,
-            metric_code="revenue", value=value, period_type="annual",
+            metric_code="revenue", value=value, period_type=period,
             period_start="2025-01-01", period_ending="2025-12-31", currency="GBP",
             partition_id=1, reconciled_to=40.0,
         )
@@ -322,6 +322,20 @@ def test_a_split_that_names_no_part_of_the_company_is_not_placed() -> None:
     """Hikma's three columns for its smallest division were served as 100% of its revenue."""
     assert _placed(("Core results", 40.0), ("Exceptional items", 0.0)) == [0, 0]
     assert _placed(("Core results", 21.0), ("Reported results", 21.0)) == [0, 0]
+
+
+def test_an_income_statement_is_no_split() -> None:
+    """SATS (FY2022): Finland's column, whose rows come to its revenue in some choice of them."""
+    rows = (("Membership revenue", 28.0), ("Other revenues", 8.0), ("Operating profit/loss", -2.2))
+    assert _placed(*rows, ("EBITDA1", 8.9), ("Income tax expense/income", 0.1)) == [0] * 5
+    # One such line beside parts of a company is a part's name, or a stray.
+    assert _placed(*rows) == [1, 1, 1]
+
+
+def test_a_flow_is_not_split_at_an_instant() -> None:
+    """KBC's units were held to a figure of its balance sheet that they happened to come to."""
+    assert _placed(("Belgium", 30.0), ("Czech Republic", 10.0), period="instant") == [0, 0]
+    assert _placed(("Belgium", 30.0), ("Czech Republic", 10.0)) == [1, 1]
 
 
 def test_one_real_part_keeps_the_split() -> None:

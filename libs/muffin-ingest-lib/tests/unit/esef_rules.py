@@ -815,6 +815,31 @@ RULES: tuple[tuple[str, str, str, int], ...] = (
         "operating_income",
         86,
     ),
+    # Finnish: Harvia's `Liikevaihto maantieteellisesti`, Wärtsilä's countries.
+    (
+        "heading",
+        "(?i)maantieteelli|(?<!liiketoiminta-)(?<!liiketoiminta)(?<!liikenne)alueittain|maittain",
+        "geography",
+        26,
+    ),
+    # Valmet's lines of business follow a sentence on its regions.
+    ("heading", "(?i)liiketoimintalinjoittain|tuotelinjoittain|tuotteittain", "product", 25),
+    ("heading", "(?i)liiketoiminta-?alueittain|liiketoiminnoittain", "business", 24),
+    (
+        "member",
+        "(?i)^(muut? )?(suomi|eurooppa|euroopan|aasia|amerikka|afrikka|pohjoismaat|"
+        "itämeren alue|pohjois-amerikka|etelä-amerikka|ruotsi|norja|tanska|saksa|puola|kiina|"
+        "japani|yhdysvallat|viro|venäjä|ranska|maat)\\b",
+        "geography",
+        90,
+    ),
+    # Neste, in English: `Nordic countries`, `Baltic rim`, `European countries`.
+    (
+        "member",
+        "(?i)^(other )?(nordic|baltic|european|asian|african|american) (countries|rim|region)\\b",
+        "geography",
+        89,
+    ),
     *(("revenue_member", names, "geography", rank) for rank, names in MORE_PLACES),
     # Regions as the reports print them, in every language: AAK's `Nord- och Sydamerika`.
     (

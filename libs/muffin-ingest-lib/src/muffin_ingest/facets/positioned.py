@@ -28,7 +28,11 @@ from dataclasses import dataclass, field
 from html.parser import HTMLParser
 
 #: A length in a style attribute. The lookbehind stops `margin-left: 0px` reading as `left`.
-_PX = re.compile(r"(?<![\w-])(left|top|bottom|width|font-size)\s*:\s*(?:calc\(\s*)?(-?[\d.]+)px")
+_PX = re.compile(
+    r"(?<![\w-])(left|top|bottom|width|font-size)\s*:\s*(?:calc\(\s*)?(-?[\d.]+)(px|em)"
+)
+#: An `em` in pixels, at the size a line is taken to have where it states none (ChemoMetec).
+EM = 10.0
 #: A position may be a variable with a default: `position:var(--position-0, relative)`.
 _POSITION = re.compile(r"(?<![\w-])position\s*:\s*(?:var\([^,()]*,\s*)?(absolute|relative)")
 #: How far a span's glyphs are stretched: `scale:0.944 1`.
@@ -36,7 +40,8 @@ _SCALE = re.compile(r"(?<![\w-])scale\s*:\s*([\d.]+)")
 #: A style placing its element by its distances alone, with no word on its position (its class says
 #: `absolute`, and the block does not carry the stylesheet).
 _PLACED = re.compile(
-    r"(?<![\w-])left\s*:\s*-?[\d.]+px\s*;[^\"]*?(?<![\w-])(?:top|bottom)\s*:\s*-?[\d.]+px"
+    r"(?<![\w-])left\s*:\s*-?[\d.]+(?:px|em)\s*;"
+    r"[^\"]*?(?<![\w-])(?:top|bottom)\s*:\s*-?[\d.]+(?:px|em)"
 )
 #: Lines of one run of siblings this far (px) above the line before them are the next page's.
 PAGE_UP = 300.0
@@ -53,8 +58,17 @@ PROSE_CHARS = 60
 PROSE_WIDTH = 0.6
 #: A short line before a table indented past this share of the container is a header over columns.
 PROSE_INDENT = 0.25
-#: How many absolutely positioned spans make a block a converted page.
-POSITIONED = 20
+#: ChemoMetec's `leveringsforpligtelse.` and `se overgår til kunden.` beside its products.
+_SENTENCE_END = re.compile(r"^[^\W\d_A-ZÆØÅÄÖ].*[^\W\d_]{5}\.$")
+#: Label columns of a page whose text or tables stand side by side: a text this long to the left of
+#: a label is a sentence's line, this many rows show it, and labels indent by up to this (px).
+SENTENCE = 40
+BESIDE = 3
+INDENT = 14.0
+#: More absolutely positioned spans than this are a converted page.
+PAGE = 20
+#: And more than this may be a short one: Harvia's seven lines are a table of five regions.
+POSITIONED = 4
 
 #: Helvetica's advance widths in thousandths of an em: how a span's width is shared out between its
 #: runs. A flat width per character drifted far enough over a long line of Swedish figures
@@ -162,10 +176,20 @@ _BLOCK_TAGS = frozenset({"p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6"})
 
 
 def is_positioned(html: str) -> bool:
-    """A block is a converted page when it holds no table and many absolutely positioned spans."""
-    if "<table" in html:
-        return False
-    return max(_absolute(html), len(_PLACED.findall(html))) > POSITIONED
+    """A block is a converted page when it holds no table and absolutely positioned spans."""
+    return placed_lines(html) > POSITIONED
+
+
+def placed_lines(html: str) -> int:
+    """How many of a block's lines are placed by their distances; none where it holds a table."""
+    return 0 if "<table" in html else max(_absolute(html), len(_PLACED.findall(html)))
+
+
+def _only_distances(html: str) -> bool:
+    """Whether most of the page's lines are placed by their distances and do not say so: a few of
+    Ageas' 3,871 do."""
+    declared = _absolute(html)
+    return declared <= PAGE and declared * 2 <= len(_PLACED.findall(html))
 
 
 def _absolute(html: str) -> int:
@@ -174,7 +198,7 @@ def _absolute(html: str) -> int:
 
 def rebuild(html: str) -> str:
     """The block with every positioned container rebuilt as paragraphs and tables."""
-    tree = _Tree(implied=_absolute(html) <= POSITIONED)
+    tree = _Tree(implied=_only_distances(html))
     tree.feed(html)
     out: list[str] = []
     _walk(tree.root, out)
@@ -206,7 +230,7 @@ class _Tree(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         style = dict(attrs).get("style") or ""
         position = _POSITION.search(style)
-        lengths = {k: float(v) for k, v in _PX.findall(style)}
+        lengths = {k: float(v) * (EM if unit == "em" else 1.0) for k, v, unit in _PX.findall(style)}
         if "bottom" in lengths and "top" not in lengths:
             # A page measured from its foot (Airbus, Ageas): further up is a smaller `top`.
             lengths["top"] = -lengths["bottom"]
@@ -426,24 +450,101 @@ def _container(node: _Node) -> str:
             rows[-1][2].extend(ln.runs)
         else:
             rows.append((ln.top, ln.size, list(ln.runs)))
+    ordered = [(top, size, sorted(row, key=lambda r: r.x0)) for top, size, row in rows]
+    return "".join(map(_read, _side_by_side(ordered)))
+
+
+_Placed = tuple[float, float, list[_Run]]  # (top, font size, runs from left to right)
+
+
+def _side_by_side(rows: list[_Placed]) -> list[list[_Placed]]:
+    """The page's text columns, each its own rows. A LABEL COLUMN WITH SOMETHING ELSE'S TEXT OR
+    FIGURES TO ITS LEFT begins one, over the rows it stands in. Bavarian Nordic sets its products
+    beside its countries, and read as one row `Rabipur` had the USA's sales: both lists have the
+    same total, so the split added up. Ambu sets its accounting policy beside its table, and each
+    division's name began with it. NTG's page does both, under a table as wide as the page."""
+    starts = sorted(
+        (r.x0, k, _figures_in(row[:i]))
+        for k, (_, _, row) in enumerate(rows)
+        for i, r in enumerate(row[1:-1], 1)
+        if re.search(r"[^\W\d_]{3}", r.text)
+        and not is_figure(r.text)
+        and is_figure(row[i + 1].text)
+        and (_figures_in(row[:i]) or _line_of(row[:i]))
+    )
+    groups: list[list[tuple[float, int, bool]]] = []
+    for start in starts:
+        if groups and start[0] - groups[-1][-1][0] <= INDENT:
+            groups[-1].append(start)
+        else:
+            groups.append([start])
+    for group in groups:
+        within = {k for _, k, _ in group}
+        if len(within) < BESIDE:
+            continue
+        edge = group[0][0] - COLUMN  # A heading over the column may stand a little to its left.
+        tables = 2 * sum(t for _, _, t in group) > len(group)
+        lo, hi = min(within), max(within) + 1
+        while lo > 0 and not _spans(rows[lo - 1][2], edge, tables):
+            lo -= 1
+        while hi < len(rows) and not _spans(rows[hi][2], edge, tables):
+            hi += 1
+        left = [(t, s, [r for r in row if r.x0 < edge]) for t, s, row in rows[lo:hi]]
+        right = [(t, s, [r for r in row if r.x0 >= edge]) for t, s, row in rows[lo:hi]]
+        left, right = [row for row in left if row[2]], [row for row in right if row[2]]
+        if not left:
+            continue
+        # A TABLE'S HEADING IS THE TEXT ABOVE IT, in either column. The rest of the text beside it
+        # comes after: NTG's segments stood under its last heading, `Major customers`.
+        opens = next(t for t, _, row in right if _data_row(row))
+        above = len(left) if tables else sum(t <= opens for t, _, _ in left)
+        parts = (rows[:lo], left[:above], right, left[above:], rows[hi:])
+        return [column for part in parts if part for column in _side_by_side(part)]
+    return [rows]
+
+
+def _spans(row: list[_Run], edge: float, tables: bool) -> bool:
+    """Whether a row belongs to neither column: a line running across the edge, or a name left of it
+    whose figures stand to the right. Beside a page's own text only the second counts, as a
+    sentence's width is a guess where its span states none."""
+    if tables and any(r.x0 < edge and r.x1 > edge + COLUMN for r in row):
+        return True
+    names = [r for r in row if not is_figure(r.text)]
+    return (
+        _data_row(row)
+        and bool(names)
+        and names[0].x0 < edge
+        and not _line_of(names[:1])
+        and any(r.x0 >= edge for r in row)
+        and not any(edge <= r.x0 <= edge + INDENT for r in names)
+    )
+
+
+def _figures_in(runs: list[_Run]) -> bool:
+    return any(is_figure(r.text) and not _YEAR.match(r.text) for r in runs)
+
+
+def _line_of(runs: list[_Run]) -> bool:
+    """Whether one of the runs is a line of a sentence, or the end of one, not a name."""
+    return any(len(r.text) > SENTENCE or _SENTENCE_END.search(r.text) for r in runs)
+
+
+def _read(rows: list[_Placed]) -> str:
+    """One text column's rows as paragraphs and tables."""
     out: list[str] = []
     block: list[list[_Run]] = []
 
     def flush() -> None:
+        nonlocal block
         if not block:
             return
-        if any(is_figure(r.text) for row in block for r in row):
+        if any(is_figure(r.text) for row in block for r in row) and not _tangled(block):
             out.append(_table(block))
         else:
             out.extend(f"<p>{htmllib.escape(' '.join(r.text for r in row))}</p>" for row in block)
-        block.clear()
+        block = []
 
-    joined = _pair_labels(
-        [
-            (top, size, _join_split_words(sorted(row, key=lambda r: r.x0), size))
-            for top, size, row in rows
-        ]
-    )
+    joined = _pair_labels([(top, size, _join_split_words(row, size)) for top, size, row in rows])
     prose = _prose_above(joined)
     margin = min((r.x0 for row in joined for r in row), default=0.0)
     extent = max((r.x1 for row in joined for r in row), default=0.0) - margin
@@ -462,6 +563,16 @@ def _container(node: _Node) -> str:
             out.append(f"<p>{htmllib.escape(' '.join(r.text for r in row))}</p>")
             continue
         if len(row) > 1 or any(is_figure(r.text) for r in row):
+            if (again := _repeats_header(block, row)) is not None:
+                titles, header = again
+                ends, begins = len(block) - titles - header, len(block) - header
+                named, begun = block[ends:begins], block[begins:]
+                block = block[:ends]
+                flush()
+                out.extend(
+                    f"<p>{htmllib.escape(' '.join(r.text for r in line))}</p>" for line in named
+                )
+                block = begun
             block.append(row)
             continue
         text = row[0].text
@@ -476,6 +587,62 @@ def _container(node: _Node) -> str:
             out.append(f"<p>{htmllib.escape(text)}</p>")
     flush()
     return "".join(out)
+
+
+def _repeats_header(block: list[list[_Run]], row: list[_Run]) -> tuple[int, int] | None:
+    """Where the row prints the block's header again under a title of its own, the next table
+    begins: how many lines there are between the last row of figures and the header, and how many of
+    the header's own lines stand above the row (Vicat's `Béton` over `et granulats`). Lerøy sets its
+    sales by currency under its sales by product, both `Operating revenue | 2024 | % | 2023 | %`; as
+    one table neither list came to the total."""
+
+    def texts(line: list[_Run], undated: bool = False) -> list[str]:
+        kept = (r.text for r in line if r.text.strip())
+        # The header's own lines may differ by their year: Vicat's `31 décembre | 2022 | Béton et`.
+        return [re.sub(r"\d", "0", t) if undated else t for t in kept]
+
+    if _data_row(row) or len(row) < 3:
+        return None
+    first = next((i for i, line in enumerate(block) if texts(line) == texts(row)), None)
+    if first is None or not any(map(_data_row, block[first:])):
+        return None
+    header = 0
+    while header < first and (
+        texts(block[-header - 1], True) == texts(block[first - header - 1], True)
+        or _over(block[-header - 1], row)
+    ):
+        header += 1
+    titles = 0
+    while not _data_row(block[-header - titles - 1]):
+        titles += 1
+    # WITH NO TITLE BETWEEN IT IS THE SAME TABLE GOING ON: Hikma's four divisions, one below the
+    # other under a header it prints twice. The year over the header is title enough (Instalco).
+    above = block[first - header : first]
+    if titles or [texts(x) for x in above] != [texts(x) for x in block[len(block) - header :]]:
+        return titles, header
+    return None
+
+
+def _over(names: list[_Run], row: list[_Run]) -> bool:
+    """Whether a line's texts stand over the row's, one to one but for one: Frasers' `USA | Belgium
+    | …` over a row of units that the table above has too."""
+    return len(names) > 2 and abs(len(names) - len(row)) < 2 and not _data_row(names)
+
+
+def _tangled(rows: list[list[_Run]]) -> bool:
+    """Whether the page's own text still stands among the names, two rows or more: whose name is
+    whose cannot be told (ALK's `Sale of goods | up-front payments, milestone payments and`)."""
+    names = [
+        row[: next(i for i, r in enumerate(row) if is_figure(r.text))]
+        for row in rows
+        if _data_row(row)
+    ]
+    named = [[r for r in name if re.search(r"[^\W\d_]{3}", r.text)] for name in names]
+    beside = sum(len(name) > 1 and _line_of(name) for name in named)
+    # Or that line alone, going on in lower case, under a good part of the figures (a page's text
+    # over another's table). TKH writes every name in lower case, and a few are as long.
+    alone = sum(len(n) == 1 and _line_of(n) and n[0].text[0].islower() for n in named)
+    return beside > 1 or (alone > 1 and 3 * alone > len(named))
 
 
 def _prose_above(rows: list[list[_Run]]) -> int:
@@ -611,7 +778,10 @@ def _table(rows: list[list[_Run]]) -> str:
             # A DATA ROW'S LABEL IS WHAT COMES BEFORE ITS OWN FIRST FIGURE: a long label can reach
             # past another row's first figure.
             k = next(i for i, r in enumerate(row) if is_figure(r.text))
-            split.append((" ".join(r.text for r in row[:k]), row[k:], True))
+            named = row[:k]
+            if k > 1 and _line_of(named):  # A line of the text beside it, on this row alone.
+                named = [r for r in named if not _line_of([r]) and r.text[:1].isupper()] or named
+            split.append((" ".join(r.text for r in named), row[k:], True))
         else:
             label = " ".join(r.text for r in row if r.x1 < first - 2.0)
             split.append((label, [r for r in row if r.x1 >= first - 2.0], False))
