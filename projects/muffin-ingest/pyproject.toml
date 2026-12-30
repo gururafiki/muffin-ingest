@@ -26,7 +26,7 @@ dependencies = [
   # construction (a day of the cross-section, or a batch of ten securities' history), so the largest
   # frame either holds is ~73k rows — four orders of magnitude below the 88 M that justified a lazy
   # scan. `UPathIOManager` and `upath` come with dagster, so the whole raw path costs one wheel.
-  "pyarrow>=18,<26",
+  "pyarrow>=26.0.1,<27",
   # The library. A path source below, so the image builds it from this checkout, never an index.
   "muffin-ingest-lib",
 ]
