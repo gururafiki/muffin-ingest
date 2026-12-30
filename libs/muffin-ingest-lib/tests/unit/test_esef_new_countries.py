@@ -237,6 +237,25 @@ def test_countries_under_the_segments_heading_do_not_stand_for_the_businesses() 
     assert splits[("geography", "2024", "revenue")]["Kina"] == 9_123.0
 
 
+def test_businesses_stated_for_the_newest_year_alone_are_the_businesses() -> None:
+    """Alleima's countries come for two years, its industries for one."""
+    note = (
+        "<p>Operating segments (EUR million)</p>"
+        + _table(
+            ("", "2025", "2024"), ("Kina", "90", "80"), ("Tyskland", "60", "40"),
+            ("Total", "150", "120"),
+        )
+        + "<p>Revenue by segment (EUR million)</p>"
+        + _table(("", "2025"), ("Coffee", "100"), ("Machines", "50"), ("Total", "150"))
+    )  # fmt: skip
+    splits = _splits(esef.read_report(_report({2025: 150, 2024: 120}, note), VOCABULARY))
+    assert splits == {
+        ("segments", "2025", "revenue"): {"Coffee": 100, "Machines": 50},
+        ("geography", "2025", "revenue"): {"Kina": 90, "Tyskland": 60},
+        ("geography", "2024", "revenue"): {"Kina": 80, "Tyskland": 40},
+    }
+
+
 def test_countries_that_are_the_segments_stay_segments() -> None:
     """Tele2 reports by country: with nothing else to call its segments, they are not regions."""
     splits = _read("tele2_2025-12-31")

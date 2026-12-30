@@ -511,7 +511,10 @@ def _with_every_place(
     short: ReportRead | None, every: ReportRead | None, axes: Mapping[str, str]
 ) -> ReportRead | None:
     """`every`, read knowing every country's name, where it still states a split by business for
-    each figure and period `short` does, and places as many splits; else `short`."""
+    each figure `short` does, in its newest period, and places as many splits; else `short`.
+
+    THE NEWEST PERIOD ONLY: Alleima states its industries for 2025 and its countries for 2025 and
+    2024, and the older year alone kept its countries for its businesses."""
     if short is None or every is None:
         return short or every
 
@@ -524,7 +527,11 @@ def _with_every_place(
 
     one, two = splits(short), splits(every)
     business = axes.get("business")
-    kept = {key for key in one if key[0] == business} <= two
+    newest: dict[tuple[str, str], str] = {}
+    for axis, metric, period_type, end in one:
+        if axis == business:
+            newest[metric, period_type] = max(newest.get((metric, period_type), ""), end)
+    kept = {key for key in one if key[0] == business and key[3] == newest[key[1], key[2]]} <= two
     return every if kept and len(two) >= len(one) else short
 
 
