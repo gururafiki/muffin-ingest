@@ -1361,9 +1361,15 @@ _COLUMN_MONTHS = re.compile(r"^1\s?[-\u2013]\s?12\s?[ /]\s?(?:20)?(\d\d)$")
 #: Lottomatica's `Dec '25 (a)`.
 _COLUMN_MONTH = re.compile(r"^[A-Z][a-z]{2} ?['\u2019](\d\d)(?: ?\([a-z]\))?$")
 
+#: A financial year over two calendar ones, by the year it ends in: Sectra's `25/26`, `2025/2026`.
+_COLUMN_SPLIT = re.compile(r"^(?:19|20)?(\d\d)\s?[/\u2013-]\s?(?:20)?(\d\d)$")
+
 
 def _column_year(cell: str) -> str | None:
     """The year a header cell states, or None."""
+    split = _COLUMN_SPLIT.match(cell)
+    if split is not None and int(split.group(2)) == (int(split.group(1)) + 1) % 100:
+        return f"20{split.group(2)}"
     m = _COLUMN_YEAR.match(cell) or _COLUMN_DATE.match(cell)
     if m is not None:
         return m.group(1)
@@ -2068,6 +2074,16 @@ def _years_down(table: Table) -> list[Table]:
     ]
 
 
+def _under_its_year(table: Table) -> Table | None:
+    """The table without the year that stands alone in its first row, over one of its columns, or
+    None: Norbit's `2022` over its third segment made that segment a year."""
+    cells = {c.strip() for c in table.rows[0] if c.strip()} if table.rows else set()
+    m = _ROW_YEAR.match(next(iter(cells))) if len(cells) == 1 else None
+    if m is None:
+        return None
+    return Table(rows=table.rows[1:], before=table.before, year=int(m.group(1)))
+
+
 #: The unit a European table states in words or with a currency.
 _MILLIONS = re.compile(
     r"(?i)\b(millions?|millones|milioni|miljoner|millioner|miljoonaa?|milj|mio|mln|mkr|mnkr|msek"
@@ -2325,6 +2341,15 @@ _BRIDGE = re.compile(
     # A day or a note's number: `31 dicembre`, `2.2a`.
     r"|^(3[01] \w+|\d+(\.\d+)*[a-z]?)$"
 )
+#: A line of a result, not a part of a company: SATS (FY2022) heads its countries in one run of
+#: text, and Finland's income statement was served as its segments.
+_RESULT_LINE = re.compile(
+    r"(?i)\b(ebitd?a|ebit|operating (profit|loss|result)|(profit|loss)(/loss)? (for|before|after)"
+    r"|income tax|net financial|rörelseresultat|driftsresultat|liikevoitto"
+    r"|resultat (för|før|efter|etter|före|av)|résultat (opérationnel|net|avant)"
+    r"|risultato (operativo|netto|ante)|resultado (de explotación|neto|antes|bruto))"
+)
+_FLOWS = frozenset({"revenue", "total_income", "operating_income"})
 #: Letters of a font that maps to no text: Gamma (2025) sets one line of its products in them.
 _PRIVATE_USE = "\ue000-\uf8ff"
 _NOT_TEXT = re.compile(f"[{_PRIVATE_USE}]{{3}}")
@@ -2366,7 +2391,11 @@ def _demoted(facts: list[SegmentFact], fewest: int = 1) -> list[SegmentFact]:
     for group in groups.values():
         names = [f.member_code.split(":", 1)[-1] for f in group if f.value]
         parts = sum(not _BRIDGE.search(n) for n in names)
-        if names and (parts < fewest or any(_NOT_TEXT.search(n) for n in names)):
+        results = sum(bool(_RESULT_LINE.search(n)) for n in names)
+        # A FLOW IS NOT AT AN INSTANT: KBC's units (FY2022) were held to a balance-sheet figure.
+        dated = group[0].period_type == "instant" and group[0].metric_code in _FLOWS
+        unread = any(_NOT_TEXT.search(n) for n in names)
+        if names and (parts < fewest or results > 1 or dated or unread):
             refused |= {id(f) for f in group}
     return [
         replace(f, partition_id=0, reconciled_to=None) if id(f) in refused else f for f in facts
@@ -2544,10 +2573,14 @@ def _own_lines(
     return [(line, anchor, unit) for _, line, anchor, unit in best.values()]
 
 
-def _kinds_of_line(line: Line, kind: str, vocabulary: NoteVocabulary) -> str:
+def _kinds_of_line(
+    line: Line, kind: str, vocabulary: NoteVocabulary, headed: str | None = None
+) -> str:
     """The kind of a line's split: geography when its members are mostly places, and business when
     the table was taken for geography and not one is (DNB's `Personkunder` and `Store bedrifter`,
-    under prose that mentions its areas): a list of countries nearly always holds one it knows."""
+    under prose that mentions its areas): a list of countries nearly always holds one it knows.
+    Or the kind its own heading names, where it names one: Finnair's products over its traffic
+    areas, `Liikevaihto tuotteittain ja liikennealueittain`."""
     if not vocabulary.members:
         return kind
     # AND MOSTLY PLACES AMONG THOSE WITH A FIGURE: Tate & Lyle's 2024 column holds three regions at
@@ -2561,7 +2594,16 @@ def _kinds_of_line(line: Line, kind: str, vocabulary: NoteVocabulary) -> str:
     held = [name for name, value in line.members if value]
     if 2 * places(names) > len(names) and 2 * places(held) > len(held):
         return "geography"
-    return "business" if kind == "geography" and not places(held) else kind
+    if kind == "geography" and not places(held):
+        return headed if headed in ("business", "product") else "business"
+    return kind
+
+
+def _lists_places(facts: Sequence[SegmentFact], vocabulary: NoteVocabulary) -> bool:
+    """Whether what a table placed is a list of countries."""
+    members = [(f.member_code.split(":", 1)[-1], f.value) for f in facts if f.partition_id]
+    line = Line(label="", members=members, total=None)
+    return _kinds_of_line(line, "business", vocabulary) == "geography"
 
 
 def _days(start: str, end: str) -> int:
@@ -2586,6 +2628,7 @@ def read_note(
     spreads: bool = False,
     unnamed: str = "business",
     known: Set[str] = frozenset(),
+    by_subject: bool = False,
 ) -> NoteRead:
     """Every split a note's tables state, as `SegmentFact`s.
 
@@ -2610,7 +2653,8 @@ def read_note(
     (ESEF) joins a table set across two facing pages (`_spread`). `unnamed` (ESEF) is the kind of a
     table whose heading names none: a segment note lists segments, a revenue note products. `known`
     (ESEF) are the names of splits already read (`plain_name`): a table repeating them is read the
-    other way, or left out.
+    other way, or left out. `by_subject` (ESEF) reads a table taken for regions, of which nothing
+    came, as the `unnamed` kind.
     """
     out = NoteRead()
     fewest = 2 if unnamed == "product" else 1
@@ -2619,6 +2663,8 @@ def read_note(
     placed: set[tuple[str, str, str, str]] = set()
     later: list[tuple[Table, str, float | None, str | None, int]] = []
     placeless: list[tuple[Table, str, float | None, str | None, int]] = []
+    #: The kind each printed table's own heading names, whatever its members say.
+    headed: dict[int, str] = {}
     #: Tables that placed a split of profit and none of revenue: Randstad's `third party` column
     #: holds countries nested in larger regions, and only its own total tells which are which.
     partly: list[tuple[Table, str, float | None, str | None, int]] = []
@@ -2896,6 +2942,8 @@ def read_note(
         head = table.rows[: max(3, _header_height(table.rows))]
         scale = scale_of([*table.before, *(" ".join(r) for r in head)]) or scale
         table_kind = kind
+        if own is not None:
+            headed[len(out.printed)] = own
         if kind is not None and kind != "skip" and vocabulary.spaced:
             # A TABLE OF PLACES IS GEOGRAPHY WHATEVER ITS HEADING SAYS, in Europe. Japan's place
             # vocabulary only refuses a geography table with no place (`_read_table`): a company
@@ -2952,11 +3000,13 @@ def read_note(
             None,
         )  # fmt: skip
         facts, refused = attempt(table, table_kind, scale, hint, by_tag=False)
-        if refused and not facts and vocabulary.exact and kind in axes and kind != table_kind:
+        says = kind if vocabulary.exact else own if own_totals else None
+        if refused and not facts and says is not None and says in axes and says != table_kind:
             # SEGMENTS ACROSS, REGIONS DOWN (Suzano's pulp and paper over Asia, Europe, …): most
-            # names are places, and the line that adds up is by segment, as the heading says. In
-            # Brazil only: no other regulator's reports have been read with this rule.
-            table_kind = kind
+            # names are places, and the line that adds up is by segment, as the heading says.
+            # Finnair's products over its traffic areas are the same in Europe. Brazil and Europe
+            # only: no other regulator's reports have been read with this rule.
+            table_kind = says
             facts, refused = attempt(table, table_kind, scale, hint, by_tag=False)
         if refused and not facts:
             # A geography table whose every reading is of things that are not places: the kind
@@ -3014,10 +3064,14 @@ def read_note(
         if left not in ("read", "no_anchor", "no_kind", "skipped_kind"):
             continue
         for part in [y for t in _year_tables(table) for y in _years_down(t)]:
-            for line, anchor, unit in _own_lines(
-                part, anchors, vocabulary, scale or own_scale, named_only=left == "skipped_kind"
-            ):
-                place = _kinds_of_line(line, table_kind, vocabulary)
+            named_only = left == "skipped_kind"
+            lines = _own_lines(part, anchors, vocabulary, scale or own_scale, named_only=named_only)
+            if not lines and (under := _under_its_year(part)) is not None:
+                lines = _own_lines(
+                    under, anchors, vocabulary, scale or own_scale, named_only=named_only
+                )
+            for line, anchor, unit in lines:
+                place = _kinds_of_line(line, table_kind, vocabulary, headed.get(at))
                 facts, _ = _read_lines(
                     [line], [anchor], vocabulary, unit, hint,
                     axis=axes[place], prefix=axis_prefix,
@@ -3035,6 +3089,22 @@ def read_note(
                     out.no_kind -= left == "no_kind"
                     out.skipped_kind -= left == "skipped_kind"
                     out.printed[at] = replace(out.printed[at], outcome="read")
+    # TAKEN FOR REGIONS, AND NOTHING ELSE CAME OF IT: read as what the note itself is about. Hexpol
+    # sets its two business areas over its markets, under a sentence about `affärsområde`. Last,
+    # because Nolato's regions are read by the pass above, and its two divisions across them had
+    # been served as products when this went first. Never into countries.
+    for table, _, scale, hint, at in placeless if by_subject else ():
+        if out.printed[at].outcome != "no_kind":
+            continue
+        facts, _ = attempt(table, unnamed, scale, hint, by_tag=False)
+        facts = [] if _lists_places(facts, vocabulary) else facts
+        facts = keep([f for f in facts if split_key(f) not in elsewhere])
+        remember(facts)
+        if facts:
+            out.read += 1
+            out.no_kind -= 1
+            out.facts += facts
+            out.printed[at] = replace(out.printed[at], kind=unnamed, outcome="read")
     return out
 
 
