@@ -94,6 +94,7 @@ def build_vocabulary(
         members=tuple(sn.Heading(p, r) for p, r in by_rule.get("member", [])),
         concepts=tuple((r, p) for p, r in by_rule.get("concept", [])),
         spaced=True,
+        split_words=True,
         concept_decides=True,
     )
     bank_concepts = tuple((r, p) for p, r in by_rule.get("bank_concept", []))
@@ -214,14 +215,262 @@ def load(body: bytes) -> Mapping[str, Mapping[str, Any]]:
 
 
 def is_bank(anchors: Sequence[sn.Anchor], signals: Sequence[str]) -> bool:
-    """Whether the report states a bank's figures: a non-zero undimensioned fact under a
-    `bank_signal` concept."""
-    return any(a.value and any(re.search(p, a.local_name) for p in signals) for a in anchors)
+    """Whether the report states a bank's figures: an undimensioned fact above zero under a
+    `bank_signal` concept. NOS, a telecoms company, tags its net finance cost as
+    `InterestRevenueExpense`, and its revenue read as a bank's total income."""
+    return any(a.value > 0 and any(re.search(p, a.local_name) for p in signals) for a in anchors)
 
 
 def read_report(body: bytes, vocabulary: Vocabulary) -> ReportRead:
-    """A report's segment note read against its own figures: the first of its blocks, in the
-    vocabulary's order, that places a split, and from each later block the splits it alone states.
+    """A report's segment note read against its own figures, and its revenue note for the kinds of
+    split the segment note does not state.
+
+    THE SEGMENT NOTE IS READ TWICE, with the short list of places and with every country's name.
+    Sandvik, Holmen and OMV print a table of countries under the heading of their segments: with the
+    short list it was served as their businesses, and kept their real ones out. Telia's and Tele2's
+    countries ARE their segments, and with the long list they were regions. So the long list counts
+    only where the note still states a split by business without that table (`_with_every_place`).
+
+    THE REVENUE NOTE gives what the segment note leaves out (`_with_revenue_note`): JDE Peet's
+    regions are in one and its coffee and tea in the other."""
+    facts = load(body)
+    anchors = anchors_of(facts)
+    names = (
+        vocabulary.bank_note
+        if vocabulary.bank_note is not None and is_bank(anchors, vocabulary.bank_signals)
+        else vocabulary.note
+    )
+    unit = stated_unit(facts)
+    # A NOTE TAGGED AS A CONVERTED PAGE holds no table, only positioned spans (Novo Nordisk, most
+    # of Denmark and Norway): rebuilt as tables, it is read like any other.
+    blocks = [(concept, _as_tables(text)) for concept, text in blocks_of(facts, vocabulary.blocks)]
+    every_place = replace(names, members=names.members + vocabulary.revenue_members)
+    axes = dict(vocabulary.axes)
+    head, first = _segment_blocks(blocks, anchors, names, axes, unit)
+    if vocabulary.revenue_members:
+        head = _with_every_place(
+            head, _segment_blocks(blocks, anchors, every_place, axes, unit)[0], axes
+        )
+    revenue = _revenue_note(facts, vocabulary, anchors, every_place, axes, unit)
+    if head is None:
+        return revenue or first or ReportRead(None, sn.NoteRead())
+    if revenue is None:
+        return head
+    out, again = _with_revenue_note(head, revenue)
+    if again:
+        # THE SEGMENTS' TABLE CAME FIRST THERE, and the first table to state a split keeps it:
+        # Tomra repeats its divisions over what it earns from equipment, service and leases. Only
+        # the SEGMENT note's lines are known: Johnson Matthey's products of one year, just read
+        # from this note, kept its other year's out.
+        known = frozenset().union(*_newest_names(head.note.facts).values())
+        rest = _revenue_note(facts, vocabulary, anchors, every_place, axes, unit, known=known)
+        if rest is not None:
+            out, _ = _with_revenue_note(out, rest)
+    return out
+
+
+def _revenue_note(
+    facts: Mapping[str, Mapping[str, Any]],
+    vocabulary: Vocabulary,
+    anchors: Sequence[sn.Anchor],
+    names: sn.NoteVocabulary,
+    axes: dict[str, str],
+    unit: float | None,
+    known: Set[str] = frozenset(),
+) -> ReportRead | None:
+    """What the revenue note's blocks place: H&M's countries, Moncler's two brands. Its tables also
+    hold contract balances and customers, so only what adds up to a tagged figure counts, and a
+    table that names no kind lists what was sold. A total the table adds up itself (Moncler prints
+    it over its brands) is taken where the report tags the same figure."""
+    # Evolution's total is rounded to a tenth of a million.
+    tagged = sorted(a.value for a in anchors if a.value)
+
+    def is_tagged(total: float | None) -> bool:
+        return any(abs(v - (total or 0.0)) <= abs(v) * _SAME_TOTAL for v in tagged)
+
+    revenue: ReportRead | None = None
+    for concept, text in blocks_of(facts, vocabulary.revenue_blocks):
+        tables = _as_tables(text)
+        for own in (False, True):
+            note = _note_of(
+                tables, anchors, names, axes, unit, own=own, unnamed="product", known=known
+            )
+            split = [f for f in note.facts if f.partition_id]
+            if split and (not own or all(is_tagged(f.reconciled_to) for f in split)):
+                break
+        else:
+            continue
+        note = replace(note, facts=_by_kind(note.facts, names, axes))
+        read = ReportRead(concept, note)
+        revenue = (
+            read
+            if revenue is None
+            else ReportRead(revenue.block, _with_later_block(revenue.note, note))
+        )
+    return revenue
+
+
+#: When a sale counts as revenue, spaces taken out: `at a point in time`, `över tid`.
+_TIMING = re.compile(
+    r"(?i)pointintime|overtime|overaperiod|övertid|overtid|tidpunkt|tidspunkt|tillfälle"
+    r"|unmoment|progressivement|ajankulu|ajanhetk|momentodeltiempo|alolargodeltiempo"
+)
+#: A currency's name, spaces taken out.
+_CURRENCY = re.compile(
+    r"(?i)^(euros?|eur|usd|gbp|sek|nok|dkk|chf|d[óo]lar\w*|\w*dollars?|pesos?\w*|realbrasil\w*"
+    r"|\w*sterling|liraturca|\w*(krona|kronor|kroner|krone)|\w*monedas?|\w*currenc(y|ies)"
+    r"|\w*devises|\w*valut[ae]r?|sol(es)?peruanos?|bolivar\w*|yen\w*)$"
+)
+
+
+#: A line about contracts or about one customer, spaces taken out: nothing that is sold.
+_CONTRACT = re.compile(
+    r"(?i)contract(assets?|liabilit)|performanceobligation|obligationsdeperformance"
+    r"|previouslyincluded|^(kund|customer|client|cliente|kunde)\d"
+)
+
+
+def _by_kind(
+    facts: Sequence[segments.SegmentFact], names: sn.NoteVocabulary, axes: Mapping[str, str]
+) -> list[segments.SegmentFact]:
+    """The revenue note's splits under what their members are.
+
+    A list of places, two in three or more, is by region, whatever stands over it: Dynavox heads
+    `Europa, Nordamerika, Övriga` in a row of the table, and it read as three products. A list of
+    currencies (Mapfre) or of the times a sale counts at (`Tjänster överförda över tid`, twice, and
+    `vid en given tidpunkt`) is no split of what is sold, nor are contract balances, customers
+    (`Kund 1`) or the lines of a bank's income statement (Swedbank's `Räntenetto`): its figures
+    stay, unplaced.
+
+    ONE LIST IS JUDGED, the first a table states: Borregaard sets its regions over its product
+    groups, two lists that each come to its revenue."""
+    geography = axes["geography"]
+    splits: dict[sn.SplitKey, list[segments.SegmentFact]] = {}
+    for f in facts:
+        if f.partition_id == 1:
+            splits.setdefault(sn.split_key(f), []).append(f)
+    regions: set[sn.SplitKey] = set()
+    none: set[sn.SplitKey] = set()
+    for key, lines in splits.items():
+        members = [re.sub(r"\s", "", f.member_code.removeprefix(PREFIX)) for f in lines]
+        if key[0] == geography:
+            continue
+        if 3 * sn.count_places(lines, PREFIX, names) >= 2 * len(set(members)):
+            # Its own split by region stands where the note states one.
+            (none if (geography, *key[1:]) in splits else regions).add(key)
+        elif (
+            key[1] == "total_income" and 2 * sn.income_lines(lines, PREFIX) >= len(lines)
+        ) or 2 * sum(bool(_CURRENCY.match(m) or _CONTRACT.search(m)) for m in members) >= len(
+            members
+        ):
+            none.add(key)
+        elif all(_TIMING.search(m) for m in members):
+            sold = [f.member_code.removeprefix(PREFIX).split()[0] for f, m in
+                    zip(lines, members, strict=True) if not _TIMING.match(m)]  # fmt: skip
+            # Elekta's `Utrustning` and `Mjukvara`, each `vid viss tidpunkt`, are two products.
+            if len(set(sold)) < 2:
+                none.add(key)
+    return [
+        replace(f, axis=geography) if f.partition_id == 1 and sn.split_key(f) in regions
+        else replace(f, partition_id=0) if sn.split_key(f) in none
+        else f
+        for f in facts
+    ]  # fmt: skip
+
+
+def _newest_names(facts: Sequence[segments.SegmentFact]) -> dict[str, set[str]]:
+    """axis -> the names its split of the newest period holds. An older year may come from another
+    table: Swedbank's segments are its business areas in 2024 and its product areas in 2023."""
+    placed = [f for f in facts if f.partition_id == 1]
+    newest: dict[str, str] = {}
+    for f in placed:
+        newest[f.axis] = max(newest.get(f.axis, ""), str(f.period_ending))
+    out: dict[str, set[str]] = {}
+    for f in placed:
+        if str(f.period_ending) == newest[f.axis]:
+            out.setdefault(f.axis, set()).add(sn.plain_name(f, PREFIX))
+    return out
+
+
+def _with_revenue_note(head: ReportRead, revenue: ReportRead) -> tuple[ReportRead, bool]:
+    """(`head` with what the revenue note adds, whether that note repeats lines of `head`).
+
+    A KIND THE SEGMENT NOTE DOES NOT STATE is added: JDE Peet's coffee and tea beside its regions.
+
+    THE SAME LINES ARE NOT A SECOND SPLIT, by name (BAE Systems' sectors, before and after the
+    sales between them) or by figure: a revenue note often repeats the segments' own table, and one
+    that names no kind would file it under products. They add only a year the segment note does not
+    hold, under the segments' own kind."""
+    names = _newest_names(head.note.facts)
+    stated: dict[tuple[str, str], set[float]] = {}
+    for f in head.note.facts:
+        if f.partition_id:
+            stated.setdefault((f.metric_code, str(f.period_ending)), set()).add(f.value)
+    splits: dict[sn.SplitKey, list[segments.SegmentFact]] = {}
+    for f in revenue.note.facts:
+        if f.partition_id == 1:
+            splits.setdefault(sn.split_key(f), []).append(f)
+    axis_of: dict[sn.SplitKey, str] = {}
+    again = False
+    for key, lines in splits.items():
+        held = {axis: sum(sn.plain_name(f, PREFIX) in known for f in lines)
+                for axis, known in names.items()}  # fmt: skip
+        home = max(held, key=lambda axis: held[axis], default=None)
+        if home is not None and 2 * held[home] > len(lines):
+            again = True
+            axis_of[key] = home
+        elif key[0] not in names and 2 * sum(
+            f.value in stated.get((f.metric_code, str(f.period_ending)), ()) for f in lines
+        ) <= len(lines):
+            axis_of[key] = key[0]
+    added = [replace(f, axis=axis_of[sn.split_key(f)]) for f in revenue.note.facts
+             if sn.split_key(f) in axis_of]  # fmt: skip
+    if not added:
+        return head, again
+    note = _with_later_block(head.note, replace(revenue.note, facts=added))
+    return ReportRead(head.block, note), again
+
+
+def _note_of(
+    text: str,
+    anchors: Sequence[sn.Anchor],
+    names: sn.NoteVocabulary,
+    axes: dict[str, str],
+    unit: float | None,
+    *,
+    own: bool,
+    stated: Set[sn.SplitKey] = frozenset(),
+    unnamed: str = "business",
+    known: Set[str] = frozenset(),
+) -> sn.NoteRead:
+    return sn.read_note(
+        text,
+        anchors,
+        names,
+        axis_prefix=PREFIX,
+        axes=axes,
+        detect_numbers=True,
+        infer_scale=True,
+        own_totals=own,
+        own_scale=unit,
+        elsewhere=stated,
+        parts_only=True,
+        spreads=True,
+        unnamed=unnamed,
+        known=known,
+    )
+
+
+def _segment_blocks(
+    blocks: Sequence[tuple[str, str]],
+    anchors: Sequence[sn.Anchor],
+    names: sn.NoteVocabulary,
+    axes: dict[str, str],
+    unit: float | None,
+) -> tuple[ReportRead | None, ReportRead | None]:
+    """(what the segment note's blocks place, the first block read that places nothing): the first
+    block, in the vocabulary's order, that places a split, and from each later one the splits it
+    alone states.
 
     A LATER BLOCK ADDS ONLY WHAT IS NEW, keyed as one note keeps its first table's split
     (`segment_note.read_note`): Schneider files two blocks holding the same table, and reading both
@@ -230,52 +479,18 @@ def read_report(body: bytes, vocabulary: Vocabulary) -> ReportRead:
     never opened and the product split was lost (the gate, 2026-12-21). A later block's tables are
     printed only when it adds a split, filed under the first block's concept (`ReportRead.block`
     names one block per filing)."""
-    facts = load(body)
-    anchors = anchors_of(facts)
-    note_vocabulary = (
-        vocabulary.bank_note
-        if vocabulary.bank_note is not None and is_bank(anchors, vocabulary.bank_signals)
-        else vocabulary.note
-    )
-    unit = stated_unit(facts)
-
-    def note_of(
-        text: str,
-        own: bool,
-        stated: Set[sn.SplitKey] = frozenset(),
-        unnamed: str = "business",
-        names: sn.NoteVocabulary = note_vocabulary,
-    ) -> sn.NoteRead:
-        return sn.read_note(
-            text,
-            anchors,
-            names,
-            axis_prefix=PREFIX,
-            axes=dict(vocabulary.axes),
-            detect_numbers=True,
-            infer_scale=True,
-            own_totals=own,
-            own_scale=unit,
-            elsewhere=stated,
-            parts_only=True,
-            spreads=True,
-            unnamed=unnamed,
-        )
-
-    # A NOTE TAGGED AS A CONVERTED PAGE holds no table, only positioned spans (Novo Nordisk, most
-    # of Denmark and Norway): rebuilt as tables, it is read like any other.
-    blocks = [(concept, _as_tables(text)) for concept, text in blocks_of(facts, vocabulary.blocks)]
     # WHAT ANY BLOCK STATES AGAINST A TAGGED FIGURE COMES BEFORE WHAT ANOTHER ADDS UP ITSELF.
     # Bekaert's first block holds its sales by country, whose total only the table prints, and its
     # second the split by industry that adds up to the tagged revenue (the gate, 2026-12-24).
     stated: set[sn.SplitKey] = set()
     if len(blocks) > 1:
         for _, text in blocks:
-            stated |= {sn.split_key(f) for f in note_of(text, own=False).facts if f.partition_id}
+            tagged = _note_of(text, anchors, names, axes, unit, own=False)
+            stated |= {sn.split_key(f) for f in tagged.facts if f.partition_id}
     first: ReportRead | None = None
     head: ReportRead | None = None
     for concept, text in blocks:
-        note = note_of(text, own=True, stated=stated)
+        note = _note_of(text, anchors, names, axes, unit, own=True, stated=stated)
         read = ReportRead(concept, note)
         if not any(f.partition_id for f in note.facts):
             first = first or read
@@ -283,37 +498,28 @@ def read_report(body: bytes, vocabulary: Vocabulary) -> ReportRead:
             head = read
         else:
             head = ReportRead(head.block, _with_later_block(head.note, note))
-    if head is not None:
-        return head
-    # THE SEGMENT NOTE PLACES NOTHING, so the revenue note is read: H&M's countries, Moncler's two
-    # THE SEGMENT NOTE PLACES NOTHING, so the revenue note is read: H&M's countries, Moncler's two
-    # brands. Its tables also hold contract balances and customers, so only what adds up to a tagged
-    # figure counts, and a table that names no kind lists what was sold. A total the table adds up
-    # itself (Moncler prints it over its brands) is taken where the report tags the same figure.
-    # Evolution's is rounded to a tenth of a million.
-    tagged = sorted(a.value for a in anchors if a.value)
+    return head, first
 
-    def is_tagged(total: float | None) -> bool:
-        return any(abs(v - (total or 0.0)) <= abs(v) * _SAME_TOTAL for v in tagged)
 
-    names = replace(note_vocabulary, members=note_vocabulary.members + vocabulary.revenue_members)
-    revenue: ReportRead | None = None
-    for concept, text in blocks_of(facts, vocabulary.revenue_blocks):
-        tables = _as_tables(text)
-        for own in (False, True):
-            note = note_of(tables, own=own, unnamed="product", names=names)
-            split = [f for f in note.facts if f.partition_id]
-            if split and (not own or all(is_tagged(f.reconciled_to) for f in split)):
-                break
-        else:
-            continue
-        read = ReportRead(concept, note)
-        revenue = (
-            read
-            if revenue is None
-            else ReportRead(revenue.block, _with_later_block(revenue.note, note))
-        )
-    return revenue or first or ReportRead(None, sn.NoteRead())
+def _with_every_place(
+    short: ReportRead | None, every: ReportRead | None, axes: Mapping[str, str]
+) -> ReportRead | None:
+    """`every`, read knowing every country's name, where it still states a split by business for
+    each figure and period `short` does, and places as many splits; else `short`."""
+    if short is None or every is None:
+        return short or every
+
+    def splits(read: ReportRead) -> set[tuple[str, str, str, str]]:
+        return {
+            (f.axis, f.metric_code, f.period_type, f.period_ending)
+            for f in read.note.facts
+            if f.partition_id and f.parent_member is None
+        }
+
+    one, two = splits(short), splits(every)
+    business = axes.get("business")
+    kept = {key for key in one if key[0] == business} <= two
+    return every if kept and len(two) >= len(one) else short
 
 
 def _as_tables(text: str) -> str:
@@ -601,6 +807,10 @@ def annual_reports(listed: Sequence[Listed], year_end_md: tuple[int, int] | None
     by_period: dict[str, Listed] = {}
     for item in listed:
         if not item.json_url or not is_annual(item.period_end, year_end_md):
+            continue
+        # A PERIOD THAT ENDS AFTER ITS REPORT CAME OUT IS A TYPING SLIP: the index holds a Greek
+        # company's 2022 report under 4172, which would be its newest for ever.
+        if item.filed and item.period_end > item.filed:
             continue
         prior = by_period.get(item.period_end)
         if prior is None or (item.added or "", item.fxo_id) > (prior.added or "", prior.fxo_id):

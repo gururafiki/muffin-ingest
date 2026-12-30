@@ -793,6 +793,15 @@ def test_a_january_year_end_comes_from_the_calendar_and_a_refiling_wins() -> Non
     assert not esef.annual_reports(listed, None)
 
 
+def test_a_report_dated_after_it_was_published_is_left_out() -> None:
+    """The index holds a Greek company's 2022 report under the year 4172: newest for ever."""
+    listed = [
+        esef.Listed(f"L-{end}", end, "GR", filed, filed, f"/{end}.json")
+        for end, filed in (("4172-12-31", "2026-10-22"), ("2025-12-31", "2026-10-23"))
+    ]
+    assert [f.period_end for f in esef.annual_reports(listed, None)] == ["2025-12-31"]
+
+
 def test_a_list_names_period_country_filing_date_and_report() -> None:
     listed = esef.parse_filings((FIXTURES / "loreal_filings.json").read_bytes())
     assert listed is not None
