@@ -110,6 +110,9 @@ class FakeCursor:
                 for symbol, holder in self._state.symbol_holders.items()
                 if symbol in asked
             ]
+        elif "from market.security_filer where source_code = 'nse'" in text:
+            asked = set(params[0])
+            self.rows = [(s, n) for s, n in self._state.exchange_symbols.items() if s in asked]
         elif "q.observed_at > d.observed_at" in text:  # dead_unasked, before the generic probe
             self.rows = [(sid,) for sid in self._state.dead_unasked]
         elif "outcome = 'miss' and security_id::text = any(%s)" in text:  # dead_symbols
@@ -158,6 +161,8 @@ class _State:
     held_symbols: dict[str, str] = field(default_factory=dict)
     #: security → the symbol the price lane last rejected alone (`dead_symbols`).
     dead_symbols: dict[str, str] = field(default_factory=dict)
+    #: security → the exchange's own symbol (`exchange_symbols`).
+    exchange_symbols: dict[str, str] = field(default_factory=dict)
     #: securities whose held symbol died after OpenFIGI last answered (`dead_unasked`).
     dead_unasked: set[str] = field(default_factory=set)
     #: share class → the security already holding it in `security_identifier`.
@@ -626,6 +631,7 @@ def _ladder_over_both(tmp_path: Path) -> dg.ExecuteInProcessResult:
         STATE.needing_symbol = {SID}
         STATE.held_symbols = {}
         STATE.dead_symbols = {}
+        STATE.exchange_symbols = {}
 
 
 def _symbol_writes() -> tuple[list[Any], list[tuple[Any, ...]]]:
@@ -656,6 +662,20 @@ def test_a_dead_held_symbol_is_repaired_and_a_live_one_beside_it_is_not(tmp_path
     assert meta["symbols_repairable"].value == 1, meta
     assert meta["symbols_repaired"].value == 1, meta
     assert meta["symbols_already_held"].value == 1, meta
+
+
+def test_a_dead_symbol_gives_way_to_the_exchange_s_own(tmp_path: Path) -> None:
+    """LG Electronics India: OpenFIGI names the dead spelling again, and the exchange's is held."""
+    STATE.held_symbols = {SID: "AAPL", OTHER_SID: "ACN.LIVE"}
+    STATE.dead_symbols = {SID: "AAPL"}
+    STATE.exchange_symbols = {SID: "LGEINDIA.NS", OTHER_SID: "ACNINDIA.NS"}
+    result = _ladder_over_both(tmp_path)
+
+    assert result.success
+    inserted, repairs = _symbol_writes()
+    # The other's symbol answers, so nothing replaces it, the exchange's name included.
+    assert repairs == [([SID], ["LGEINDIA.NS"], "yfinance")], repairs
+    assert "ACNINDIA.NS" not in inserted, inserted
 
 
 def test_the_ladder_never_proposes_the_symbol_the_provider_rejected(tmp_path: Path) -> None:
