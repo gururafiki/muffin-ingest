@@ -76,7 +76,7 @@ subjects. Read every metadata counter, open the Parquet with DuckDB, query the r
 
 ## 8. Docs, skills, review
 
-- `docs/data-ingestion.md`, `docs/data-coverage.md`, measured lessons in CLAUDE.md, `todos.md`, the
+- `docs/data-ingestion.md`, `docs/data-coverage.md`, measured lessons in `docs/lessons/`, `todos.md`, the
   README.
 - Rule 10: generalised feedback → memory and the relevant skill; a procedure that took iterations → a
   new skill.

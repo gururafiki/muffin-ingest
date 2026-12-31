@@ -13,7 +13,7 @@ the next phase deeply and later phases as headings in `todos.md`.
 **Do**
 - Read what exists: the `market-refresh` handler, its `pending_*` view, `%_missing_at` and cursor
   columns, its `cron_resource` row; Dagster assets already touching the same tables; the family's
-  lessons in CLAUDE.md and earlier specs.
+  file in `docs/lessons/` and earlier specs.
 - Measure production, with dates: row counts, `coverage_sample` for the affected facets, backlog depth
   and drain, empty/error rates, freshness.
 - List every reader: muffin-ui hooks and views, Grafana panels, `market-verify` checks, matviews,

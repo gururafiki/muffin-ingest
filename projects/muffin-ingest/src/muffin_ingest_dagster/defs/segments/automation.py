@@ -409,11 +409,16 @@ dart_registry_job = dg.define_asset_job(
     run_tags=DART_RUN,
 )
 
-#: A filer's list and archives, and their segments, in one run: stage 2 reads what raw holds, so an
-#: archive fetched is read before the run ends.
+#: The accounts the same reports state (`defs/accounts`), named by key because that family imports
+#: this one.
+DART_STATEMENT = dg.AssetKey("dart_statement")
+NSE_STATEMENT = dg.AssetKey("nse_statement")
+
+#: A filer's list and archives, their segments and its accounts, in one run: stage 2 reads what raw
+#: holds, so an archive fetched is read before the run ends.
 dart_segments_job = dg.define_asset_job(
     DART_SEGMENTS_JOB,
-    selection=dg.AssetSelection.assets(raw_dart_filings, dart_segment),
+    selection=dg.AssetSelection.assets(raw_dart_filings, dart_segment, DART_STATEMENT),
     partitions_def=dart_filers,
     run_tags=DART_RUN,
 )
@@ -494,7 +499,7 @@ NSE_SEGMENTS_JOB = "nse_segments"
 #: holds, so an instance fetched is read before the run ends.
 nse_segments_job = dg.define_asset_job(
     NSE_SEGMENTS_JOB,
-    selection=dg.AssetSelection.assets(raw_nse_filings, nse_segment),
+    selection=dg.AssetSelection.assets(raw_nse_filings, nse_segment, NSE_STATEMENT),
     partitions_def=nse_filers,
     run_tags=NSE_RUN,
 )

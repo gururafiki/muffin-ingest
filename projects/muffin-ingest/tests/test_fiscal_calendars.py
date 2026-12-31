@@ -23,6 +23,7 @@ from muffin_ingest_dagster.defs.prices import partitions as prices_partitions
 from muffin_ingest_dagster.lib.fiscal_tables import (
     CALENDAR_COLUMNS,
     PERIOD_COLUMNS,
+    observe_calendars,
     replace_calendars,
 )
 from muffin_ingest_dagster.lib.resources import Postgres
@@ -164,10 +165,10 @@ def test_yahoo_writes_a_calendar_only_where_sec_has_none_and_labels_every_compan
     SEC's labels. `s-yahoo` gets one from its period ends. `s-none` has no annual period."""
     STORED["source_code <> 'yfinance'"] = [("s-sec",)]
     STORED["array_agg(distinct period_ending"] = [
-        ("s-sec", "annual", ANNUAL),
-        ("s-yahoo", "annual", ANNUAL),
-        ("s-yahoo", "quarter", QUARTER),
-        ("s-none", "quarter", QUARTER),
+        ("s-sec", "yfinance", "annual", ANNUAL),
+        ("s-yahoo", "yfinance", "annual", ANNUAL),
+        ("s-yahoo", "yfinance", "quarter", QUARTER),
+        ("s-none", "yfinance", "quarter", QUARTER),
     ]
     STORED["select market.label_fiscal_periods"] = [(7,)]
     result = materialize(["s-none", "s-sec", "s-yahoo"])
@@ -189,3 +190,65 @@ def test_yahoo_writes_a_calendar_only_where_sec_has_none_and_labels_every_compan
         1,
     )
     assert meta["labelled"] == 7
+
+
+# --- a company's own reports ---------------------------------------------------------------------
+
+
+def _period_rows() -> list[dict[str, Any]]:
+    [(sql, params)] = [c for c in CALLS if c[0].startswith("insert into market.fiscal_period")]
+    columns = sql[sql.index("(") + 1 : sql.index(")")].split(", ")
+    return [
+        dict(zip(columns, params[n : n + len(columns)], strict=True))
+        for n in range(0, len(params), len(columns))
+    ]
+
+
+def _observed(*stated: tuple[str, str, list[date]]) -> dict[tuple[int, str], date]:
+    """(fiscal year, period) -> its end, as the calendar of one company is written."""
+    STORED["array_agg(distinct period_ending"] = [("s1", *row) for row in stated]
+    observe_calendars(Cursor(), ["s1"], as_of="2026-12-31T00:00Z")
+    return {
+        (r["fiscal_year"], r["fiscal_period"]): date.fromisoformat(r["period_end"])
+        for r in _period_rows()
+        if r["is_canonical"]
+    }
+
+
+def test_the_years_a_company_s_reports_state_reach_back_past_yahoo_s() -> None:
+    filed = [date(y, 12, 31) for y in range(2013, 2026)]
+    calendar = _observed(("yfinance", "annual", ANNUAL), ("dart", "annual", filed))
+    assert {y for y, period in calendar if period == "FY"} == set(range(2013, 2027))
+
+
+def test_a_company_yahoo_has_no_years_of_has_a_calendar_from_its_reports() -> None:
+    calendar = _observed(("edinet", "annual", [date(2024, 2, 20), date(2025, 2, 20)]))
+    assert calendar[2024, "FY"] == date(2024, 2, 20)
+
+
+def test_a_year_closing_on_the_20th_is_dated_as_yahoo_dates_it() -> None:
+    """The report's own day would make Yahoo's fourth quarter the next year's first."""
+    calendar = _observed(
+        ("yfinance", "annual", [date(2025, 3, 31), date(2026, 3, 31)]),
+        ("yfinance", "quarter", [date(2025, 12, 31), date(2026, 3, 31), date(2026, 6, 30)]),
+        ("edinet", "annual", [date(y, 3, 20) for y in range(2022, 2027)]),
+    )
+    years = {y: end for (y, period), end in calendar.items() if period == "FY"}
+    assert years == {y: date(y, 3, 31) for y in range(2022, 2028)}
+    assert calendar[2026, "Q4"] == date(2026, 3, 31)
+    assert calendar[2027, "Q1"] == date(2026, 6, 30)
+
+
+def test_a_year_dated_a_day_apart_is_one_year() -> None:
+    calendar = _observed(
+        ("yfinance", "annual", [date(2024, 12, 30), date(2025, 12, 30)]),
+        ("dart", "annual", [date(2023, 12, 31), date(2024, 12, 31), date(2025, 12, 31)]),
+    )
+    years = {y: end for (y, period), end in calendar.items() if period == "FY"}
+    assert (years[2023], years[2024], years[2025]) == (
+        date(2023, 12, 31),
+        date(2024, 12, 30),
+        date(2025, 12, 30),
+    )
+    # And it is written once: no second year a day away, canonical or not.
+    assert "2024-12-31" not in {r["period_end"] for r in _period_rows()}
