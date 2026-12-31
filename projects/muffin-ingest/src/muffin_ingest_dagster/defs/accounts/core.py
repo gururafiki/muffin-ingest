@@ -4,11 +4,11 @@ No provider call: a new name or a reader change re-reads files already on disk.
 """
 
 import time
+import zipfile
 from collections import Counter
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from typing import Any
 
 import dagster as dg
 from dagster import AssetExecutionContext
@@ -54,7 +54,7 @@ class Regulator:
     raw: dg.AssetKey
     #: The kind of stored document a report is.
     document: str
-    #: The report's instance in the stored body, or None where it holds none.
+    #: The report's instance in the stored body, or None where it holds none that can be read.
     instance: Callable[[bytes], bytes | None]
     figures: Callable[[str, Collection[str]], list[Figure]]
     group_years: Callable[[RawStore, str], Collection[int]] = lambda raw_store, key: ()
@@ -63,14 +63,14 @@ class Regulator:
 def _edinet_instance(body: bytes) -> bytes | None:
     try:
         return edinet.instance_of(body)
-    except edinet.TooLarge:
+    except (edinet.TooLarge, zipfile.BadZipFile):
         return None
 
 
 def _dart_instance(body: bytes) -> bytes | None:
     try:
         return dart.instance_of(body)
-    except dart.TooLarge:
+    except (dart.TooLarge, zipfile.BadZipFile):
         return None
 
 
@@ -105,18 +105,13 @@ def _reports(
     regulator: Regulator,
     raw_store: RawStore,
     key: str,
-    light: Sequence[Mapping[str, Any]],
     filed: Mapping[str, date],
     names: Collection[str],
     stats: Counter[str],
 ) -> list[Report]:
-    """Every held report the catalogue still lists, one document in memory at a time."""
+    """The figures of every report of `filed`, one document in memory at a time."""
     out: list[Report] = []
-    for accession in sorted({str(r["accession"]) for r in light}):
-        day = filed.get(accession)
-        if day is None:
-            stats["reports_not_listed"] += 1
-            continue
+    for accession, day in sorted(filed.items()):
         held = raw_store.stored_rows_where(
             regulator.raw, key, {"accession": accession, "document": regulator.document}
         )
@@ -137,9 +132,9 @@ def read_accounts(
 ) -> dg.MaterializeResult[None]:
     """Per filer, every report it has, in one transaction.
 
-    THE WHOLE FILER IS READ AGAIN, since a new report restates old years. A year a reading no longer
-    gives is retracted, and only after one that gave some: a filer whose reports are not held says
-    nothing about the statements written before.
+    THE WHOLE FILER IS READ AGAIN, since a new report restates old years. A year its reports no
+    longer give is retracted. A filer none of whose reports is held, listed or readable says nothing
+    about the statements written before.
     """
     keys = list(context.partition_keys)
     stop = stop_at(context)
@@ -179,8 +174,15 @@ def read_accounts(
         sids = list(filer.security_ids)
         with postgres.connect() as conn:
             try:
-                filed = filed_accounts.filed_on(conn, source, sids)
-                reports = _reports(regulator, raw_store, key, light, filed, names, stats)
+                catalogued = filed_accounts.filed_on(conn, source, sids)
+                held = {str(r["accession"]) for r in light}
+                listed = {a: day for a, day in catalogued.items() if a in held}
+                stats["reports_not_listed"] += len(held) - len(listed)
+                if not listed:
+                    # Not marked: the catalogue names a report after it is fetched.
+                    stats["no_report"] += 1
+                    continue
+                reports = _reports(regulator, raw_store, key, listed, names, stats)
                 read = filed_accounts.accounts(
                     reports,
                     ways,
@@ -194,7 +196,7 @@ def read_accounts(
                     group_years=regulator.group_years(raw_store, key),
                 )
                 with conn.cursor() as cur:
-                    if read.rows:
+                    if reports:
                         written = upsert(
                             cur,
                             TABLE,

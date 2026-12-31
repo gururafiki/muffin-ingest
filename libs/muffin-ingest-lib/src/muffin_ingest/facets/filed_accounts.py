@@ -558,9 +558,13 @@ MARK_READ = """
 update market.security_filer set accounts_version = %s, accounts_read_at = %s
  where source_code = %s and filer_id = %s
 """
+#: NSE'S INTEGRATED LIST DATES NO FILING (199 of 8,033, 2026-12-31, most of them a company's newest
+#: year). India allows sixty days after the year's end, so that is the day taken.
 FILED = """
-select distinct accession_number, filing_date from market.security_filing
- where source_code = %s and security_id = any(%s::uuid[]) and filing_date is not null
+select accession_number, min(coalesce(filing_date, report_date + 60)) from market.security_filing
+ where source_code = %s and security_id = any(%s::uuid[])
+   and coalesce(filing_date, report_date) is not null
+ group by 1
 """
 #: Yahoo's yearly figures in the signs this source states them in (an outflow is a payment to one
 #: regulator and a negative figure to another).

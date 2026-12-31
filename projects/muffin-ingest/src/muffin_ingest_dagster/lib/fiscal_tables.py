@@ -13,6 +13,7 @@ nearly all are the same as yesterday's. Rewriting them would cost the dead tuple
 ~100,000 rows a day to say nothing new, which is the upsert rule (rule 5) at the scale of a table.
 """
 
+from calendar import monthrange
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from datetime import date
@@ -131,13 +132,19 @@ select distinct security_id::text from market.fiscal_calendar
 
 
 def _year_ends(stated: Mapping[str, Sequence[date]]) -> list[date]:
-    """Every year's end once. A company closing on the 20th is dated the 20th in its report and the
-    month's last day by Yahoo; two ends that close are one year, and the report's stands."""
-    ends = [day for source in REPORTS for day in stated.get(source, ())]
-    for day in stated.get("yfinance", ()):
-        if all(abs(day - end) > fiscal.SAME_END for end in ends):
-            ends.append(day)
-    return sorted(set(ends))
+    """Every year's end once, from the reports and Yahoo.
+
+    YAHOO DATES A YEAR BY ITS MONTH'S LAST DAY, and its quarters too: 45 Japanese companies close on
+    the 20th or the 15th (2026-12-31). Where it does, every year is dated so. The report's own day
+    would put Yahoo's fourth quarter, eleven days later, in the year after. The filed statements
+    keep their day, and `label_fiscal_periods` finds their year within twenty.
+    """
+    yahoo = stated.get("yfinance", ())
+    filed = {day for source in REPORTS for day in stated.get(source, ())}
+    if any(0 < abs((day - end).days) <= fiscal.SAME_END.days for day in filed for end in yahoo):
+        filed = {day.replace(day=monthrange(day.year, day.month)[1]) for day in filed}
+    older = {day for day in filed if all(abs(day - end) > fiscal.SAME_END for end in yahoo)}
+    return sorted({*yahoo, *older})
 
 
 def observe_calendars(cur: Any, sids: Sequence[str], *, as_of: str) -> Counter[str]:
