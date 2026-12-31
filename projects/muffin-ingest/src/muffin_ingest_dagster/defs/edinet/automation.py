@@ -62,10 +62,15 @@ edinet_days_job = dg.define_asset_job(
     run_tags=EDINET_RUN,
 )
 
-#: A filer's archives and their segments in one run: an archive fetched is read before it ends.
+#: The accounts the same archives state (`defs/accounts`), named by key because that family imports
+#: this one.
+EDINET_STATEMENT = dg.AssetKey("edinet_statement")
+
+#: A filer's archives, their segments and its accounts in one run: an archive fetched is read before
+#: it ends.
 edinet_segments_job = dg.define_asset_job(
     EDINET_SEGMENTS_JOB,
-    selection=dg.AssetSelection.assets(raw_edinet_filings, edinet_segment),
+    selection=dg.AssetSelection.assets(raw_edinet_filings, edinet_segment, EDINET_STATEMENT),
     run_tags=EDINET_RUN,
 )
 
