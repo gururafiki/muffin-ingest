@@ -738,6 +738,8 @@ def _parse_filer(
                 out = sec_facts.with_earlier_rows(
                     rows_on(own, own_calendar),
                     rows_on([*own, *prior.facts], chained),
+                    rows_on(prior.facts, chained),
+                    named,
                     before=succession,
                     calendar=calendar,
                 )

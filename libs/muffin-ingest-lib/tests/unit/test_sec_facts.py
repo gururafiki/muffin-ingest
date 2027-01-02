@@ -799,7 +799,7 @@ def test_a_predecessor_adds_rows_and_never_takes_one() -> None:
     chained = sec_facts.Normalised(
         rows=[
             _row("2017-03-31"),  # before the succession, nothing beside it: kept
-            _row("2019-03-31", data='{"x": 1}'),  # the successor's own period: its row stands
+            _row("2019-03-31", data='{"x": 1}'),  # the successor's own period, nothing alike
             _row("2018-12-29"),  # within 20 days of no own quarter: kept
             _row("2019-04-05", statement="balance"),  # another statement: kept
             _row("2018-06-30", "half"),  # another type: kept
@@ -811,7 +811,9 @@ def test_a_predecessor_adds_rows_and_never_takes_one() -> None:
         ("2017-03-31", "Q1"), ("2018-12-31", "Q4"), ("2019-03-31", "Q1"),
         ("2018-06-30", "H1"), ("2019-06-30", "Q2"),
     )  # fmt: skip
-    out = sec_facts.with_earlier_rows(own, chained, before=date(2019, 5, 1), calendar=calendar)
+    out = sec_facts.with_earlier_rows(
+        own, chained, chained, CONCEPTS, before=date(2019, 5, 1), calendar=calendar
+    )
     assert out.rows[:2] == own.rows
     assert [(r["statement"], r["period_ending"], r["period_type"]) for r in out.rows[2:]] == [
         ("income", "2017-03-31", "quarter"),
@@ -820,7 +822,7 @@ def test_a_predecessor_adds_rows_and_never_takes_one() -> None:
         ("income", "2018-06-30", "half"),
     ]
     assert out.stats["chain_rows"] == 4
-    assert out.stats["chain_row_held_by_successor"] == 1
+    assert out.stats["chain_row_of_another_company"] == 1
     assert out.stats["chain_row_off_calendar"] == 1
 
 
@@ -831,8 +833,220 @@ def test_one_quarter_under_two_dates_is_served_once() -> None:
     near = sec_facts.Normalised(rows=[_row("2018-03-24"), _row("2018-04-20")])
     far = sec_facts.Normalised(rows=[_row("2018-03-10")])
     before = date(2019, 1, 1)
-    assert sec_facts.with_earlier_rows(own, near, before=before, calendar=calendar).rows == own.rows
-    assert len(sec_facts.with_earlier_rows(own, far, before=before, calendar=calendar).rows) == 2
+
+    def rows(theirs: sec_facts.Normalised) -> list[dict[str, Any]]:
+        return sec_facts.with_earlier_rows(
+            own, theirs, theirs, CONCEPTS, before=before, calendar=calendar
+        ).rows
+
+    assert rows(near) == own.rows
+    assert len(rows(far)) == 2
+
+
+# --- a line the successor leaves out -------------------------------------------------------------
+
+Lines = dict[str, float]
+
+
+def _of(end: str, lines: Lines, period_type: str = "quarter", **kw: Any) -> dict[str, Any]:
+    data: dict[str, Any] = {"period_ending": end, **lines}
+    if names := kw.pop("computed", None):
+        data["computed"] = names
+    return _row(end, period_type, data=json.dumps(data, sort_keys=True), share_basis=None) | kw
+
+
+def _joined(
+    own: list[dict[str, Any]],
+    earlier: list[dict[str, Any]],
+    chained: list[dict[str, Any]] | None = None,
+) -> sec_facts.Normalised:
+    """`own` completed by `earlier`; the chained reading is the earlier one unless it is given."""
+    return sec_facts.with_earlier_rows(
+        sec_facts.Normalised(rows=own),
+        sec_facts.Normalised(rows=earlier if chained is None else chained),
+        sec_facts.Normalised(rows=earlier),
+        CONCEPTS,
+        before=date(2019, 1, 1),
+        calendar=_periods(("2018-03-31", "Q1")),
+    )
+
+
+def _said(out: sec_facts.Normalised, n: int = 0) -> Lines:
+    return {k: v for k, v in json.loads(out.rows[n]["data"]).items() if k != "period_ending"}
+
+
+def test_a_line_the_successor_leaves_out_is_its_predecessor_s() -> None:
+    """Broadcom's first reports give 2016 its cash; the rest of that balance sheet is filed under
+    its former registration."""
+    out = _joined(
+        [_of("2018-03-31", {"cash_and_equivalents": 100.0}, statement="balance")],
+        [
+            _of(
+                "2018-03-31",
+                {"cash_and_equivalents": 101.0, "total_assets": 5000.0, "total_debt": 9.0},
+                statement="balance",
+                computed=["total_debt"],
+            )
+        ],
+    )
+    [row] = out.rows
+    assert json.loads(row["data"]) == {
+        "period_ending": "2018-03-31",
+        "cash_and_equivalents": 100.0,  # its own figure, never the other's
+        "total_assets": 5000.0,
+        "total_debt": 9.0,
+        "computed": ["total_debt"],
+    }
+    assert out.stats["chain_lines"] == 2
+
+
+@pytest.mark.parametrize(
+    ("own", "earlier", "one"),
+    [
+        # Its size where both give it, whatever else agrees: Liberty Global restated its revenue.
+        (
+            {"revenue": 91.0, "net_income": 5.0, "income_tax": 1.0},
+            {"revenue": 95.0, "net_income": 5.0, "income_tax": 1.0},
+            False,
+        ),
+        ({"revenue": 94.0, "net_income": 5.0}, {"revenue": 95.0, "net_income": 5.0}, True),
+        # Half of the lines they share, and no fewer.
+        ({"net_income": 5.0, "income_tax": 1.0}, {"net_income": 5.0, "income_tax": 2.0}, True),
+        (
+            {"net_income": 5.0, "income_tax": 1.0, "rd_expense": 1.0},
+            {"net_income": 5.0, "income_tax": 2.0, "rd_expense": 2.0},
+            False,
+        ),
+    ],
+)
+def test_two_companies_figures_are_never_put_together(
+    own: Lines, earlier: Lines, one: bool
+) -> None:
+    """Baker Hughes's new registration states GE's oil business for the years before the merger."""
+    out = _joined([_of("2018-03-31", own)], [_of("2018-03-31", {**earlier, "sga_expense": 3.0})])
+    assert _said(out) == ({**own, "sga_expense": 3.0} if one else own)
+    assert out.stats["chain_row_of_another_company"] == (not one)
+
+
+@pytest.mark.parametrize("nearest_agrees", [True, False])
+def test_where_no_line_is_shared_the_nearest_period_decides(nearest_agrees: bool) -> None:
+    """Medtronic plc states one line of its first quarter's cash flow, its predecessor none of
+    that quarter: whose figures they are is read off the periods both state, of any statement."""
+    near, far = (10.0, 99.0) if nearest_agrees else (99.0, 10.0)
+    own = [
+        _of("2018-03-31", {"depreciation": 1.0}, statement="cash"),
+        _of("2017-12-31", {"revenue": 10.0}, "annual"),
+        _of("2012-12-31", {"revenue": 10.0}, "annual"),
+    ]
+    earlier = [
+        _of("2017-12-31", {"revenue": near}, "annual"),
+        _of("2012-12-31", {"revenue": far}, "annual"),
+    ]
+    late = _of("2018-03-31", {"capital_expenditure": 7.0}, statement="cash")
+    out = _joined(own, earlier, [*earlier, late | {"source_code": "sec-xbrl-ytd"}])
+    cash = [r for r in out.rows if r["statement"] == "cash"]
+    assert [r["source_code"] for r in cash] == ["sec-xbrl", "sec-xbrl-ytd"][: 1 + nearest_agrees]
+    # So it is where both state the period, each another line of it.
+    another = _of("2018-03-31", {"stock_based_comp": 4.0}, statement="cash")
+    both = _joined(own, [*earlier, another])
+    added = {"stock_based_comp": 4.0} if nearest_agrees else {}
+    assert _said(both) == {"depreciation": 1.0, **added}
+    # With nothing at all to go by, nothing is put together.
+    alone = _joined(own[:1], [], [late])
+    assert _said(alone) == {"depreciation": 1.0}
+
+
+def test_a_quarter_worked_out_for_the_chain_gets_a_row_of_its_own() -> None:
+    """It is another source's figure, and only the lines the successor leaves out are its."""
+    own = [_of("2018-03-31", {"depreciation": 7.0, "buyback": 2.0}, statement="cash")]
+    earlier = [_of("2018-03-24", {"depreciation": 7.0}, statement="cash")]
+    worked_out = _of("2018-03-24", {"operating_cash_flow": 9.0, "buyback": 3.0}, statement="cash")
+    worked_out["source_code"] = "sec-xbrl-ytd"
+    out = _joined(own, earlier, [*earlier, worked_out])
+    assert [(r["source_code"], r["period_ending"]) for r in out.rows] == [
+        ("sec-xbrl", "2018-03-31"),
+        ("sec-xbrl-ytd", "2018-03-31"),  # the successor's day, so the two rows are one quarter
+    ]
+    assert json.loads(out.rows[1]["data"]) == {
+        "period_ending": "2018-03-31",
+        "operating_cash_flow": 9.0,
+    }
+
+
+def test_a_shell_s_empty_lines_give_way_and_its_others_stay() -> None:
+    """Qorvo was registered a year before RF Micro became it. Its first report gives the quarter a
+    revenue of 0 beside the quarter's own cost, and earnings per share restated for a one-for-four
+    consolidation that the predecessor's are not."""
+    own = _of(
+        "2018-03-31",
+        {"revenue": 0.0, "cost_of_revenue": 195.0, "gross_profit": -195.0, "eps_basic": 0.54},
+        computed=["gross_profit"],
+        share_basis="2018-11-07",
+    )
+    earlier = _of(
+        "2018-03-31",
+        {
+            "revenue": 362.0, "cost_of_revenue": 195.0, "gross_profit": 167.0,
+            "eps_basic": 0.14, "shares_basic": 286.0,
+        },
+        share_basis="2018-05-10",
+    )  # fmt: skip
+    out = _joined([own], [earlier])
+    assert _said(out) == {
+        "revenue": 362.0,
+        "cost_of_revenue": 195.0,
+        "gross_profit": 167.0,
+        "eps_basic": 0.54,
+    }
+    assert out.rows[0]["share_basis"] == "2018-11-07"
+    assert out.stats["chain_shells"] == 1
+
+
+@pytest.mark.parametrize(
+    ("own", "gives_way"),
+    [
+        ({"total_assets": 4.7, "cash_and_equivalents": 425.0}, True),  # Eaton plc, its own day one
+        ({"total_equity": 0.0, "cash_and_equivalents": 0.0}, True),  # Paramount: no size, two lines
+        ({"total_equity": 0.0}, False),  # one line of nothing can be what it says
+        ({"total_equity": 0.0, "total_liabilities": 0.0, "cash_and_equivalents": 425.0}, False),
+        ({"total_assets": 18000.0, "total_equity": 0.0}, False),  # its size is the company's
+    ],
+)
+def test_what_makes_a_shell(own: Lines, gives_way: bool) -> None:
+    whole = {
+        "total_assets": 18800.0, "total_equity": 8220.0, "total_liabilities": 10558.0,
+        "cash_and_equivalents": 425.0,
+    }  # fmt: skip
+    out = _joined(
+        [_of("2018-03-31", own, statement="balance")],
+        [_of("2018-03-31", whole, statement="balance")],
+    )
+    assert out.stats["chain_shells"] == gives_way
+    if gives_way:
+        assert _said(out) == whole
+
+
+@pytest.mark.parametrize("basis", [None, "2018-05-10", "2018-11-07"])
+def test_one_row_s_per_share_figures_are_stated_for_one_day(basis: str | None) -> None:
+    own = _of("2018-03-31", {"net_income": 5.0}, share_basis=basis)
+    earlier = _of(
+        "2018-03-31",
+        {"net_income": 5.0, "shares_basic": 286.0, "income_tax": 1.0},
+        share_basis="2018-05-10",
+    )
+    out = _joined([own], [earlier])
+    another_day = basis == "2018-11-07"
+    shares = {} if another_day else {"shares_basic": 286.0}
+    assert _said(out) == {"net_income": 5.0, "income_tax": 1.0, **shares}
+    assert out.rows[0]["share_basis"] == ("2018-11-07" if another_day else "2018-05-10")
+
+
+def test_a_period_after_the_succession_is_the_successor_s_alone() -> None:
+    own = _of("2019-03-31", {"revenue": 10.0})
+    theirs = _of("2019-03-31", {"revenue": 10.0, "income_tax": 1.0})
+    assert _said(_joined([own], [theirs])) == {"revenue": 10.0}
+    nothing = _of("2019-03-31", {"revenue": 0.0})
+    assert _said(_joined([nothing], [theirs])) == {"revenue": 0.0}
 
 
 # --- one company, one revenue --------------------------------------------------------------------
@@ -1402,6 +1616,53 @@ def slips_read(
             data = json.loads(r["data"])
             read.update({k: v for k, v in data.items() if isinstance(v, float)})
     return read, out.stats["slip_not_read"]
+
+
+# --- an empty line of a table --------------------------------------------------------------------
+
+OTHER_NAME = {
+    "revenue": "SalesRevenueNet",
+    "capital_expenditure": "PaymentsToAcquireProductiveAssets",
+    "net_income": "ProfitLoss",
+    "total_equity": "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
+}
+
+
+def beside_a_blank(metric: str, *, filing: str = "a", blank: float = 0.0) -> float | None:
+    """What is read of a line whose first name states `blank` for the year, and another name 70
+    in filing "a", a year before "b"."""
+    other = Concept(metric, "us-gaap", OTHER_NAME[metric], 1, "USD")
+    first = Concept(metric, "us-gaap", "TheFirstName", 99, "USD")
+    year = metric != "total_equity"
+    empty = replace(
+        tagged(first, "2023-12-31", blank, year=year), accession=filing, filed=date(2025, 2, 1)
+    )
+    figure = replace(
+        tagged(other, "2023-12-31", 70.0, year=year), accession="a", filed=date(2024, 2, 1)
+    )
+    out = sec_facts.statement_rows(
+        [empty, figure], yearly(2023), [first, other], LINES,
+        security_ids=["s"], known_currencies=KNOWN, as_of="2027-01-02T12:00:00+00:00",
+    )  # fmt: skip
+    [read] = [r for r in out.rows if r["period_type"] == "annual"]
+    value = json.loads(read["data"]).get(metric)
+    return None if value is None else float(value)
+
+
+def test_an_empty_line_beside_a_figure_is_not_the_figure() -> None:
+    """Eaton's 10-Ks state `Revenues` 0 beside `SalesRevenueNet` 16,049m, and it was served 0."""
+    assert beside_a_blank("revenue") == 70.0
+    assert beside_a_blank("capital_expenditure") == 70.0  # Xcel's
+    assert beside_a_blank("total_equity") == 70.0  # Liberty Energy's, the year before it was listed
+    # A figure under the first name is the line, as it always was.
+    assert beside_a_blank("revenue", blank=90.0) == 90.0
+
+
+def test_a_zero_that_can_be_meant_is_kept() -> None:
+    """Coty earned 9.8m in a quarter and 0.0 of it was its owners'. And what a later report states
+    as nothing is nothing, whatever an earlier one said."""
+    assert beside_a_blank("net_income") == 0.0
+    assert beside_a_blank("revenue", filing="b") == 0.0
 
 
 def test_a_loss_filed_without_its_sign_is_a_slip() -> None:
