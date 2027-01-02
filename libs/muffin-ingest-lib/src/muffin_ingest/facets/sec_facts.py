@@ -964,6 +964,39 @@ def _settled(
     return out
 
 
+#: THE LINES WHOSE NAMES ALL MEAN ONE THING, so a zero under one and a figure under another cannot
+#: both be it. Not net income: Coty earned 9.8m in a quarter, 0.0 of it its owners', and says both.
+#: Nor debt, dividends and buybacks, where nothing of one kind beside some of another is common.
+#: Equity is one: the zero is the new parent's empty column, for a day before it was listed (Liberty
+#: Energy, ARKO). Read by name over every filer, 2027-01-02.
+ONE_THING = ("revenue", "cost_of_revenue", "pretax_income", "capital_expenditure", "total_equity")
+
+
+def _without_blanks(
+    facts: Iterable[Fact], rank: Mapping[tuple[str, str], Concept], stats: Counter[str]
+) -> list[Fact]:
+    """The facts without a zero where the same filing states a figure for that line and period.
+
+    A table's empty line is tagged like any other. Eaton's 10-Ks state `Revenues` 0 beside
+    `SalesRevenueNet` 16,049m, and the first name ranks higher: its revenue for 2010 to 2015 was 0
+    and its gross profit minus 11,261m. Alaska Air, Flowserve, Dentsply, TETRA and PriceSmart did
+    the same. FROM ONE FILING, so a line a later report states as nothing stays nothing.
+    """
+    facts = list(facts)
+
+    def line(fact: Fact) -> tuple[str, date | None, date, str | None] | None:
+        spec = rank.get((fact.taxonomy, fact.concept))
+        if spec is None or spec.metric_code not in ONE_THING:
+            return None
+        return spec.metric_code, fact.start, fact.end, fact.accession
+
+    stated = {line(fact) for fact in facts if fact.value} - {None}
+    kept = [fact for fact in facts if fact.value or line(fact) not in stated]
+    if len(kept) < len(facts):
+        stats["blank_not_read"] += len(facts) - len(kept)
+    return kept
+
+
 def _without_slips(
     facts: Iterable[Fact],
     rank: Mapping[tuple[str, str], Concept],
@@ -1348,7 +1381,7 @@ def statement_rows(
         *facts,
         *(f for line in SUMS if (COMPUTED, line.name) in rank for f in summed(line, facts)),
     ]
-    facts = _without_slips(facts, rank, yahoo, stats)
+    facts = _without_slips(_without_blanks(facts, rank, stats), rank, yahoo, stats)
     confirmed = _confirmed(facts, rank, yahoo)
     by_end: dict[date, list[Period]] = {}
     for period in calendar.periods:
@@ -1466,39 +1499,194 @@ def _add_gross_profit(
 SAME_PERIOD = timedelta(days=20)
 
 
+#: Two registrations' figures this close are one figure: a successor rounds, and reclassifies.
+AGREES = 0.02
+#: The line that says how large a company a statement is about.
+SIZE = {"income": "revenue", "balance": "total_assets", "cash": "operating_cash_flow"}
+#: A registration this much smaller than the one before it was still a shell.
+SHELL = 0.001
+
+_Kind = tuple[str, str, str]
+
+
+def _by_end(rows: Iterable[dict[str, Any]]) -> dict[_Kind, dict[date, list[dict[str, Any]]]]:
+    """Statement rows by company, statement and period type, then by the day the period ends."""
+    out: dict[_Kind, dict[date, list[dict[str, Any]]]] = {}
+    for row in rows:
+        kind = (row["security_id"], row["statement"], row["period_type"])
+        end = date.fromisoformat(row["period_ending"])
+        out.setdefault(kind, {}).setdefault(end, []).append(row)
+    return out
+
+
+def _same_period(ends: Iterable[date], end: date) -> date | None:
+    """The day nearest `end` that closes the same period, if one does."""
+    near = [other for other in ends if abs(end - other) <= SAME_PERIOD]
+    return min(near, key=lambda other: abs(end - other), default=None)
+
+
+def _stated(rows: Iterable[Mapping[str, Any]]) -> dict[str, float]:
+    """Every line one period's rows hold, whichever source states it."""
+    return {
+        name: value
+        for row in rows
+        for name, value in json.loads(row["data"]).items()
+        if name not in ("period_ending", COMPUTED)
+    }
+
+
+def _one_company(own: Mapping[str, float], earlier: Mapping[str, float], size: str) -> bool | None:
+    """Whether two registrations state one company's figures for a period: its size where both give
+    it, and at least half of the lines they share. None where they share no line."""
+    shared = [name for name in own if name in earlier]
+    if not shared:
+        return None
+    agree = [
+        name
+        for name in shared
+        if abs(own[name] - earlier[name]) <= AGREES * max(abs(own[name]), abs(earlier[name]))
+    ]
+    return (size not in shared or size in agree) and 2 * len(agree) >= len(shared)
+
+
+def _a_shell_s(own: Mapping[str, float], earlier: Mapping[str, float], size: str) -> set[str]:
+    """The lines that are next to nothing because the successor was still an empty company, if it
+    was: its size is, or, where the two do not both state it, every line of two or more is."""
+    empty = {n for n in own if earlier.get(n) and abs(own[n]) <= SHELL * abs(earlier[n])}
+    if size in own and size in earlier:
+        return empty if size in empty else set()
+    return empty if len(empty) > 1 and empty == {n for n in own if earlier.get(n)} else set()
+
+
+def _with_lines(
+    row: Mapping[str, Any], end: date, lines: Mapping[str, float], added_up: Iterable[str]
+) -> dict[str, Any]:
+    """`row` dated `end` and holding `lines`, of which this reader `added_up` some."""
+    data: dict[str, Any] = {"period_ending": end.isoformat(), **lines}
+    if names := sorted(set(added_up) & lines.keys()):
+        data[COMPUTED] = names
+    return {**row, "period_ending": end.isoformat(), "data": json.dumps(data, sort_keys=True)}
+
+
+def _complete(
+    held: list[dict[str, Any]], end: date, row: Mapping[str, Any], per_share: Collection[str]
+) -> int:
+    """Add to one period's rows the lines `row` states and they do not, and say how many.
+
+    They go in the row of the same source, or in one of their own. One row's per-share figures are
+    stated for one day's share count (`share_basis`), so a row that has some takes none of another
+    day's: Qorvo's 2014 earnings per share count its shares after a one-for-four consolidation,
+    its predecessor's before it."""
+    stated = _stated(held)
+    more = {name: value for name, value in _stated([row]).items() if name not in stated}
+    place = next((n for n, r in enumerate(held) if r["source_code"] == row["source_code"]), None)
+    ours = {**row, "data": "{}", "share_basis": None} if place is None else held[place]
+    if ours["share_basis"] not in (None, row["share_basis"]):
+        more = {name: value for name, value in more.items() if name not in per_share}
+    if not more:
+        return 0
+    added_up = [name for r in (ours, row) for name in json.loads(r["data"]).get(COMPUTED, ())]
+    whole = _with_lines(ours, end, {**_stated([ours]), **more}, added_up)
+    if more.keys() & set(per_share):
+        whole["share_basis"] = row["share_basis"]
+    if place is None:
+        held.append(whole)
+    else:
+        held[place] = whole
+    return len(more)
+
+
 def with_earlier_rows(
-    own: Normalised, chained: Normalised, *, before: date, calendar: Calendar
+    own: Normalised,
+    chained: Normalised,
+    earlier: Normalised,
+    concepts: Iterable[Concept],
+    *,
+    before: date,
+    calendar: Calendar,
 ) -> Normalised:
-    """A successor's own statement rows, and the chained rows before its succession that it lacks.
+    """A successor's own statement rows, completed by its predecessor's before its succession.
 
     `own` is what the successor's facts give on its own calendar, exactly what it wrote before it
-    had a predecessor, so a predecessor can add history and never take a row away: measured
-    2026-12-05, reading both companies' facts on one calendar retracted 57 statements in six
-    successors (`fiscal.preceded_by`). `chained` is every fact of the chain on the chained calendar.
-    A chained row is kept when it ends before `before` (the successor's own succession), the
-    successor states no row of that statement and period type within `SAME_PERIOD` of it, so one
-    quarter is never served twice under two dates, and `calendar` (the merged one written for the
-    successor) holds a period to label it by, so no row is written that nothing can name.
+    had a predecessor: measured 2026-12-05, reading both companies' facts on one calendar retracted
+    57 statements in six successors (`fiscal.preceded_by`). `chained` is every fact of the chain on
+    the chained calendar, and `earlier` the predecessor's facts alone on it. Only periods that end
+    before `before`, the successor's own succession, are touched.
+
+    A PERIOD THE SUCCESSOR DOES NOT STATE is added, where `calendar` (the merged one written for the
+    successor) holds a period to label it by. One within `SAME_PERIOD` is the same period, so one
+    quarter is never served twice under two dates.
+
+    A LINE THE SUCCESSOR DOES NOT STATE for a period it does is added too, where the two state one
+    company's figures (`_one_company`). A new registration repeats a few lines of the years before
+    it: Broadcom's first reports give 2016 little of a balance sheet but its cash, and until
+    2027-01-02 that row hid the whole one filed under its former registration, at 43 of 52
+    companies. Where the two state no line in common, the company's nearest period decides. Baker
+    Hughes's two registrations are two companies until 2017, and nothing of one is put under the
+    other.
+
+    A SHELL'S EMPTY LINES GIVE WAY. Qorvo, Eaton and Paramount were registered months before the
+    company moved in, and state assets of nothing for a quarter it was worth billions.
     """
-    held: dict[tuple[str, str, str], list[date]] = {}
-    for row in own.rows:
-        held.setdefault((row["security_id"], row["statement"], row["period_type"]), []).append(
-            date.fromisoformat(row["period_ending"])
-        )
-    out = Normalised(rows=list(own.rows), stats=Counter(own.stats))
+    out = Normalised(rows=[], stats=Counter(own.stats))
+    per_share = {c.metric_code for c in concepts if _per_share(c) is not None}
+    mine, theirs = _by_end(own.rows), _by_end(earlier.rows)
+    agreed: dict[tuple[_Kind, date], bool] = {}
+    votes: dict[str, dict[date, list[bool]]] = {}
+    shells: set[tuple[_Kind, date]] = set()
+    for kind, periods in mine.items():
+        size = SIZE.get(kind[1], "")
+        for end, held in periods.items():
+            other = _same_period(theirs.get(kind, ()), end) if end < before else None
+            if other is None:
+                continue
+            ours, before_us = _stated(held), _stated(theirs[kind][other])
+            if empty := _a_shell_s(ours, before_us, size):
+                shells.add((kind, end))
+                out.stats["chain_shells"] += 1
+                # What this reader worked out of an empty line goes with it.
+                periods[end] = [
+                    _with_lines(row, end, {n: v for n, v in lines.items() if n not in gone}, ())
+                    for row in held
+                    for lines in [_stated([row])]
+                    for gone in [empty | set(json.loads(row["data"]).get(COMPUTED, ()))]
+                ]
+                for row in theirs[kind][other]:
+                    out.stats["chain_lines"] += _complete(periods[end], end, row, per_share)
+                continue
+            verdict = _one_company(ours, before_us, size)
+            if verdict is not None:
+                agreed[kind, end] = verdict
+                votes.setdefault(kind[0], {}).setdefault(end, []).append(verdict)
+
+    def one_company(kind: _Kind, end: date) -> bool:
+        if (kind, end) in agreed:
+            return agreed[kind, end]
+        days = votes.get(kind[0], {})
+        nearest = days[min(days, key=lambda day: abs(day - end))] if days else [False]
+        return 2 * sum(nearest) >= len(nearest)
+
+    added: list[dict[str, Any]] = []
     for row in chained.rows:
         end = date.fromisoformat(row["period_ending"])
         if end >= before:
             continue
-        near = held.get((row["security_id"], row["statement"], row["period_type"]), ())
-        if any(abs(end - other) <= SAME_PERIOD for other in near):
+        kind = (row["security_id"], row["statement"], row["period_type"])
+        at = _same_period(mine.get(kind, ()), end)
+        if at is None:
+            if not fiscal.labels_a_row(calendar, end, row["period_type"]):
+                out.stats["chain_row_off_calendar"] += 1
+                continue
+            added.append(row)
+            out.stats["chain_rows"] += 1
+        elif (kind, at) in shells or not _stated([row]).keys() - _stated(mine[kind][at]).keys():
             out.stats["chain_row_held_by_successor"] += 1
-            continue
-        if not fiscal.labels_a_row(calendar, end, row["period_type"]):
-            out.stats["chain_row_off_calendar"] += 1
-            continue
-        out.rows.append(row)
-        out.stats["chain_rows"] += 1
+        elif one_company(kind, at):
+            out.stats["chain_lines"] += _complete(mine[kind][at], at, row, per_share)
+        else:
+            out.stats["chain_row_of_another_company"] += 1
+    out.rows = [row for periods in mine.values() for held in periods.values() for row in held]
+    out.rows += added
     return out
 
 

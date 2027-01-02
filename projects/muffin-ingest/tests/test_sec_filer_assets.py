@@ -990,16 +990,24 @@ def _rows_of(table: str) -> list[dict[str, Any]]:
 
 
 def _chain(
-    sec: Sec, tmp_path: Path, *, adopted: bool, interim: bool = True, quarterly: bool = False
-) -> dg.ExecuteInProcessResult:
+    sec: Sec, tmp_path: Path, *, adopted: bool, interim: bool = True, quarterly: bool = False,
+    factor: int = 10, leaves_out: str = "",
+) -> dg.ExecuteInProcessResult:  # fmt: skip
+    """`factor` is how many times the predecessor's figures are the successor's, and `leaves_out`
+    a concept the successor does not state."""
     sub, facts = _successor_documents(interim=interim)
+    if leaves_out:
+        stated = json.loads(facts)
+        for taxonomy in stated["facts"].values():
+            taxonomy.pop(leaves_out, None)
+        facts = json.dumps(stated).encode()
     sec.filer(SUCC, sub, None, facts)
     # AAPL's main document alone: the trimmed fixture's older page is Greif's, whose October year
     # would read into the merged calendar as a year-end change.
     predecessor = _without_pages(AAPL_SUB)
     if quarterly:
         predecessor = _with_10qs(predecessor, "2024-12-28", "2025-03-29")
-    sec.filer(AAPL, predecessor, None, _scaled(AAPL_FACTS, 10))
+    sec.filer(AAPL, predecessor, None, _scaled(AAPL_FACTS, factor))
     FILERS[:] = [(SUCC, ["s-new"])]
     if adopted:
         ANSWERS["from market.sec_predecessor p where p.adopted"] = [(SUCC, AAPL, CUTOFF, 1)]
@@ -1066,6 +1074,30 @@ def test_the_successor_s_own_figures_win_where_both_state_a_period(
             assert r["data"] == own[key], (
                 f"the predecessor's figure replaced the successor's: {key}"
             )
+
+
+@pytest.mark.parametrize(("factor", "completed"), [(1, True), (10, False)])
+def test_a_line_the_successor_leaves_out_comes_from_its_predecessor(
+    tmp_path: Path, sec: Sec, factor: int, completed: bool
+) -> None:
+    """Broadcom's 2016, until 2027-01-02: the successor repeats part of a year its predecessor
+    reported whole, and that part hid the rest. A predecessor of another size completes nothing."""
+    left_out: dict[str, Any] = {"factor": factor, "leaves_out": "NetIncomeLoss"}
+    assert _chain(sec, tmp_path / "alone", adopted=False, **left_out).success
+    own = {(r["statement"], r["period_ending"], r["period_type"]) for r in _statement_rows()}
+    CALLS.clear()
+    assert _chain(sec, tmp_path / "chained", adopted=True, **left_out).success
+    both = [
+        r
+        for r in _statement_rows()
+        if r["statement"] == "income"
+        and (r["statement"], r["period_ending"], r["period_type"]) in own
+    ]
+    before = [r for r in both if str(r["period_ending"]) < CUTOFF.isoformat()]
+    after = [r for r in both if str(r["period_ending"]) >= CUTOFF.isoformat()]
+    assert before and after, "the two state no period in common, or the successor none of its own"
+    assert all(("net_income" in json.loads(r["data"])) == completed for r in before), before
+    assert not any("net_income" in json.loads(r["data"]) for r in after), after
 
 
 def test_the_predecessor_s_filings_join_the_filing_list_up_to_the_succession(
