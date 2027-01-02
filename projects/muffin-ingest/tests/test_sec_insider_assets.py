@@ -264,42 +264,148 @@ def test_a_day_not_yet_published_ends_the_run_and_claims_nothing(
     assert skipped == {"raw_sec_form4"}
 
 
-def year_listing(*quarters: str) -> bytes:
-    items = [{"name": q, "type": "dir"} for q in quarters]
+def folder(*names: str) -> bytes:
+    items = [{"name": n, "type": "dir"} for n in names]
     return json.dumps({"directory": {"item": items, "name": "full-index/2026/"}}).encode()
 
 
-def test_a_quarter_sec_has_not_begun_is_not_published_rather_than_a_refusal(
-    tmp_path: Path, sec: Sec
-) -> None:
-    """A quarter's full index answers S3's 403 until its first business day is disseminated, as
-    SEC refusing us would: New Year's Day 2027 is a Friday, so 01-04 is asked for days before QTR1
-    exists. The year's listing tells them apart. Played on 2026-10-01 (the partitions end today):
-    the listing names QTR3 only, so the day claims nothing and the run succeeds."""
-    url = sec_edgar.full_index_url(date(2026, 10, 1))
-    sec.answers[url] = sec_edgar.SecRefused(403, url)
-    sec.answers[sec_edgar.full_index_year_url(2026)] = (200, year_listing("QTR1", "QTR2", "QTR3"))
-    result = run(tmp_path, [sec_raw.raw_sec_daily_index], ["2026-10-01"])
-    assert result.success
-    assert not result.get_asset_materialization_events()
-    observed = [
+def unpublished(result: dg.ExecuteInProcessResult) -> list[str | None]:
+    """The days a run recorded as asked and not published."""
+    seen = [
         e.asset_observation_data.asset_observation
         for e in result.all_events
         if e.event_type_value == "ASSET_OBSERVATION"
     ]
-    assert [(o.partition, o.metadata["published"].value) for o in observed] == [
-        ("2026-10-01", False)
-    ]
+    assert all(o.metadata["published"].value is False for o in seen)
+    return [o.partition for o in seen]
+
+
+def test_a_quarter_sec_has_not_begun_is_not_published_rather_than_a_refusal(
+    tmp_path: Path, sec: Sec, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A quarter's full index answers S3's 403 until SEC writes it, as SEC refusing us would. The
+    year's folder tells them apart: it names QTR3 only, so the day claims nothing and the run
+    succeeds."""
+    monkeypatch.setattr(sec_raw, "_today", lambda: date(2026, 10, 2))
+    url = sec_edgar.full_index_url(date(2026, 10, 1))
+    sec.answers[url] = sec_edgar.SecRefused(403, url)
+    sec.answers[sec_edgar.full_index_year_url(2026)] = (200, folder("QTR1", "QTR2", "QTR3"))
+    result = run(tmp_path, [sec_raw.raw_sec_daily_index], ["2026-10-01"])
+    assert result.success
+    assert not result.get_asset_materialization_events()
+    assert unpublished(result) == ["2026-10-01"]
 
 
 def test_a_403_on_a_quarter_sec_has_begun_is_a_refusal_and_fails_the_run(
-    tmp_path: Path, sec: Sec
+    tmp_path: Path, sec: Sec, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Failed is not empty: once the year's listing names the quarter, a 403 is SEC refusing us."""
+    """Failed is not empty: once the quarter's own folder names its index, a 403 is a refusal."""
+    monkeypatch.setattr(sec_raw, "_today", lambda: date(2026, 10, 2))
     url = sec_edgar.full_index_url(date(2026, 10, 1))
     sec.answers[url] = sec_edgar.SecRefused(403, url)
-    sec.answers[sec_edgar.full_index_year_url(2026)] = (200, year_listing("QTR3", "QTR4"))
+    sec.answers[sec_edgar.full_index_year_url(2026)] = (200, folder("QTR3", "QTR4"))
+    sec.answers[sec_edgar.full_index_quarter_url(2026, 4)] = (200, folder("form.gz", "form.idx"))
     result = run(tmp_path, [sec_raw.raw_sec_daily_index], ["2026-10-01"])
+    assert not result.success
+
+
+# --- the turn of a quarter ------------------------------------------------------------------------
+
+Q4, Q1 = (sec_edgar.full_index_url(date(2026, 12, 31)), sec_edgar.full_index_url(date(2027, 1, 1)))
+#: The old quarter's index as it stays for good: received through its last day, and holding it.
+OLD_QUARTER = sec_full_index("December 31, 2026", also=["2026-12-30", "2026-12-31"])
+NEW_QUARTER = (FIXTURES / "full-index_2027_QTR1_form.no-filings-yet.idx").read_bytes()
+
+
+@pytest.fixture
+def new_year(sec: Sec, monkeypatch: pytest.MonkeyPatch) -> Sec:
+    """2027-01-02, a Saturday: SEC holds the old quarter's index whole, and an empty new one."""
+    monkeypatch.setattr(sec_raw, "_today", lambda: date(2027, 1, 2))
+    sec.answers |= {Q4: (200, OLD_QUARTER), Q1: (200, NEW_QUARTER)}
+    return sec
+
+
+def test_a_quarter_s_last_day_is_complete_once_the_next_quarter_s_index_has_begun(
+    tmp_path: Path, new_year: Sec
+) -> None:
+    """The old index reads `Last Data Received: December 31, 2026` for good, so waiting for a later
+    date of its own would never collect the 31st: it failed on 2027-01-01 and again on the 2nd."""
+    result = run(tmp_path, [sec_raw.raw_sec_daily_index], ["2026-12-31"])
+    assert result.success
+    assert meta(result, "raw_sec_daily_index")["index_published"] == 1
+    [row] = stored(tmp_path, "raw_sec_daily_index", "2026-12-31")
+    assert bytes(row["body"]) == OLD_QUARTER
+    assert new_year.calls == [Q4, Q1]
+
+
+def test_a_day_of_a_quarter_with_no_filing_yet_is_not_published(
+    tmp_path: Path, new_year: Sec
+) -> None:
+    """New Year's Day, asked on the 2nd: the index answers and lists nothing. Not a fault, and not
+    a holiday either until a later day is there."""
+    result = run(tmp_path, [sec_raw.raw_sec_daily_index], ["2027-01-01"])
+    assert result.success
+    assert not result.get_asset_materialization_events()
+    assert unpublished(result) == ["2027-01-01"]
+
+
+def test_a_quarter_s_last_day_is_not_complete_while_sec_is_still_receiving_it(
+    tmp_path: Path, new_year: Sec, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """New Year's Day at 11:00: QTR1's folder is there without an index, which answers 403. SEC may
+    still be adding to the 31st, so it is asked again tomorrow, and nothing has failed."""
+    monkeypatch.setattr(sec_raw, "_today", lambda: date(2027, 1, 1))
+    new_year.answers[Q1] = sec_edgar.SecRefused(403, Q1)
+    new_year.answers[sec_edgar.full_index_year_url(2027)] = (200, folder("QTR1"))
+    listing = (FIXTURES / "full-index_2027_QTR1_listing.json").read_bytes()  # SEC's own: no file
+    new_year.answers[sec_edgar.full_index_quarter_url(2027, 1)] = (200, listing)
+    result = run(tmp_path, [sec_raw.raw_sec_daily_index], ["2026-12-31"])
+    assert result.success
+    assert not result.get_asset_materialization_events()
+    assert unpublished(result) == ["2026-12-31"]
+
+
+def test_an_index_built_before_the_quarter_began_completes_nothing(
+    tmp_path: Path, new_year: Sec
+) -> None:
+    """One written on the night of the 31st says so, and SEC could still add to that day."""
+    new_year.answers[Q1] = (200, NEW_QUARTER.replace(b"January 2, 2027", b"December 31, 2026"))
+    result = run(tmp_path, [sec_raw.raw_sec_daily_index], ["2026-12-31"])
+    assert result.success and unpublished(result) == ["2026-12-31"]
+
+
+def test_a_holiday_at_a_quarter_s_end_waits_for_a_later_filing(
+    tmp_path: Path, new_year: Sec, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An observed New Year's Day on 31 December files nothing. The new index being there does not
+    say why the day is missing; a later day in it does."""
+    new_year.answers[Q4] = (200, sec_full_index("December 31, 2026", also=["2026-12-30"]))
+    result = run(tmp_path, [sec_raw.raw_sec_daily_index], ["2026-12-31"])
+    assert result.success and unpublished(result) == ["2026-12-31"]
+
+    monkeypatch.setattr(sec_raw, "_today", lambda: date(2027, 1, 5))
+    later = OLD_QUARTER.replace(b"December 31, 2026", b"January 5, 2027")
+    new_year.answers[Q1] = (200, later.replace(b"2026-12-31", b"2027-01-04"))
+    result = run(tmp_path, [sec_raw.raw_sec_daily_index], ["2026-12-31"])
+    assert result.success
+    assert meta(result, "raw_sec_daily_index")["index_holiday"] == 1
+
+
+def test_a_year_without_a_folder_is_not_begun_only_while_sec_answers_for_the_last_one(
+    tmp_path: Path, new_year: Sec
+) -> None:
+    """A missing folder and SEC refusing us are the same 403. Read as "not begun" on its own word,
+    a refusal passed as a quiet day."""
+    year = sec_edgar.full_index_year_url(2027)
+    new_year.answers[Q1] = sec_edgar.SecRefused(403, Q1)
+    new_year.answers[year] = sec_edgar.SecRefused(403, year)
+    new_year.answers[sec_edgar.full_index_year_url(2026)] = (200, folder("QTR3", "QTR4"))
+    result = run(tmp_path, [sec_raw.raw_sec_daily_index], ["2027-01-01"])
+    assert result.success and unpublished(result) == ["2027-01-01"]
+
+    before = sec_edgar.full_index_year_url(2026)
+    new_year.answers[before] = sec_edgar.SecRefused(403, before)
+    result = run(tmp_path, [sec_raw.raw_sec_daily_index], ["2027-01-01"])
     assert not result.success
 
 

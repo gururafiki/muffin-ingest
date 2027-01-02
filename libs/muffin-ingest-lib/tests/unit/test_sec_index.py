@@ -19,6 +19,8 @@ LISTING = (FIXTURES / "daily_index_2026_QTR4_listing.json").read_bytes()
 #: 12-07, 12-08, 12-11 and 6 Form 4s of 12-09. Re-capture by reading
 #: `full-index/2026/QTR4/form.idx` and keeping the same selection.
 FULL = (FIXTURES / "full-index_2026_QTR4_form.trimmed.idx").read_bytes()
+#: The full index of 2027's first quarter, whole, as SEC served it on 2027-01-02.
+NEW_QUARTER = (FIXTURES / "full-index_2027_QTR1_form.no-filings-yet.idx").read_bytes()
 _LINES = INDEX.splitlines(keepends=True)
 #: The header and its separator, and no filing line.
 HEADER_ONLY = b"".join(_LINES[: next(i for i, x in enumerate(_LINES) if x.startswith(b"---")) + 1])
@@ -125,15 +127,54 @@ def test_a_day_of_the_full_index_is_its_lines_filed_that_day() -> None:
 def test_a_day_is_complete_only_before_the_full_index_s_last_data_received() -> None:
     """`December 12, 2026` over filings through 12-11: a day equal to it may still be arriving."""
     assert sec_index.last_received(FULL) == date(2026, 12, 12)
-    lines = sec_index.parse(FULL)
-    assert date(2026, 12, 11) in sec_index.complete_days(lines, date(2026, 12, 12))
-    assert date(2026, 12, 11) not in sec_index.complete_days(lines, date(2026, 12, 11))
-    evidence = sec_index.complete_days(lines, date(2026, 12, 12))
+    days = {line.filed for line in sec_index.parse(FULL)}
+    assert date(2026, 12, 11) in sec_index.complete_days(days, date(2026, 12, 12))
+    assert date(2026, 12, 11) not in sec_index.complete_days(days, date(2026, 12, 11))
+    evidence = sec_index.complete_days(days, date(2026, 12, 12))
     assert sec_index.classify_day(date(2026, 12, 7), evidence) == "published"
     assert sec_index.classify_day(date(2026, 10, 12), evidence) == "holiday"
     assert sec_index.classify_day(date(2026, 12, 14), evidence) == "not_published"
     with pytest.raises(sec_index.IndexUnreadable):
         sec_index.last_received(INDEX.replace(b"Last Data Received", b"Last Data Sent"))
+
+
+def test_a_quarter_s_index_lists_no_filing_until_its_first_business_day() -> None:
+    """SEC's own file of 2027-01-02: a header, a rule and nothing under it. New Year's Day was a
+    Friday, so the quarter's first filings are in the index of the 5th."""
+    assert sec_index.last_received(NEW_QUARTER) == date(2027, 1, 2)
+    assert sec_index.no_filings_yet(NEW_QUARTER, date(2027, 1, 1))
+    # A reader of the stored body finds no filing of a day in it, and does not raise.
+    row = {"document": "full_index", "body": NEW_QUARTER}
+    assert sec_index.lines_of([row], date(2027, 1, 1)) == []
+
+
+def received(body: bytes, day: str) -> bytes:
+    return body.replace(b"January 2, 2027", day.encode())
+
+
+@pytest.mark.parametrize(
+    ("body", "begun"),
+    [
+        (received(NEW_QUARTER, "January 7, 2027"), True),
+        (received(NEW_QUARTER, "December 31, 2026"), True),
+        # Past the first week, an index with no line is one SEC cut short, and is never read as a
+        # quarter in which nobody filed.
+        (received(NEW_QUARTER, "January 8, 2027"), False),
+        (received(NEW_QUARTER, "February 2, 2027"), False),
+        # One with a filing is read by its lines.
+        (FULL.replace(b"December 12, 2026", b"January 2, 2027"), False),
+        # Not an index at all: no rule under the header.
+        (b"\n".join(x for x in NEW_QUARTER.split(b"\n") if not x.startswith(b"---")), False),
+    ],
+    ids=["first-week", "the-night-before", "a-week-in", "mid-quarter", "has-filings", "no-rule"],
+)
+def test_an_index_without_a_filing_is_a_new_quarter_s_only_in_its_first_week(
+    body: bytes, begun: bool
+) -> None:
+    assert sec_index.no_filings_yet(body, date(2027, 1, 1)) is begun
+    if not begun and body.count(b"edgar/data") == 0:
+        with pytest.raises(sec_index.IndexUnreadable):
+            sec_index.parse(body)
 
 
 def test_every_reader_takes_a_full_index_day_and_a_daily_index_whole() -> None:

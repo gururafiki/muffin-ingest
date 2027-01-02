@@ -26,6 +26,13 @@ end). A day of it is the lines filed that day (`lines_of`). That files a late-di
 under its filing date rather than the day SEC disseminated it, so one dated a day already collected
 is not read; for Form 4 the quarter's insider data set replaces those rows later. A daily index
 stored before the change is read exactly as before.
+
+A QUARTER'S TURN HAS TWO STATES OF ITS OWN (read on 2027-01-02, the lane's first):
+  * THE NEW QUARTER'S INDEX LISTS NO FILING until its first business day is in. It answers 200 with
+    the header, `Last Data Received: January 2, 2027` and no line (`no_filings_yet`).
+  * THE OLD ONE STOPS AT ITS LAST DAY. It reads `Last Data Received: December 31, 2026` over 3,028
+    filings of that day, for good, so no later date of its own ever completes it. The new quarter's
+    index having received anything does.
 """
 
 from __future__ import annotations
@@ -53,6 +60,9 @@ DayState = Literal["weekend", "published", "holiday", "not_published"]
 _LINE = re.compile(r"^(\S.*?)\s{2,}(.*\S)\s+(\d+)\s+(\d{8}|\d{4}-\d\d-\d\d)\s+(\S+)\s*$")
 _RECEIVED = re.compile(r"^Last Data Received:\s+(.+?)\s*$", re.MULTILINE)
 _LISTED = re.compile(r"^form\.(\d{8})\.idx$")
+#: How far into a quarter its index may still list no filing. New Year's Day on a Friday is the
+#: longest wait: the first business day is the 4th, and its filings are in the index of the 5th.
+_FIRST_DAYS = 7
 
 
 class IndexUnreadable(RuntimeError):
@@ -112,6 +122,21 @@ def parse(body: bytes, filed: date | None = None) -> list[IndexLine]:
     return out
 
 
+def no_filings_yet(body: bytes, quarter: date) -> bool:
+    """Whether the full index of the quarter starting on `quarter` lists no filing because there is
+    none yet.
+
+    ONLY UNTIL THE QUARTER'S FIRST WEEK IS OVER. Later, an index with a header and no line is one
+    SEC cut short, and reading it as "nobody filed" would mark every day of the quarter wrong, so
+    `parse` still raises on it.
+    """
+    if (last_received(body) - quarter).days >= _FIRST_DAYS:
+        return False
+    lines = body.decode("latin-1").splitlines()
+    rule = next((i for i, line in enumerate(lines) if line.startswith("-----")), None)
+    return rule is not None and not any(line.strip() for line in lines[rule + 1 :])
+
+
 def _date(text: str) -> date:
     return datetime.strptime(text, "%Y-%m-%d" if "-" in text else "%Y%m%d").date()
 
@@ -131,11 +156,12 @@ def last_received(body: bytes) -> date:
     raise IndexUnreadable(f"`Last Data Received` is not a date: {found.group(1)!r}")
 
 
-def complete_days(lines: Iterable[IndexLine], received: date) -> set[date]:
-    """The days the full index holds filings for, BEFORE its `Last Data Received` date: a day SEC
-    is still disseminating is never read as complete, since a partition claimed once is not asked
-    again. This set is `classify_day`'s evidence, as a quarter listing's days were."""
-    return {line.filed for line in lines if line.filed < received}
+def complete_days(days: Iterable[date], received: date) -> set[date]:
+    """Of the days a full index holds filings for, those BEFORE its `Last Data Received` date: a day
+    SEC is still disseminating is never read as complete, since a partition claimed once is not
+    asked again. This set is `classify_day`'s evidence, as a quarter listing's days were. (A
+    quarter's own last day is completed by the next quarter's index: see the module's docstring.)"""
+    return {day for day in days if day < received}
 
 
 def lines_of(rows: Iterable[Mapping[str, Any]], day: date) -> list[IndexLine]:

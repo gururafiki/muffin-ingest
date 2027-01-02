@@ -1,6 +1,7 @@
 """Helpers shared by the code location's tests."""
 
 import re
+from collections.abc import Sequence
 from functools import cache
 from pathlib import Path
 
@@ -22,11 +23,12 @@ def loaded_defs() -> dg.Definitions:
     return defs()
 
 
-def sec_full_index(received: str = "October 24, 2026") -> bytes:
+def sec_full_index(received: str = "October 24, 2026", also: Sequence[str] = ()) -> bytes:
     """SEC's quarterly full index, in the layout of the captured `full-index_2026_QTR4_form` (its
     own header, `Last Data Received` set to `received`), holding the 10-23 daily index's lines with
-    their dates in dashes, and its first three lines filed again on 10-13. 10-12, Columbus Day, has
-    none. Built rather than captured: the full index of October no longer exists to capture."""
+    their dates in dashes, and its first three lines filed again on 10-13 and on each day of `also`.
+    10-12, Columbus Day, has none. Built rather than captured: the full index of October no longer
+    exists to capture."""
     captured = (FIXTURES / "sec" / "full-index_2026_QTR4_form.trimmed.idx").read_bytes()
     head = captured.split(b"-----", 1)[0].decode("latin-1")
     head = re.sub(r"(Last Data Received:\s+).*", lambda m: m.group(1) + received, head)
@@ -38,5 +40,7 @@ def sec_full_index(received: str = "October 24, 2026") -> bytes:
         for line in rows[start + 1 :]
         if line.strip()
     ]
-    on_1013 = [re.sub(r"\d{4}-\d\d-\d\d", "2026-10-13", line) for line in lines[:3]]
-    return (head + "-" * 140 + "\n" + "\n".join(on_1013 + lines) + "\n").encode("latin-1")
+    again = [
+        re.sub(r"\d{4}-\d\d-\d\d", day, line) for day in ("2026-10-13", *also) for line in lines[:3]
+    ]
+    return (head + "-" * 140 + "\n" + "\n".join(again + lines) + "\n").encode("latin-1")
