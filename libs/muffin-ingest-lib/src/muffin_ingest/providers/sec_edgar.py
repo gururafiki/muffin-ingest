@@ -330,6 +330,12 @@ def full_index_year_url(year: int) -> str:
     return f"{_www()}/Archives/edgar/full-index/{year}/index.json"
 
 
+def full_index_quarter_url(year: int, quarter: int) -> str:
+    """The directory listing of one quarter's full index, as JSON: which files SEC has put there.
+    The folder comes before the file: `QTR1` of 2027 was there on 1 January, empty."""
+    return f"{_www()}/Archives/edgar/full-index/{year}/QTR{quarter}/index.json"
+
+
 def filing_text_url(cik: int, accession: str) -> str:
     """A filing's complete submission text file, which carries a Form 4's XML inline."""
     return f"{_www()}/Archives/edgar/data/{cik}/{accession.replace('-', '')}/{accession}.txt"

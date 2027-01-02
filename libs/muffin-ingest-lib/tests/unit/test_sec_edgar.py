@@ -175,6 +175,10 @@ def test_urls_name_each_document_on_its_host() -> None:
         == "https://www.sec.gov/Archives/edgar/full-index/2027/index.json"
     )
     assert (
+        sec_edgar.full_index_quarter_url(2027, 1)
+        == "https://www.sec.gov/Archives/edgar/full-index/2027/QTR1/index.json"
+    )
+    assert (
         sec_edgar.filing_text_url(320193, "0001140361-26-038022")
         == "https://www.sec.gov/Archives/edgar/data/320193/000114036126038022/"
         "0001140361-26-038022.txt"

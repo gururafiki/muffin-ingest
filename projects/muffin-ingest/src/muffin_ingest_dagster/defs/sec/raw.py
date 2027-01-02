@@ -100,6 +100,8 @@ def raw_sec_daily_index(context: AssetExecutionContext) -> Iterator[dg.Output[An
       * a weekend writes the empty marker, with no request;
       * a day with filings, before the index's `Last Data Received`, keeps the full index;
       * a holiday keeps it too: it shows later days and not this one;
+      * a quarter's last day is complete once the next quarter's index has received anything,
+        because its own stops there;
       * a day not yet published ends the run claiming nothing: no day in the run is materialised,
         the day's Form 4 steps are skipped, an observation records that it was asked, and the
         schedule asks again the next day (it re-asks every day of the lookback not held).
@@ -109,24 +111,38 @@ def raw_sec_daily_index(context: AssetExecutionContext) -> Iterator[dg.Output[An
     days = sorted(date.fromisoformat(k) for k in context.partition_keys)
     run_id = context.run.run_id
     stats: Counter[str] = Counter()
-    fulls: dict[tuple[int, int], tuple[dict[str, Any] | None, set[date]]] = {}
+    fulls: dict[tuple[int, int], _FullIndex] = {}
 
-    def quarter_begun(year: int, quarter: int) -> bool:
+    def folder(url: str) -> set[str] | None:
+        """What a folder's listing names, or None for a folder SEC does not have."""
         stats["calls"] += 1
         try:
-            answer = sec_edgar.fetch(sec_edgar.full_index_year_url(year), provider="sec")
+            answer = sec_edgar.fetch(url, provider="sec")
         except sec_edgar.SecRefused as exc:
-            if exc.status == 403:  # the year's directory does not exist yet
-                return False
+            if exc.status == 403:
+                return None
             raise
         if answer.status != 200:
-            return False
-        names = {str(i.get("name")) for i in json.loads(answer.document.body)["directory"]["item"]}
-        return f"QTR{quarter}" in names
+            return None
+        return {str(i.get("name")) for i in json.loads(answer.document.body)["directory"]["item"]}
 
-    def full(day: date) -> tuple[dict[str, Any] | None, set[date]]:
-        """The quarter's full index row and its complete days, or (None, empty) for a quarter
-        SEC has not begun."""
+    def quarter_begun(year: int, quarter: int) -> bool:
+        """Whether SEC has an index for the quarter, asked when the index itself was refused."""
+        quarters = folder(sec_edgar.full_index_year_url(year))
+        if quarters is None:
+            # NO FOLDER FOR THE YEAR, OR SEC REFUSING US: both are S3's 403. The year before has
+            # one, so a second refusal is SEC's, and a run must never pass as "not published" on it.
+            if folder(sec_edgar.full_index_year_url(year - 1)) is None:
+                raise dg.Failure(f"SEC refuses its index folders of {year - 1} and {year}")
+            return False
+        if f"QTR{quarter}" not in quarters:
+            return False
+        # THE FOLDER COMES BEFORE THE FILE: QTR1 of 2027 was there on 1 January and its index only
+        # on the 2nd, so a 403 is a refusal once the quarter's own folder names `form.idx`.
+        return "form.idx" in (folder(sec_edgar.full_index_quarter_url(year, quarter)) or ())
+
+    def full(day: date) -> _FullIndex:
+        """The quarter's full index, or an empty one for a quarter SEC has not begun."""
         key = (day.year, (day.month - 1) // 3 + 1)
         if key in fulls:
             return fulls[key]
@@ -134,26 +150,29 @@ def raw_sec_daily_index(context: AssetExecutionContext) -> Iterator[dg.Output[An
         try:
             answer = sec_edgar.fetch(sec_edgar.full_index_url(day), provider="sec")
         except sec_edgar.SecRefused as exc:
-            # A QUARTER NOT BEGUN ANSWERS S3'S 403, and so would SEC refusing us. The year's
-            # listing tells them apart: it names the quarters that exist.
+            # A QUARTER NOT BEGUN ANSWERS S3'S 403, and so would SEC refusing us. Its folders tell
+            # them apart.
             if exc.status == 403 and not quarter_begun(*key):
-                fulls[key] = (None, set())
+                fulls[key] = _FullIndex()
                 return fulls[key]
             raise
         if answer.status == 404 and not quarter_begun(*key):
-            fulls[key] = (None, set())
+            fulls[key] = _FullIndex()
             return fulls[key]
         if answer.status != 200:
             raise dg.Failure(f"SEC's full index for {key[0]}q{key[1]} answered {answer.status}")
         body = answer.document.body
         # Read whole once here, so a body that is not an index fails the run rather than reading
         # later as a day on which nobody filed.
-        lines = sec_index.parse(body)
+        empty = sec_index.no_filings_yet(body, date(key[0], 3 * key[1] - 2, 1))
+        lines = [] if empty else sec_index.parse(body)
         stats["bytes"] += len(body)
         [row] = sec_index.raw_rows(
             answer.document, kind="full_index", http_status=answer.status, run_id=run_id
         )
-        fulls[key] = (row, sec_index.complete_days(lines, sec_index.last_received(body)))
+        fulls[key] = _FullIndex(
+            row, frozenset(line.filed for line in lines), sec_index.last_received(body)
+        )
         return fulls[key]
 
     rows: list[dict[str, Any]] = []
@@ -165,14 +184,18 @@ def raw_sec_daily_index(context: AssetExecutionContext) -> Iterator[dg.Output[An
         if day.weekday() >= 5:
             stats["index_weekend"] += 1
             continue
-        row, evidence = full(day)
-        evidence = set(evidence)
-        # THE LAST BUSINESS DAY OF A QUARTER is proven a holiday only by the next quarter's index
-        # (an observed New Year's Day falls on 31 December), once that quarter has begun.
+        own = full(day)
+        row, evidence = own.row, own.complete()
+        # THE LAST BUSINESS DAY OF A QUARTER is settled only by the next quarter's index, once that
+        # quarter has begun. Its own stops at it (`Last Data Received: December 31, 2026`), so its
+        # days are all complete once the next one has received anything; and it is proven a holiday
+        # by a later day there (an observed New Year's Day falls on 31 December).
         following = _next_quarter_start(day)
         if day not in evidence and not any(d > day for d in evidence) and following <= _today():
-            _, later = full(following)
-            evidence |= later
+            later = full(following)
+            if later.received is not None and later.received >= following:
+                evidence |= own.stated
+            evidence |= later.complete()
         state = sec_index.classify_day(day, evidence)
         stats[f"index_{state}"] += 1
         if state in ("published", "holiday") and row is not None:
@@ -205,6 +228,19 @@ def raw_sec_daily_index(context: AssetExecutionContext) -> Iterator[dg.Output[An
         partitioned.by_partition(context, rows, key=lambda r: placed[id(r)]),
         metadata={"days": len(days), "full_indexes": len(fulls), **stats},
     )
+
+
+@dataclass(frozen=True)
+class _FullIndex:
+    """One quarter's full index as read; without a row, a quarter SEC has not begun."""
+
+    row: dict[str, Any] | None = None
+    #: The days its lines name, the one SEC was still receiving included.
+    stated: frozenset[date] = frozenset()
+    received: date | None = None
+
+    def complete(self) -> set[date]:
+        return sec_index.complete_days(self.stated, self.received) if self.received else set()
 
 
 def _today() -> date:
